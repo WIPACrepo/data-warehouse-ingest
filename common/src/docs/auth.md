@@ -27,7 +27,7 @@ All JWT handling lives in `common/src/auth/` behind the `auth` Cargo feature (wh
 | `config.rs` | `AuthConfig` (parse + validate), `build_auth_state` |
 | `jwks_cache.rs` | `JwksCache` — fetches and caches the realm's signing keys |
 | `jwt_validator.rs` | `JwtValidator` — signature, `exp`, `iss`, `aud` and algorithm checks |
-| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`) |
+| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`); `aud` is a `Vec<String>` that accepts a JSON string or list (B10) |
 | `middleware.rs` | `AuthMiddlewareState`, `auth_middleware`, `ClaimsExtractor` |
 | `service_token.rs` | `SecretString`, `ServiceTokenSource`, `ServiceTokenProvider` — outgoing service-to-service Bearer tokens (see [below](#service-to-service-tokens)) |
 | `metrics.rs` | Auth Prometheus metrics (`AUTH_REGISTRY`, `init_auth_metrics`, ...); re-exported as `common::metrics::*` |
@@ -194,7 +194,7 @@ env:
 
 ### Keycloak requirements
 
-- **Audience mapper**: the peer validates `aud` against its own `{Q}_KEYCLOAK_CLIENT_ID`, so the caller's client needs an audience mapper that adds the **peer's client ID** to `aud` (Citadel's token must contain `barbican`; Barbican's must contain `citadel`).
+- **Audience mapper**: the peer validates `aud` against its own `{Q}_KEYCLOAK_CLIENT_ID` (`aud` may be a string or a list; it must contain the client ID, and Keycloak often adds `account` too), so the caller's client needs an audience mapper that adds the **peer's client ID** to `aud` (Citadel's token must contain `barbican`; Barbican's must contain `citadel`).
 - **Issuer**: the token is issued by the caller's realm (`token_url()`), so both services must use the same Keycloak URL and realm for the peer's `iss` check to pass.
 - **Roles**: the `barbican` client's service account needs a Citadel client role listed in `CITADEL_REQUIRED_ROLES` (grant `write`). Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it.
 

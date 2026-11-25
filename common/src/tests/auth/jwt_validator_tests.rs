@@ -99,7 +99,7 @@ mod tests {
         let claims = Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/test".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
@@ -128,7 +128,7 @@ mod tests {
         let claims = Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/test".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
@@ -154,7 +154,7 @@ mod tests {
         let claims = Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/test".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),

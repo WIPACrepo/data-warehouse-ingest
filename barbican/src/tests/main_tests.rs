@@ -189,3 +189,18 @@ async fn test_citadel_role_cannot_use_user_api() {
         .status_code();
     assert_eq!(status, 403);
 }
+
+/// B10: Citadel's service token with a list `aud` (as Keycloak issues once
+/// an audience mapper adds `barbican` next to `account`) reaches the
+/// internal routes.
+#[tokio::test]
+async fn test_internal_routes_accept_list_audience() {
+    let (server, kc) = signed_token_server().await;
+    let token = kc.token_with_audiences(
+        &["barbican", "account"],
+        "barbican",
+        &[crate::INTERNAL_ROLE],
+        300,
+    );
+    assert_eq!(internal_status(&server, &token).await, 415);
+}

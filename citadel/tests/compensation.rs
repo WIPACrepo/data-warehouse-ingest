@@ -146,7 +146,7 @@ fn writer_claims() -> Claims {
     Claims {
         sub: "tester".into(),
         iss: "iss".into(),
-        aud: "citadel".into(),
+        aud: vec!["citadel".to_string()],
         exp: usize::MAX,
         iat: 0,
         resource_access: Some(ra),

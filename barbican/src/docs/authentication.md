@@ -77,6 +77,11 @@ Barbican expects JWT tokens with the following structure:
 }
 ```
 
+`aud` may be a single string (as above) or a list, e.g.
+`["barbican", "account"]`, which Keycloak issues when a token has more than one
+audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
+`String`, so every list-`aud` token failed with 401; REVIEW.md rev. 2, B10.)
+
 **Signature:**
 - Signed with Keycloak's private RSA key
 - Verified using JWKS public key

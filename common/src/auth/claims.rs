@@ -1,6 +1,6 @@
 //! JWT Claims structure (generic, service-agnostic)
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 /// JWT claims structure (generic, works for any service)
@@ -8,10 +8,32 @@ use std::collections::HashMap;
 pub struct Claims {
     pub sub: String,
     pub iss: String,
-    pub aud: String,
+    /// Audiences. Keycloak sends a single string for one audience and a
+    /// list for several (e.g. `["barbican", "account"]`); both are accepted
+    /// (REVIEW.md rev. 2, B10). The validator has already checked that the
+    /// expected client ID is among them.
+    #[serde(deserialize_with = "one_or_many")]
+    pub aud: Vec<String>,
     pub exp: usize,
     pub iat: usize,
     pub resource_access: Option<HashMap<String, ResourceAccess>>,
+}
+
+/// Deserialize a JWT claim that may be a single string or a list of strings.
+fn one_or_many<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(aud) => vec![aud],
+        OneOrMany::Many(auds) => auds,
+    })
 }
 
 /// Resource access information from JWT claims

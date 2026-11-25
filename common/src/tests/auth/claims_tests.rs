@@ -17,7 +17,7 @@ mod tests {
         Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/data-warehouse".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
@@ -137,7 +137,7 @@ mod tests {
         let claims = Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/data-warehouse".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
@@ -154,7 +154,7 @@ mod tests {
         let claims = Claims {
             sub: "test-user".to_string(),
             iss: "http://localhost:8080/auth/realms/data-warehouse".to_string(),
-            aud: "test-client".to_string(),
+            aud: vec!["test-client".to_string()],
             exp: 9999999999,
             iat: 0,
             resource_access: None,
@@ -166,5 +166,39 @@ mod tests {
         assert!(!claims.can_write("barbican"));
         assert!(!claims.can_read("barbican"));
         assert!(!claims.is_internal("barbican"));
+    }
+
+    fn parse(aud: serde_json::Value) -> Result<Claims, serde_json::Error> {
+        let mut raw = serde_json::json!({
+            "sub": "s", "iss": "i", "exp": 1, "iat": 0,
+            "resource_access": null
+        });
+        if !aud.is_null() {
+            raw["aud"] = aud;
+        }
+        serde_json::from_value(raw)
+    }
+
+    /// B10: `aud` may be a single string or a list.
+    #[test]
+    fn test_aud_string_or_list() {
+        assert_eq!(
+            parse(serde_json::json!("barbican")).unwrap().aud,
+            vec!["barbican"]
+        );
+        assert_eq!(
+            parse(serde_json::json!(["barbican", "account"]))
+                .unwrap()
+                .aud,
+            vec!["barbican", "account"]
+        );
+    }
+
+    /// `aud` is still required, and must be strings.
+    #[test]
+    fn test_aud_missing_or_wrong_type_rejected() {
+        assert!(parse(serde_json::Value::Null).is_err());
+        assert!(parse(serde_json::json!(42)).is_err());
+        assert!(parse(serde_json::json!(["barbican", 1])).is_err());
     }
 }

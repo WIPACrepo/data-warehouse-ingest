@@ -187,6 +187,20 @@ impl TestKeycloak {
     pub fn token(&self, aud: &str, service: &str, roles: &[&str], ttl_secs: i64) -> String {
         sign_test_jwt(&test_claims(&self.issuer(), aud, service, roles, ttl_secs))
     }
+
+    /// Sign a token whose `aud` is a **list**, as Keycloak issues when a
+    /// token has more than one audience (REVIEW.md rev. 2, B10).
+    pub fn token_with_audiences(
+        &self,
+        auds: &[&str],
+        service: &str,
+        roles: &[&str],
+        ttl_secs: i64,
+    ) -> String {
+        let mut claims = test_claims(&self.issuer(), "", service, roles, ttl_secs);
+        claims["aud"] = json!(auds);
+        sign_test_jwt(&claims)
+    }
 }
 
 /// Start a mock Keycloak for `realm` on an ephemeral port.
