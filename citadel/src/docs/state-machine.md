@@ -121,10 +121,11 @@ Every write to a job document, and what stops it from undoing a concurrent write
 | Insert | `job_start::start_job` | new document |
 | Roll back a rejected start | `publish_inbox::rollback_job` | deletes by the request's fresh UUID `job_id`, before the job was ever submitted (no other writer acts on it yet) |
 | `queued → running` | `job_start::record_running` | `{job_id, version, status: queued}` + `$inc version`; otherwise only sets a missing executor id |
-| Terminal result from a callback | `job_callback::persist_terminal_job_update` | `{job_id, version}` + `$inc version` |
-| Notification error | `job_callback::push_job_error` | none: `$push` to `errors` only, which cannot undo another write and is never erased (no whole-document writes remain) |
+| Terminal result (callback, poller) | `jobs::finish::persist_terminal_job_update` (via `finish_job`) | `{job_id, version}` + `$inc version` |
+| Progress | `job_progress::record_progress` | `status ∈ {queued, running, cancelling}`; sets only `progress` (no other write touches it), no version bump |
+| Notification error | `jobs::finish::push_job_error` | none: `$push` to `errors` only, which cannot undo another write and is never erased (no whole-document writes remain) |
 | Compensation `→ failed` | `compensate::mark_job_failed` | `status ∈ {queued, running}` + `$inc version` |
-| `→ cancelling` | `cancel_job`, poller `cancel_stale_queued_jobs` | `{job_id, version}` + `$inc version` |
+| `→ cancelling` | `cancel_job`, poller `cancel_stale_queued_jobs`, `record_interruption` (4th interruption, if stopping fails) | `{job_id, version}` + `$inc version` |
 | `→ cancelled` / `timed_out` / settled `completed`/`failed` | poller (`finish_job`) | `{job_id, version}` + `$inc version` |
 | `barbican_synced_at` | `finish_job`, self-heal | none: sets only this marker, which no other write touches |
 

@@ -79,6 +79,10 @@ impl JwtValidator {
         // 7. Set up validation
         let mut validation = Validation::new(alg);
         validation.validate_exp = true;
+        // `nbf` ("not before") with the same leeway as `exp`; a token without
+        // `nbf` is fine (Keycloak access tokens normally omit it). It was not
+        // checked before, although the docs described leeway for it (B23).
+        validation.validate_nbf = true;
         // jsonwebtoken's leeway is in SECONDS; config is in milliseconds.
         validation.leeway = self.config.leeway_secs();
         validation.iss = Some(HashSet::from_iter(vec![self.config.issuer()]));
@@ -104,6 +108,12 @@ impl JwtValidator {
                         .with_label_values(&["invalid_audience"])
                         .inc();
                     AuthError::InvalidAudience
+                }
+                jsonwebtoken::errors::ErrorKind::ImmatureSignature => {
+                    metrics::TOKEN_VALIDATION_TOTAL
+                        .with_label_values(&["not_yet_valid"])
+                        .inc();
+                    AuthError::InvalidToken("Token not yet valid (nbf)".to_string())
                 }
                 jsonwebtoken::errors::ErrorKind::InvalidSignature => {
                     metrics::TOKEN_VALIDATION_TOTAL

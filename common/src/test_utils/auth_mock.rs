@@ -294,3 +294,33 @@ pub async fn start_test_keycloak(realm: &str) -> TestKeycloak {
 pub fn testing_mode_lookup(name: &str) -> Option<String> {
     (name == crate::config::TESTING_MODE_VAR).then(|| "1".to_string())
 }
+
+/// `kid` of the fixed P-384 test key (ES384 tests, B23).
+pub const TEST_ES384_KID: &str = "test-es384-key";
+
+/// A fixed P-384 private key (PKCS#8 PEM) **for tests only**: signs ES384
+/// tokens that [`test_es384_jwk`] verifies. Generated with
+/// `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384`.
+pub const TEST_ES384_PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDBUQr1mDlBgAX3GbuR8\nbqeomcfwqhx5hn4YkUGSUEG1s0mB6+y0D14GDTs6Im6ELdChZANiAATJtcBSl8av\nJf6fnFtcGw8Sr78MmXT0ca1K43GeI7ZBw2s9RiOwN/vD3kX8lXf6yFgb1SJ/07cV\nK6hQ/2P4K+JgQRPxgSwT0V/TLmfDMP1487IZA+C0XVY5eNjrgx9vxfM=\n-----END PRIVATE KEY-----\n";
+
+/// The public JWK of [`TEST_ES384_PRIVATE_PEM`].
+pub fn test_es384_jwk() -> serde_json::Value {
+    json!({
+        "kty": "EC",
+        "kid": TEST_ES384_KID,
+        "use": "sig",
+        "alg": "ES384",
+        "crv": "P-384",
+        "x": "ybXAUpfGryX-n5xbXBsPEq-_DJl09HGtSuNxniO2QcNrPUYjsDf7w95F_JV3-shY",
+        "y": "G9Uif9O3FSuoUP9j-CviYEET8YEsE9Ff0y5nwzD9ePOyGQPgtF1WOXjY64Mfb8Xz",
+    })
+}
+
+/// Sign `claims` with the fixed P-384 test key (ES384).
+pub fn sign_test_jwt_es384(claims: &serde_json::Value) -> String {
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES384);
+    header.kid = Some(TEST_ES384_KID.to_string());
+    let key = jsonwebtoken::EncodingKey::from_ec_pem(TEST_ES384_PRIVATE_PEM.as_bytes())
+        .expect("test ES384 key must parse");
+    jsonwebtoken::encode(&header, claims, &key).expect("test ES384 JWT must sign")
+}

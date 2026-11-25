@@ -60,13 +60,11 @@ pub async fn auth_middleware(
         Ok(claims) => claims,
         Err(e) => {
             tracing::warn!("JWT validation failed: {}", redact_auth_error(&e));
-            return Err(match e {
-                AuthError::JwksNotAvailable
-                | AuthError::JwksFetchFailed(_)
-                | AuthError::JwksParseFailed(_) => AppError::ServiceUnavailable(
-                    "JWT verification temporarily unavailable".to_string(),
-                ),
-                other => AppError::AuthError(redact_auth_error(&other)),
+            // One mapping for 401 vs 503 (`AuthError::is_server_side`, B23).
+            return Err(if e.is_server_side() {
+                AppError::ServiceUnavailable("JWT verification temporarily unavailable".to_string())
+            } else {
+                AppError::AuthError(redact_auth_error(&e))
             });
         }
     };

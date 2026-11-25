@@ -378,6 +378,13 @@ mod tests {
         delete_inbox_dir(&inbox).await.unwrap();
     }
 
+    /// B24: progress retries wait 1 s, then 2 s, as documented.
+    #[test]
+    fn test_progress_retry_delay() {
+        assert_eq!(progress_retry_delay(1), Duration::from_secs(1));
+        assert_eq!(progress_retry_delay(2), Duration::from_secs(2));
+    }
+
     #[test]
     fn test_citadel_base_url_strips_callback_suffix() {
         let config = config_with_callback_url("http://localhost:8081/api/v1/job/callback");
@@ -517,6 +524,12 @@ fn build_progress_request(
     }
 }
 
+/// Wait before progress attempt `attempt + 1`: 1 s, then 2 s (it was 2 s /
+/// 4 s, unlike the comment and the docs, B24).
+fn progress_retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs(2_u64.pow(attempt.saturating_sub(1)))
+}
+
 /// POST a progress snapshot to Citadel with bounded retry + backoff.
 /// Never fails the transfer: after the final attempt the error is logged and
 /// the function returns. Each attempt carries a fresh timestamp and nonce.
@@ -584,7 +597,7 @@ async fn send_progress(config: &JobConfig, progress: &citadel::jobs::types::JobP
             );
             return;
         }
-        tokio::time::sleep(Duration::from_secs(2_u64.pow(attempt))).await;
+        tokio::time::sleep(progress_retry_delay(attempt)).await;
     }
 }
 

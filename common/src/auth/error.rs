@@ -61,9 +61,20 @@ pub enum ConfigError {
     InvalidValue(String),
 }
 
-// Implement conversion to StatusCode for middleware
-impl From<AuthError> for axum::http::StatusCode {
-    fn from(err: AuthError) -> Self {
+impl AuthError {
+    /// True when the failure is on the server side (the JWKS cannot be
+    /// fetched or parsed, or a key Keycloak published cannot be used), so the
+    /// caller cannot fix it with a different token: `503`. Everything else
+    /// is a problem with the token: `401`. The middleware and
+    /// `From<AuthError> for StatusCode` both use this (REVIEW.md rev. 2, B23:
+    /// they used to disagree on key errors).
+    pub fn is_server_side(&self) -> bool {
+        axum::http::StatusCode::from(self) == axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+impl From<&AuthError> for axum::http::StatusCode {
+    fn from(err: &AuthError) -> Self {
         match err {
             AuthError::TokenExpired
             | AuthError::InvalidToken(_)
@@ -82,5 +93,11 @@ impl From<AuthError> for axum::http::StatusCode {
             | AuthError::UnsupportedCurve(_)
             | AuthError::TokenRequestFailed(_) => Self::SERVICE_UNAVAILABLE,
         }
+    }
+}
+
+impl From<AuthError> for axum::http::StatusCode {
+    fn from(err: AuthError) -> Self {
+        Self::from(&err)
     }
 }

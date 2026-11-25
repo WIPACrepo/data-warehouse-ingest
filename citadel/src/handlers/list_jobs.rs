@@ -44,6 +44,17 @@ pub struct ListJobsResponse {
     pub jobs: Vec<JobSummary>,
 }
 
+/// Job status values as stored and returned (`JobStatus`, snake_case).
+pub const JOB_STATUSES: [&str; 7] = [
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "cancelling",
+    "cancelled",
+    "timed_out",
+];
+
 pub async fn list_jobs(
     State(app_state): State<AppState>,
     Extension(claims): Extension<Claims>,
@@ -62,7 +73,15 @@ pub async fn list_jobs(
     let mut filter = doc! {};
 
     if let Some(status) = params.status {
-        filter.insert("status", status.to_lowercase());
+        // An unknown status used to match nothing silently (B24).
+        let status = status.trim().to_lowercase();
+        if !JOB_STATUSES.contains(&status.as_str()) {
+            return Err(AppError::ValidationError(format!(
+                "unknown job status '{status}' (expected one of: {})",
+                JOB_STATUSES.join(", ")
+            )));
+        }
+        filter.insert("status", status);
     }
 
     if let Some(inbox_id) = params.inbox_id
@@ -96,7 +115,8 @@ pub async fn list_jobs(
             job_id: job.job_id,
             inbox_id: job.inbox_id.to_string(),
             job_type: job_type_str.to_string(),
-            status: format!("{:?}", job.status).to_lowercase(),
+            // `timed_out`, as stored and documented (`{:?}` gave `timedout`, B24).
+            status: crate::jobs::finish::status_str(&job.status).to_string(),
             created_at: job.created_at,
         });
     }

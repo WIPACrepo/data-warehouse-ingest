@@ -94,6 +94,7 @@ audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
 | `iss` | Must equal `{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}` | Issuer validation |
 | `aud` | Must contain `BARBICAN_KEYCLOAK_CLIENT_ID` (default `barbican`; needs a Keycloak audience mapper) | Audience validation |
 | `exp` | Must be in future (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms) | Expiration check |
+| `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (B23; was not checked) |
 | `resource_access.barbican.roles` | Must contain required role | Authorization check |
 
 ---
@@ -155,7 +156,11 @@ D7) — never bare status codes.
 }
 ```
 
-**503 Service Unavailable** - JWKS unavailable:
+**503 Service Unavailable** - the server cannot verify tokens right now: the
+JWKS cannot be fetched or parsed, or the key the token names is published in
+a form Barbican cannot use (unsupported key type/curve/algorithm, or an EC
+key whose curve does not match its algorithm). A different token would not
+help, so this is not a 401 (`AuthError::is_server_side`, B23):
 ```json
 {
   "error": "service_unavailable",
@@ -478,8 +483,10 @@ Role helpers take the service name, which selects
 ### Auth middleware (`common::auth_middleware`)
 
 `auth_middleware(State<Arc<AuthMiddlewareState>>, Request, Next) -> Result<Response, AppError>`:
-missing/invalid Bearer → 401 `auth_error`; JWKS unavailable → 503
-`service_unavailable`; none of `required_roles` (and not `admin`) → 403
+missing/invalid Bearer, or a token problem (expired, not yet valid, bad
+signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed)
+→ 401 `auth_error`; a server-side problem (JWKS unavailable, unusable key) →
+503 `service_unavailable` (`AuthError::is_server_side`); none of `required_roles` (and not `admin`) → 403
 `forbidden`; otherwise `Claims` are inserted into request extensions.
 
 ---
@@ -501,7 +508,7 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` (requires an audience mapper on the Keycloak client) |
 | `BARBICAN_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, external routes); must be non-empty |
-| `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms; `HS*` and `none` rejected |
+| `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` (maximum 60000) |

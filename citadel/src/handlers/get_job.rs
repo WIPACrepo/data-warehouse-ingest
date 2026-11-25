@@ -56,7 +56,8 @@ pub async fn get_job(
             job_id: job.job_id,
             inbox_id: job.inbox_id.to_string(),
             job_type: job_type_str.to_string(),
-            status: format!("{:?}", job.status).to_lowercase(),
+            // `timed_out`, as stored and documented (`{:?}` gave `timedout`, B24).
+            status: crate::jobs::finish::status_str(&job.status).to_string(),
             progress: job.progress,
             errors: job.errors,
             result: job.result,

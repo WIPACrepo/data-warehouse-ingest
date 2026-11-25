@@ -256,7 +256,15 @@ impl JwksCache {
             .find(|k| k.kid.as_deref() == Some(kid))
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
-        let alg = match jwk.alg.as_deref().unwrap_or("RS256") {
+        // Without an `alg`, infer it from the key (it used to default to
+        // RS256 for every key type, B23).
+        let inferred = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
+            ("EC", Some("P-384")) => "ES384",
+            ("EC", _) => "ES256",
+            ("OKP", _) => "EdDSA",
+            _ => "RS256",
+        };
+        let alg = match jwk.alg.as_deref().unwrap_or(inferred) {
             "RS256" => Algorithm::RS256,
             "RS384" => Algorithm::RS384,
             "RS512" => Algorithm::RS512,
@@ -288,11 +296,20 @@ impl JwksCache {
                     let crv = jwk.crv.as_ref().ok_or_else(|| {
                         AuthError::InvalidKey("Missing 'crv' in EC JWK".to_string())
                     })?;
-                    if crv == "P-256" {
-                        DecodingKey::from_ec_components(x, y)
-                            .map_err(|e| AuthError::InvalidKey(format!("Invalid EC key: {}", e)))?
-                    } else {
-                        return Err(AuthError::UnsupportedCurve(crv.to_string()));
+                    // The curve must be the one the algorithm uses (B23: only
+                    // P-256 was accepted, so ES384 keys always failed).
+                    match (alg, crv.as_str()) {
+                        (Algorithm::ES256, "P-256") | (Algorithm::ES384, "P-384") => {
+                            DecodingKey::from_ec_components(x, y).map_err(|e| {
+                                AuthError::InvalidKey(format!("Invalid EC key: {}", e))
+                            })?
+                        }
+                        (_, "P-256" | "P-384") => {
+                            return Err(AuthError::InvalidKey(format!(
+                                "EC key on {crv} cannot be used with {alg:?}"
+                            )));
+                        }
+                        _ => return Err(AuthError::UnsupportedCurve(crv.to_string())),
                     }
                 }
                 "OKP" => {

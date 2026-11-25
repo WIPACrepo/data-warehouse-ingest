@@ -252,7 +252,7 @@ prefix `{P}` = `BARBICAN` or `CITADEL`:
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | |
 | `{P}_KEYCLOAK_CLIENT_ID` | `barbican` / `citadel` | Expected `aud`; requires a Keycloak audience mapper |
 | `{P}_REQUIRED_ROLES` | `read,write` | Must be non-empty |
-| `{P}_ALLOWED_ALGORITHMS` | `RS256` | `HS*` and `none` rejected |
+| `{P}_ALLOWED_ALGORITHMS` | `RS256` | Any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `{P}_JWKS_REFRESH_SECS` | `60` | Minimum 60 |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | Last good keys usable this long while Keycloak is unreachable; ≥ refresh interval |
 | `{P}_TOKEN_LEEWAY_MS` | `5000` | Maximum 60000 |

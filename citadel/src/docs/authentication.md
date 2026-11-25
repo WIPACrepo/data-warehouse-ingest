@@ -486,7 +486,7 @@ impl JwksCache {
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` (needs a Keycloak audience mapper) |
 | `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, non-empty) |
-| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms; `HS*`/`none` rejected at startup |
+| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` | `exp`/`nbf` clock-skew leeway (maximum 60000) |

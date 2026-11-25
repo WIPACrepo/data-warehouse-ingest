@@ -1,0 +1,161 @@
+//! Integration tests (MongoDB) for the job read API and progress storage
+//! (REVIEW.md rev. 2, B24).
+//!
+//! Run with: `cargo test -p citadel --test job_api --features integration-tests`
+
+#![cfg(feature = "integration-tests")]
+
+mod support;
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
+use mongodb::bson::{doc, oid::ObjectId};
+
+use citadel::error::AppError;
+use citadel::handlers::get_job::get_job;
+use citadel::handlers::job_progress::{JobProgressRequest, job_progress};
+use citadel::handlers::list_jobs::{JOB_STATUSES, ListJobsParams, list_jobs};
+use citadel::jobs::executor::MockExecutor;
+use citadel::jobs::types::{JobStatus, JobType};
+use citadel::middleware::job_auth::JobCaller;
+use citadel::models::JobDB;
+use support::{RecordingTransitioner, citadel_claims, fresh_db};
+
+fn job(status: JobStatus) -> JobDB {
+    let inbox_id = ObjectId::new();
+    let mut job = JobDB::new(
+        format!("job-{}", ObjectId::new()),
+        inbox_id,
+        JobType::PublishInbox {
+            inbox_id,
+            notify_catalog: false,
+            notify_lta: false,
+            warehouse_path: "/w".into(),
+        },
+        "mock",
+    );
+    job.status = status;
+    job
+}
+
+/// `timed_out` is reported as stored and documented (it came out as
+/// `timedout`).
+#[tokio::test]
+async fn test_get_job_reports_snake_case_status() {
+    let (client, config) = fresh_db("citadel_jobapi").await;
+    let state = support::app_state(
+        &config,
+        &client,
+        Arc::new(RecordingTransitioner::default()),
+        Arc::new(MockExecutor::new(config.clone())),
+    );
+    let j = job(JobStatus::TimedOut);
+    citadel::db::jobs_collection(&client, &config)
+        .insert_one(&j)
+        .await
+        .unwrap();
+
+    let (_, Json(body)) = get_job(
+        State(state),
+        Extension(citadel_claims(&["read"])),
+        Path(j.job_id.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(serde_json::to_value(&body).unwrap()["status"], "timed_out");
+    client.database(&config.mongodb_database).drop().await.ok();
+}
+
+/// An unknown status filter is a 400 (it matched nothing silently).
+#[tokio::test]
+async fn test_list_jobs_rejects_unknown_status() {
+    let (client, config) = fresh_db("citadel_jobapi").await;
+    let state = support::app_state(
+        &config,
+        &client,
+        Arc::new(RecordingTransitioner::default()),
+        Arc::new(MockExecutor::new(config.clone())),
+    );
+    let query: ListJobsParams =
+        serde_json::from_value(serde_json::json!({ "status": "timedout" })).unwrap();
+    let err = list_jobs(
+        State(state),
+        Extension(citadel_claims(&["read"])),
+        Query(query),
+    )
+    .await
+    .expect_err("unknown status must be rejected");
+    assert!(matches!(err, AppError::ValidationError(_)), "{err:?}");
+    assert!(JOB_STATUSES.contains(&"timed_out"));
+    client.database(&config.mongodb_database).drop().await.ok();
+}
+
+async fn report(state: &citadel::AppState, job_id: &str, processed_files: u64) {
+    let request: JobProgressRequest = serde_json::from_value(serde_json::json!({
+        "job_id": job_id,
+        "phase": "transferring",
+        "total_files": 10,
+        "processed_files": processed_files,
+        "total_bytes": 1000,
+        "transferred_bytes": processed_files * 100,
+    }))
+    .unwrap();
+    let (status, _) = job_progress(
+        State(state.clone()),
+        Extension(JobCaller::Admin {
+            subject: "tester".into(),
+        }),
+        axum::http::HeaderMap::new(),
+        Json(request),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::OK);
+}
+
+/// Progress is stored on a running job (it was never written), and a late
+/// report does not change a finished job.
+#[tokio::test]
+async fn test_progress_is_stored_while_running_only() {
+    let (client, config) = fresh_db("citadel_jobapi").await;
+    let state = support::app_state(
+        &config,
+        &client,
+        Arc::new(RecordingTransitioner::default()),
+        Arc::new(MockExecutor::new(config.clone())),
+    );
+    let coll = citadel::db::jobs_collection(&client, &config);
+    let running = job(JobStatus::Running);
+    let finished = job(JobStatus::Completed);
+    coll.insert_one(&running).await.unwrap();
+    coll.insert_one(&finished).await.unwrap();
+
+    report(&state, &running.job_id, 4).await;
+    report(&state, &finished.job_id, 4).await;
+
+    let stored = coll
+        .find_one(doc! { "job_id": &running.job_id })
+        .await
+        .unwrap()
+        .unwrap();
+    let progress = stored.progress.expect("progress stored");
+    assert_eq!(
+        (progress.processed_files, progress.processed_bytes),
+        (4, 400)
+    );
+    assert_eq!(progress.phase, "transferring");
+    assert_eq!(
+        stored.version, running.version,
+        "progress does not bump version"
+    );
+
+    let stored = coll
+        .find_one(doc! { "job_id": &finished.job_id })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.progress.is_none());
+    client.database(&config.mongodb_database).drop().await.ok();
+}

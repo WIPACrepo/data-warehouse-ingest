@@ -272,7 +272,9 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-`status` is the lowercase form of the [`JobStatus`](state-machine.md#job-statuses) enum (`queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out`).
+`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out` (it used to come out as `timedout`; B24).
+
+`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report. (It was never stored before B24.)
 
 **Errors:**
 - `404` — job not found
@@ -293,7 +295,7 @@ Authorization: Bearer <jwt_token>
 **Required Role:** `read`, `write`, or `admin`
 
 **Query Parameters:**
-- `status` — filter by job status string (optional)
+- `status` — filter by job status (optional): one of the values above; anything else is `400 validation_error`
 - `inbox_id` — filter by inbox ObjectId (optional)
 - `limit` — maximum results (default `100`)
 
@@ -441,7 +443,7 @@ Authenticated exactly like the job callback (admin JWT, or `X-Callback-Secret` +
 
 Field semantics: `transferred_bytes` is **bytes processed** by the job's operation — bytes copied for a publish job, bytes removed for a delete job (the wire name is kept for worker compatibility). Each send attempt (up to 3, backoff 1 s / 2 s) carries a fresh `timestamp` + `nonce`.
 
-**Behavior:** validates the callback credentials, loads the job, and forwards the counts to Barbican for the matching job type: publish → `publish/progress` (`transferred_bytes`); delete → `delete/progress` with `transferred_bytes` sent as **`deleted_bytes`** (plus `total_bytes`, `phase`). Note: `citadel-job`'s `execute_delete` does not currently report progress, so delete jobs only reach Barbican's `delete/start` and terminal transitions in practice. Forwarding is **best-effort** — failures are logged (and metered by the Barbican client) but the handler still returns `200 {"acknowledged": true}` so a Barbican outage never disturbs the transfer.
+**Behavior:** validates the callback credentials, loads the job, stores the counts as the job's `progress` (only while it is still in progress; this write is not version-checked and does not bump `version`, since no other write touches `progress`), and forwards the counts to Barbican for the matching job type: publish → `publish/progress` (`transferred_bytes`); delete → `delete/progress` with `transferred_bytes` sent as **`deleted_bytes`** (plus `total_bytes`, `phase`). Note: `citadel-job`'s `execute_delete` does not currently report progress, so delete jobs only reach Barbican's `delete/start` and terminal transitions in practice. Forwarding is **best-effort** — failures are logged (and metered by the Barbican client) but the handler still returns `200 {"acknowledged": true}` so a Barbican outage never disturbs the transfer.
 
 ---
 

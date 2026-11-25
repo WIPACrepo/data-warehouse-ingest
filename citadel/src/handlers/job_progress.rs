@@ -82,6 +82,8 @@ pub async fn job_progress(
         .map_err(|e| AppError::DatabaseError(format!("Failed to find job: {}", e)))?
         .ok_or_else(|| AppError::JobNotFound(request.job_id.clone()))?;
 
+    record_progress(&jobs_coll, &request).await;
+
     let forward_result = match &job.job_type {
         JobType::PublishInbox { inbox_id, .. } => {
             forward_publish(&app_state, inbox_id, &request).await
@@ -115,6 +117,48 @@ pub async fn job_progress(
         StatusCode::OK,
         Json(JobProgressResponse { acknowledged: true }),
     ))
+}
+
+/// Store the latest progress on the job (B24: `JobDB.progress` was never
+/// written, although `GET /api/v1/job/{id}` shows it, and B15's recovery of
+/// a missed successful callback reads its counts).
+///
+/// Only while the job is still in progress (`queued|running|cancelling`), so
+/// a late report cannot change a finished job. It sets only `progress`, which
+/// no other write touches, so it is not version-checked (like
+/// `push_job_error`, B14) and does not bump `version`. Best effort: a failure
+/// is logged and never fails the report.
+async fn record_progress(
+    jobs_coll: &mongodb::Collection<crate::models::JobDB>,
+    request: &JobProgressRequest,
+) {
+    let progress = crate::jobs::types::JobProgress {
+        total_files: request.total_files as usize,
+        processed_files: request.processed_files as usize,
+        total_bytes: request.total_bytes,
+        processed_bytes: request.transferred_bytes,
+        phase: phase_or(&request.phase, "in_progress").to_string(),
+        last_updated: Utc::now(),
+    };
+    let progress = match mongodb::bson::to_bson(&progress) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!("Progress for job {} not stored: {}", request.job_id, e);
+            return;
+        }
+    };
+    let result = jobs_coll
+        .update_one(
+            mongodb::bson::doc! {
+                "job_id": &request.job_id,
+                "status": { "$in": ["queued", "running", "cancelling"] },
+            },
+            mongodb::bson::doc! { "$set": { "progress": progress } },
+        )
+        .await;
+    if let Err(e) = result {
+        tracing::warn!("Progress for job {} not stored: {}", request.job_id, e);
+    }
 }
 
 /// Forward publish-style progress to Barbican's `publish/progress`.

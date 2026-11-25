@@ -198,4 +198,146 @@ mod tests {
             AuthConfig::from_lookup("SVC", |n| (n == "CI_TESTING").then(|| "1".into())).unwrap();
         assert_eq!(ok.jwks_max_stale_secs, 86_400);
     }
+
+    // ---------------------------------------------------------------------
+    // B23: nbf, ES384, and 401 vs 503 for key problems
+    // ---------------------------------------------------------------------
+
+    fn validator(server: &Server, algorithms: &[&str]) -> (JwtValidator, AuthConfig) {
+        let config = AuthConfig {
+            keycloak_url: "http://kc".into(),
+            keycloak_realm: "r".into(),
+            keycloak_client_id: "svc".into(),
+            required_roles: vec!["read".into()],
+            allowed_algorithms: algorithms.iter().map(|a| a.to_string()).collect(),
+            jwks_refresh_secs: 3600,
+            jwks_max_stale_secs: 86_400,
+            leeway_ms: 0,
+        };
+        let cache = Arc::new(JwksCache::new(server.url.clone(), 3600));
+        (JwtValidator::new(cache, config.clone()), config)
+    }
+
+    /// `nbf` in the future is rejected; in the past, or absent, is fine.
+    #[tokio::test]
+    async fn test_nbf_is_checked() {
+        let server = Server::start(test_signing_jwks()).await;
+        let (validator, config) = validator(&server, &["RS256"]);
+        let claims = |nbf: Option<i64>| {
+            let mut c = test_claims(&config.issuer(), "svc", "svc", &["read"], 300);
+            if let Some(nbf) = nbf {
+                c["nbf"] = json!(nbf);
+            }
+            sign_test_jwt(&c)
+        };
+        let now = chrono::Utc::now().timestamp();
+        let err = validator
+            .validate(&claims(Some(now + 600)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, crate::auth::AuthError::InvalidToken(m) if m.contains("nbf")),
+            "{err:?}"
+        );
+        assert!(validator.validate(&claims(Some(now - 600))).await.is_ok());
+        assert!(validator.validate(&claims(None)).await.is_ok());
+    }
+
+    /// ES384 (P-384) tokens validate; they always failed before (only P-256
+    /// keys were built).
+    #[tokio::test]
+    async fn test_es384_token_validates() {
+        use crate::test_utils::{sign_test_jwt_es384, test_es384_jwk};
+        let server = Server::start(json!({ "keys": [test_es384_jwk()] })).await;
+        let (validator, config) = validator(&server, &["ES384"]);
+        let token =
+            sign_test_jwt_es384(&test_claims(&config.issuer(), "svc", "svc", &["read"], 300));
+        let claims = validator.validate(&token).await.expect("ES384 accepted");
+        assert_eq!(claims.sub, "test-subject");
+    }
+
+    /// A key whose curve does not match its algorithm is unusable: a
+    /// server-side problem (503), not the caller's token (401).
+    #[tokio::test]
+    async fn test_curve_algorithm_mismatch_is_invalid_key() {
+        let mut jwk = crate::test_utils::test_es384_jwk();
+        jwk["crv"] = json!("P-256");
+        let server = Server::start(json!({ "keys": [jwk] })).await;
+        let cache = JwksCache::new(server.url.clone(), 3600);
+        let err = cache
+            .get_decoding_key(crate::test_utils::TEST_ES384_KID)
+            .await
+            .err()
+            .expect("mismatch must fail");
+        assert!(
+            matches!(err, crate::auth::AuthError::InvalidKey(_)),
+            "{err:?}"
+        );
+        assert!(err.is_server_side());
+    }
+
+    /// One mapping: token problems are 401, server-side problems 503.
+    #[test]
+    fn test_auth_error_status_mapping() {
+        use crate::auth::AuthError as E;
+        use axum::http::StatusCode as S;
+        let client_side = [
+            E::TokenExpired,
+            E::InvalidToken("x".into()),
+            E::MissingKeyId,
+            E::InvalidIssuer,
+            E::InvalidAudience,
+            E::AlgorithmNotAllowed("x".into()),
+            E::UnknownKeyId("x".into()),
+        ];
+        for e in client_side {
+            assert_eq!(S::from(&e), S::UNAUTHORIZED, "{e:?}");
+            assert!(!e.is_server_side());
+        }
+        let server_side = [
+            E::JwksNotAvailable,
+            E::JwksFetchFailed("x".into()),
+            E::JwksParseFailed("x".into()),
+            E::InvalidKey("x".into()),
+            E::UnsupportedAlgorithm("x".into()),
+            E::UnsupportedKeyType("x".into()),
+            E::UnsupportedCurve("x".into()),
+        ];
+        for e in server_side {
+            assert_eq!(S::from(&e), S::SERVICE_UNAVAILABLE, "{e:?}");
+            assert!(e.is_server_side());
+        }
+    }
+
+    /// Through the middleware: a token whose key Keycloak published in an
+    /// unusable form gets 503 (it used to get 401).
+    #[tokio::test]
+    async fn test_middleware_returns_503_for_unusable_key() {
+        use crate::auth::middleware::{AuthMiddlewareState, auth_middleware};
+        use tower::ServiceExt;
+        let mut jwk = test_signing_jwks()["keys"][0].clone();
+        jwk["kty"] = json!("oct"); // a key type we cannot verify with
+        let server = Server::start(json!({ "keys": [jwk] })).await;
+        let (validator, config) = validator(&server, &["RS256"]);
+        let state = Arc::new(AuthMiddlewareState {
+            validator: Arc::new(validator),
+            required_roles: vec!["read".into()],
+            service_name: "svc".into(),
+        });
+        let app = Router::new()
+            .route("/x", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(state, auth_middleware));
+        let token = sign_test_jwt(&test_claims(&config.issuer(), "svc", "svc", &["read"], 300));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/x")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
