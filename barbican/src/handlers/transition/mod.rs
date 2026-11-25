@@ -22,6 +22,34 @@ pub(crate) fn stored_datetime(dt: &chrono::DateTime<chrono::Utc>) -> mongodb::bs
     mongodb::bson::to_bson(dt).expect("a chrono DateTime always serializes")
 }
 
+/// The progress sub-document to store, or `400 validation_error` if it
+/// cannot be stored (REVIEW.md rev. 2, B21).
+///
+/// The counters are `u64` but BSON integers are signed 64-bit, so a counter
+/// above `i64::MAX` cannot be encoded. This used to `unwrap()` and panic the
+/// handler on such a request body.
+pub(crate) fn progress_document(progress: &common::InboxProgress) -> Result<Document, AppError> {
+    mongodb::bson::to_document(progress).map_err(|_| {
+        AppError::ValidationError(format!(
+            "progress counters must not exceed {} (got total_files={}, processed_files={}, \
+             total_bytes={}, transferred_bytes={}, deleted_bytes={})",
+            i64::MAX,
+            progress.total_files,
+            progress.processed_files,
+            progress.total_bytes,
+            progress.transferred_bytes,
+            progress.deleted_bytes
+        ))
+    })
+}
+
+/// The error sub-document to store. Encoding strings and a date cannot fail
+/// in practice; if it did, it is a `500`, not a panic (B21).
+pub(crate) fn error_document(error: &InboxError) -> Result<Document, AppError> {
+    mongodb::bson::to_document(error)
+        .map_err(|e| AppError::InternalError(format!("failed to encode inbox error: {e}")))
+}
+
 /// Apply a version-conditional update; map zero matched docs to Conflict.
 ///
 /// This is the optimistic-locking primitive used by every state transition
@@ -133,10 +161,11 @@ pub(crate) async fn apply_trigger_failure(
     inbox.progress = None;
     inbox.updated_at = now;
 
+    let error_doc = error_document(&error)?;
     let update = doc! {
         "$set": {
             "status": "failed",
-            "error": mongodb::bson::to_document(&error).unwrap(),
+            "error": error_doc,
             "current_job_id": inbox.current_job_id.clone(),
             "progress": None::<mongodb::bson::Document>,
             "updated_at": stored_datetime(&inbox.updated_at),

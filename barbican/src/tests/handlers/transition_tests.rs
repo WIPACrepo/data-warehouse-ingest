@@ -21,7 +21,10 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    use crate::handlers::transition::{create_start, delete_start, publish_start};
+    use crate::handlers::transition::{
+        create_progress, create_start, delete_progress, delete_start, publish_progress,
+        publish_start,
+    };
     use crate::test_utils::create_test_state;
     use common::test_utils::InboxBuilder;
     use common::{InboxStatus, MockInboxStore};
@@ -119,6 +122,9 @@ mod tests {
             "/api/v1/inbox/{id}/create/start" => post(create_start),
             "/api/v1/inbox/{id}/publish/start" => post(publish_start),
             "/api/v1/inbox/{id}/delete/start" => post(delete_start),
+            "/api/v1/inbox/{id}/create/progress" => post(create_progress),
+            "/api/v1/inbox/{id}/publish/progress" => post(publish_progress),
+            "/api/v1/inbox/{id}/delete/progress" => post(delete_progress),
             _ => panic!("unhandled route {route}"),
         }
     }
@@ -298,5 +304,95 @@ mod tests {
             from_document::<common::InboxDB>(doc).is_err(),
             "a native BSON date is not readable by InboxDB (the original bug)"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Progress counters that BSON cannot hold (REVIEW.md rev. 2, B21)
+    // -----------------------------------------------------------------------
+
+    /// POST a progress body to `/api/v1/inbox/{id}/{op}/progress`.
+    async fn post_progress(
+        store: Arc<MockInboxStore>,
+        inbox_id: ObjectId,
+        op: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let route = format!("/api/v1/inbox/{{id}}/{op}/progress");
+        let app = Router::new()
+            .route(&route, route_handler(&route))
+            .with_state(create_test_state(store));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/inbox/{}/{op}/progress", inbox_id.to_hex()))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response_json(response).await)
+    }
+
+    /// A counter above `i64::MAX` is a 400 and writes nothing; it used to
+    /// panic the handler (`to_document(..).unwrap()`).
+    #[tokio::test]
+    async fn test_progress_counter_beyond_i64_is_rejected() {
+        for (op, in_progress, _) in OPS {
+            let (store, id) = seed_read_only_store(in_progress, Some("job-1"));
+            let (status, body) = post_progress(
+                store,
+                id,
+                op,
+                json!({ "job_id": "job-1", "phase": "copying", "total_bytes": u64::MAX }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{op}: {body}");
+            assert_eq!(body["error"], "validation_error", "{op}");
+            assert!(
+                body["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("must not exceed"),
+                "{op}: {body}"
+            );
+        }
+    }
+
+    /// A normal progress report is still stored.
+    #[tokio::test]
+    async fn test_progress_within_range_is_stored() {
+        for (op, in_progress, _) in OPS {
+            let mut mock_store = MockInboxStore::new();
+            let id = ObjectId::new();
+            let inbox = InboxBuilder::new()
+                .with_id(id)
+                .with_status(in_progress)
+                .with_current_job_id("job-1".to_string())
+                .build();
+            mock_store
+                .expect_find_one()
+                .returning(move |_| Ok(Some(inbox.clone())));
+            mock_store
+                .expect_update_one()
+                .with(predicate::always(), predicate::always())
+                .times(1)
+                .returning(|_, _| {
+                    let mut res = mongodb::results::UpdateResult::default();
+                    res.matched_count = 1;
+                    Ok(res)
+                });
+            let (status, body) = post_progress(
+                Arc::new(mock_store),
+                id,
+                op,
+                json!({ "job_id": "job-1", "phase": "copying", "total_bytes": i64::MAX as u64 }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{op}: {body}");
+            assert_eq!(body["progress"]["total_bytes"], i64::MAX, "{op}: {body}");
+        }
     }
 }

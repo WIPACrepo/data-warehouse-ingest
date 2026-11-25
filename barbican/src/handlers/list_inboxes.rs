@@ -21,6 +21,31 @@ fn default_limit() -> u64 {
     100
 }
 
+/// Largest page size; larger `limit` values are clamped to it.
+pub const MAX_LIMIT: u64 = 1000;
+
+/// Check and normalise paging parameters (REVIEW.md rev. 2, B22).
+///
+/// - `limit = 0` is rejected: MongoDB treats a limit of 0 as "no limit", so
+///   it used to bypass the [`MAX_LIMIT`] cap and return every inbox.
+/// - `limit > MAX_LIMIT` is clamped (as before).
+/// - `offset` must fit MongoDB's signed 64-bit `skip`; `offset + count`
+///   used to overflow for `offset = u64::MAX`.
+pub(crate) fn page(limit: u64, offset: u64) -> Result<(u64, u64), AppError> {
+    if limit == 0 {
+        return Err(AppError::ValidationError(
+            "limit must be at least 1".to_string(),
+        ));
+    }
+    if offset > i64::MAX as u64 {
+        return Err(AppError::ValidationError(format!(
+            "offset must not exceed {}",
+            i64::MAX
+        )));
+    }
+    Ok((limit.min(MAX_LIMIT), offset))
+}
+
 /// Paginated inbox list response envelope
 #[derive(Debug, Serialize)]
 pub struct ListInboxesResponse {
@@ -43,11 +68,11 @@ pub async fn list_inboxes(
         filter.insert("status", status);
     }
 
-    let limit = params.limit.min(1000);
+    let (limit, offset) = page(params.limit, params.offset)?;
 
     let mut find_options = mongodb::options::FindOptions::default();
     find_options.limit = Some(limit as i64);
-    find_options.skip = Some(params.offset);
+    find_options.skip = Some(offset);
 
     let results = state
         .store
@@ -61,13 +86,13 @@ pub async fn list_inboxes(
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?;
 
-    let has_more = params.offset + (results.len() as u64) < total;
+    let has_more = offset.saturating_add(results.len() as u64) < total;
 
     Ok(AppJson::new(ListInboxesResponse {
         inboxes: results,
         total,
         limit,
-        offset: params.offset,
+        offset,
         has_more,
     }))
 }

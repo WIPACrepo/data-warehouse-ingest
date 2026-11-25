@@ -100,9 +100,10 @@ pub async fn publish_progress(
     inbox.progress = Some(progress.clone());
     inbox.updated_at = now;
 
+    let progress_doc = super::progress_document(&progress)?;
     let update = doc! {
         "$set": {
-            "progress": mongodb::bson::to_document(&progress).unwrap(),
+            "progress": progress_doc,
             "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
@@ -203,10 +204,11 @@ pub async fn publish_failure(
     inbox.progress = None;
     inbox.updated_at = now;
 
+    let error_doc = super::error_document(&error)?;
     let update = doc! {
         "$set": {
             "status": "failed",
-            "error": mongodb::bson::to_document(&error).unwrap(),
+            "error": error_doc,
             "current_job_id": None::<String>,
             "progress": None::<mongodb::bson::Document>,
             "updated_at": super::stored_datetime(&inbox.updated_at),

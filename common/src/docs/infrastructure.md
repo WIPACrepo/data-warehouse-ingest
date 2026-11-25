@@ -208,12 +208,13 @@ Defined in `common/src/middleware.rs`:
 pub fn router_logging_layer<T>(router: Router<T>) -> Router<T>
 ```
 
-Wraps a router with two `tower-http` layers as a tuple:
+Wraps a router with three `tower-http` layers as a tuple:
 
 1. **`TraceLayer::new_for_http()`** — request tracing with a span including `method`, `uri`, and `matched_path` (from axum's `MatchedPath` extension).
 2. **`TimeoutLayer::with_status_code(StatusCode::INTERNAL_SERVER_ERROR, 10s)`** — caps every request at 10 seconds so graceful shutdown never hangs on a stuck request; overlong requests receive `500`.
+3. **`CatchPanicLayer::custom(panic_response)`** — a panic in a handler becomes a JSON `500 internal_error` (the panic message is logged, not returned) instead of a dropped connection (REVIEW.md rev. 2, B21).
 
-Applied via `common::router_logging_layer(router)` in Barbican's `create_app`.
+Applied via `common::router_logging_layer(router)` in Barbican's `create_app` and Citadel's `main.rs`.
 
 ---
 

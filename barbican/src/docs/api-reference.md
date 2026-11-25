@@ -170,8 +170,8 @@ Authorization: Bearer <jwt_token>
 
 **Query Parameters:**
 - `status` - Filter by status (optional)
-- `limit` - Maximum results (default: 100)
-- `offset` - Pagination offset (default: 0)
+- `limit` - Maximum results (default: 100). Must be at least 1 (`limit=0` → `400 validation_error`; MongoDB would treat 0 as "no limit"). Values above 1000 are clamped to 1000
+- `offset` - Pagination offset (default: 0); at most `9223372036854775807`, otherwise `400 validation_error`
 
 **Response (200 OK) — pagination envelope:**
 ```json
@@ -186,7 +186,8 @@ Authorization: Bearer <jwt_token>
 
 `total` is the count matching the same `status` filter (`count_documents`);
 `has_more = offset + len(inboxes) < total`. `offset` replaces the previously
-documented `skip` parameter (P1.4).
+documented `skip` parameter (P1.4). `limit=0` used to remove the 1000 cap and
+a huge `offset` overflowed (REVIEW.md rev. 2, B22).
 
 ---
 
@@ -316,6 +317,12 @@ POST /api/v1/inbox/{id}/create/progress
 ```
 
 Transition: `Creating` → `Creating` (progress field updated)
+
+Progress counters (`total_files`, `processed_files`, `total_bytes`,
+`transferred_bytes`, `deleted_bytes`, on all three `*/progress` endpoints) are
+stored as signed 64-bit integers: a value above `9223372036854775807` is
+`400 validation_error` and nothing is stored. Such a body used to crash the
+handler (REVIEW.md rev. 2, B21).
 
 Request Body:
 ```json
