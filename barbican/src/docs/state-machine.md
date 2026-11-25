@@ -80,7 +80,10 @@ In words:
 
 - `Active → Creating → Ready` (or `Creating → Failed`).
 - `Ready → Publishing → Published` (or `Publishing → Failed`).
-- `Ready | Failed → Deleting → Deleted` (or `Deleting → Failed`).
+- `Ready | Failed → Deleting → Deleted` (or `Deleting → Failed`). This
+  includes a `Failed` inbox whose create failed (it has no `inbox_path`);
+  Citadel used to refuse those with 422, leaving them `Failed` for good
+  (REVIEW.md rev. 2, B17).
 - `Published` and `Deleted` are terminal for the API. Deleting a `Published`
   inbox is **not** allowed (`delete_start` accepts `Ready|Failed` only). This
   is intentional (decision 2026-11-25); earlier docs wrongly listed

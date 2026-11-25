@@ -36,9 +36,8 @@ pub async fn delete_inbox(
     let object_id =
         ObjectId::parse_str(&inbox_id).map_err(|_| AppError::InboxNotFound(inbox_id.clone()))?;
 
-    // Get inbox metadata directly from MongoDB (shared collection, read-only for Citadel)
-    let inboxes_coll = inboxes_collection(&app_state.db_client, &app_state.config);
-    let inbox = inboxes_coll
+    // The inbox must exist (404 otherwise); read from the shared collection.
+    inboxes_collection(&app_state.db_client, &app_state.config)
         .find_one(doc! { "_id": object_id })
         .await
         .map_err(|e| {
@@ -47,12 +46,12 @@ pub async fn delete_inbox(
         })?
         .ok_or_else(|| AppError::InboxNotFound(inbox_id.clone()))?;
 
-    // Validate inbox must exist and have a path to be deleted
-    if inbox.inbox_path.is_none() {
-        return Err(AppError::InvalidStateTransition(
-            "Inbox must be created before deletion".to_string(),
-        ));
-    }
+    // No `inbox_path` check (REVIEW.md rev. 2, B17): an inbox whose create
+    // failed has none, and refusing it left the inbox `failed` for good.
+    // Whether it may be deleted is Barbican's `delete/start` decision
+    // (`Ready|Failed`), and the job removes `{inbox_base}/{inbox_id}`
+    // whether or not it exists (`job_path_env`; a missing directory counts
+    // as deleted).
 
     // Job row, quota, Barbican delete/start, executor submit (job_start.rs).
     let (status, response) = start_job(app_state, JobOp::Delete, object_id).await?;

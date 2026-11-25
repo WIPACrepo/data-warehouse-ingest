@@ -210,8 +210,8 @@ Authorization: Bearer <jwt_token>
 - `id` — the MongoDB `ObjectId` of the inbox
 
 **Behavior:**
-1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
-2. Validates the inbox has an `inbox_path`
+1. Checks the inbox exists in the shared MongoDB (`404` otherwise). It does **not** require an `inbox_path`: an inbox whose create failed has none and must still be deletable (B17). Whether the inbox may be deleted is decided by Barbican's `delete/start` (`ready|failed` only)
+2. The job removes `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`; a directory that does not exist counts as deleted (so a create that failed before or after making the directory are both handled)
 3. Creates a `DeleteInbox` job record in MongoDB (status `queued`)
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_DELETE_RATE_LIMIT`
 5. Transitions the inbox `ready|failed → deleting` via Barbican `delete/start` (same failure handling as publish)
@@ -231,7 +231,7 @@ Steps 3–6 run in the same detached task as publish.
 }
 ```
 
-**Errors:** same shape as [Publish Inbox](#publish-inbox)
+**Errors:** same shape as [Publish Inbox](#publish-inbox), except that there is no `inbox_path` check and no `400` for the warehouse path; `422` means Barbican's `delete/start` refused the state (e.g. `published`).
 
 ---
 
