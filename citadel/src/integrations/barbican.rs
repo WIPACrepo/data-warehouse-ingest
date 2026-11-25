@@ -420,13 +420,18 @@ pub(crate) fn classify_status(status: reqwest::StatusCode, detail: String) -> Po
              CITADEL_BARBICAN_CLIENT_ID/SECRET and the Keycloak audience mapper"
                 .to_string(),
         )),
+        S::FORBIDDEN => rejected(AppError::BadGateway(
+            "Barbican refused Citadel's service token (403); grant the \
+             Barbican client role 'citadel' to Citadel's service account"
+                .to_string(),
+        )),
         S::TOO_MANY_REQUESTS => PostError::retryable(AppError::BadGateway(format!(
             "Barbican returned 429: {detail}"
         ))),
         s if s.is_server_error() => PostError::retryable(AppError::BadGateway(format!(
             "Barbican returned {s}: {detail}"
         ))),
-        // 400, 403 and any other status: our bug or a misconfiguration.
+        // 400 and any other status: our bug or a misconfiguration.
         s => rejected(AppError::BadGateway(format!(
             "Barbican returned {s}: {detail}"
         ))),

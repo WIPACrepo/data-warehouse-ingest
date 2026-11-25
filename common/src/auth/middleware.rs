@@ -31,9 +31,11 @@ pub struct AuthMiddlewareState {
 ///   (503, code `service_unavailable`);
 /// - missing required role → `AppError::Forbidden` (403, code `forbidden`).
 ///
-/// An empty `required_roles` list disables the role gate entirely (valid
-/// Bearer token only) — used by services like Barbican whose internal
-/// transition endpoints are called only by a trusted peer (D9).
+/// Authorization is [`is_authorized`]: the service's `admin` role, or any of
+/// `required_roles`. The check fails closed: an empty `required_roles` list
+/// admits `admin` only. (It used to disable the role gate entirely, which
+/// left Barbican's internal routes open to every token holder; REVIEW.md
+/// rev. 2, B3.)
 pub async fn auth_middleware(
     State(state): State<Arc<AuthMiddlewareState>>,
     mut request: Request,
@@ -69,24 +71,15 @@ pub async fn auth_middleware(
         }
     };
 
-    // An empty `required_roles` list means this route is public-Bearer: the
-    // caller must present a valid JWT but no role gate applies (D9 — Barbican's
-    // 12 internal `*/{start,progress,complete,failure}` routes are reachable by
-    // any valid service token; trust is delegated to Citadel, the only caller).
-    let has_required_role = state.required_roles.is_empty()
-        || state.required_roles.iter().any(|role| {
-            claims.has_role(&state.service_name, role) || claims.is_admin(&state.service_name)
-        });
+    let has_required_role = is_authorized(&claims, &state.service_name, &state.required_roles);
 
     if !has_required_role {
         // Track which specific role was missing for denied requests
+        // Denied, so the caller holds none of these roles (nor admin).
         for role in &state.required_roles {
-            if !claims.has_role(&state.service_name, role) && !claims.is_admin(&state.service_name)
-            {
-                metrics::AUTHZ_DENIED_BY_ROLE
-                    .with_label_values(&[role, &state.service_name])
-                    .inc();
-            }
+            metrics::AUTHZ_DENIED_BY_ROLE
+                .with_label_values(&[role, &state.service_name])
+                .inc();
         }
         tracing::warn!(
             "User [REDACTED] lacks required roles for service '{}'",
@@ -107,6 +100,18 @@ pub async fn auth_middleware(
     request.extensions_mut().insert(claims);
 
     Ok(next.run(request).await)
+}
+
+/// The role decision made by [`auth_middleware`].
+///
+/// True when `claims` hold `service`'s `admin` role, or any role in
+/// `required_roles` for `service`. Fails closed: an empty `required_roles`
+/// admits `admin` only, never "any valid token".
+pub fn is_authorized(claims: &Claims, service: &str, required_roles: &[String]) -> bool {
+    claims.is_admin(service)
+        || required_roles
+            .iter()
+            .any(|role| claims.has_role(service, role))
 }
 
 fn redact_auth_error(err: &AuthError) -> String {

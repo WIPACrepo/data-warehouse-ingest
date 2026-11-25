@@ -8,7 +8,9 @@ mod tests {
     use crate::auth::config::AuthConfig;
     use crate::auth::jwks_cache::JwksCache;
     use crate::auth::jwt_validator::JwtValidator;
-    use crate::auth::middleware::{AuthMiddlewareState, ClaimsExtractor, auth_middleware};
+    use crate::auth::middleware::{
+        AuthMiddlewareState, ClaimsExtractor, auth_middleware, is_authorized,
+    };
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -276,22 +278,70 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_empty_required_roles_disables_role_gate() {
-        // D9: an empty `required_roles` list means "Bearer-only, no role
-        // gate". The middleware's decision is `required_roles.is_empty() ||
-        // any(role check)`, so an empty list short-circuits the role check.
-        // Assert that decision logic directly (a full signed-JWT round trip is
-        // out of scope for a unit test and is covered by the router tests in
-        // barbican's main_tests.rs / integration suites).
-        let state = AuthMiddlewareState {
-            validator: test_validator(),
-            required_roles: Vec::new(),
-            service_name: "test-service".to_string(),
-        };
-        assert!(
-            state.required_roles.is_empty(),
-            "Bearer-only routes must declare no required roles"
+    fn claims_with(service: &str, roles: &[&str]) -> Claims {
+        let mut resource_access = HashMap::new();
+        resource_access.insert(
+            service.to_string(),
+            ResourceAccess {
+                roles: roles.iter().map(|r| r.to_string()).collect(),
+            },
         );
+        Claims {
+            sub: "test-user".to_string(),
+            iss: "http://localhost:8080/realms/test".to_string(),
+            aud: service.to_string(),
+            exp: 9999999999,
+            iat: 0,
+            resource_access: Some(resource_access),
+        }
+    }
+
+    fn roles(list: &[&str]) -> Vec<String> {
+        list.iter().map(|r| r.to_string()).collect()
+    }
+
+    /// B3: an empty role list fails closed. It used to mean "any valid
+    /// token", which opened Barbican's internal routes to every token holder.
+    #[test]
+    fn test_empty_required_roles_admits_admin_only() {
+        assert!(!is_authorized(&claims_with("svc", &[]), "svc", &[]));
+        assert!(!is_authorized(&claims_with("svc", &["read"]), "svc", &[]));
+        assert!(is_authorized(&claims_with("svc", &["admin"]), "svc", &[]));
+    }
+
+    #[test]
+    fn test_any_required_role_is_enough() {
+        let required = roles(&["read", "write"]);
+        assert!(is_authorized(
+            &claims_with("svc", &["write"]),
+            "svc",
+            &required
+        ));
+        assert!(!is_authorized(
+            &claims_with("svc", &["citadel"]),
+            "svc",
+            &required
+        ));
+    }
+
+    #[test]
+    fn test_admin_always_passes() {
+        let required = roles(&["citadel"]);
+        assert!(is_authorized(
+            &claims_with("svc", &["admin"]),
+            "svc",
+            &required
+        ));
+    }
+
+    /// Roles are per service: a role on another client does not count.
+    #[test]
+    fn test_roles_of_another_service_do_not_count() {
+        let required = roles(&["citadel"]);
+        assert!(!is_authorized(
+            &claims_with("other", &["citadel", "admin"]),
+            "svc",
+            &required
+        ));
     }
 }

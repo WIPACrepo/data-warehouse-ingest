@@ -265,7 +265,7 @@ CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 
 ### Barbican Service Token
 
-Barbican's internal routes require a Bearer JWT with `barbican` in `aud` (no role, D9). Parsed by `common::ServiceTokenSource::from_env("CITADEL", "BARBICAN", &auth_config)` in `main.rs`:
+Barbican's internal routes require a Bearer JWT with `barbican` in `aud` and the Barbican client role `citadel` (grant it to this service account in Keycloak). Parsed by `common::ServiceTokenSource::from_env("CITADEL", "BARBICAN", &auth_config)` in `main.rs`:
 
 | Variable | Default | Description |
 |----------|---------|-------------|

@@ -22,9 +22,9 @@
 //! |  External   | ------------> |  Barbican   |
 //! |  Clients    |               |  (Frontend) |
 //! +-------------+               +------+------+
-//!                                       |
-//!                                       | JWT (internal role)
-//!                                       v
+//!                                   |       ^
+//!            JWT, Citadel `write` role  |       |  JWT, Barbican `citadel` role
+//!            (create/publish/delete)    v       |  (*/start, progress, complete, failure)
 //!                               +-------------+
 //!                               |  Citadel    |
 //!                               |  (Backend)  |
@@ -169,6 +169,13 @@ impl AppState {
     }
 }
 
+/// Barbican client role required on the internal
+/// `*/{start,progress,complete,failure}` routes, in addition to `admin`.
+///
+/// Grant it only to Citadel's service account. It is deliberately not
+/// configurable (like `admin`), and it does not grant access to the user API.
+pub const INTERNAL_ROLE: &str = "citadel";
+
 /// Create the application router with the given state
 pub fn create_app(state: Arc<AppState>) -> Router {
     // External, client-facing routes — role-gated via `state.auth_state`
@@ -181,14 +188,14 @@ pub fn create_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/inbox/{id}/publish", post(handlers::publish_inbox))
         .with_state(state.clone());
 
-    // Internal (Citadel callback) routes — Bearer-only, NO role gate (D9).
-    // Citadel is the only legitimate caller and authenticates to Barbican; an
-    // empty `required_roles` list makes `auth_middleware` skip the role check
-    // (any valid service token passes — see common::auth_middleware).
+    // Internal (Citadel callback) routes: gated on `INTERNAL_ROLE`, which only
+    // Citadel's service account holds; `admin` also passes (REVIEW.md rev. 2,
+    // B3). These routes share the public listener, so the role is the only
+    // thing keeping ordinary users from fabricating inbox state.
     let internal_auth_state = Arc::new(AuthMiddlewareState {
         validator: state.auth_state.validator.clone(),
-        required_roles: Vec::new(),
-        service_name: "barbican".to_string(),
+        required_roles: vec![INTERNAL_ROLE.to_string()],
+        service_name: state.auth_state.service_name.clone(),
     });
 
     let internal_routes = Router::new()

@@ -270,14 +270,15 @@ any error the inbox is **unchanged**:
 
 Internal endpoints follow the action pattern: `{operation}/{action}` where
 action is one of `start`, `progress`, `complete`, `failure`. They are invoked
-**only by Citadel** (through `Citadel`'s `BarbicanClient`) as part of the D9
+**only by Citadel** (through `Citadel`'s `BarbicanClient`) as part of the
 coordination model — Barbican's external routes never call them.
 
-**Authentication:** the generic auth layer (valid Bearer JWT); there is **no
-`internal` role gate** — trust is delegated to Citadel, which is the only
-caller in a well-deployed network. Citadel sends a client-credentials service
-token (`CITADEL_BARBICAN_CLIENT_ID`/`_CLIENT_SECRET`) on every call. (An agent-grade mutual-auth boundary is a
-separate, dedicated task; see [Authentication](authentication.md).)
+**Authentication:** a valid Bearer JWT whose `aud` contains `barbican` and
+that holds the Barbican client role **`citadel`** (or `admin`). Only Citadel's
+service account is granted `citadel`. Any other token, including `read` or
+`write` users, gets `403 forbidden`. Citadel sends a client-credentials
+service token (`CITADEL_BARBICAN_CLIENT_ID`/`_CLIENT_SECRET`) on every call.
+See [Authentication](authentication.md#internal-endpoints-state-transitions).
 
 All actions validate the expected prior state and use optimistic locking
 (`{_id, version}`), so a stale/duplicate call returns `409 Conflict`.

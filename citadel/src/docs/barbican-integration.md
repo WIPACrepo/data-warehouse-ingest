@@ -99,7 +99,7 @@ Handlers and the poller depend on the `InboxTransitioner` trait (mockable via `M
 | `delete_complete(id, job_id)` | `.../delete/complete` | `Deleting` → `Deleted` |
 | `delete_failure(id, job_id, code, message)` | `.../delete/failure` | `Deleting` → `Failed` |
 
-Routes are registered in [`barbican/src/lib.rs`](../../../barbican/src/lib.rs) as Barbican's internal routes (Bearer-only, no role gate — D9). See the trait in [`integrations/barbican.rs`](../integrations/barbican.rs) for exact signatures.
+Routes are registered in [`barbican/src/lib.rs`](../../../barbican/src/lib.rs) as Barbican's internal routes (Bearer JWT with the Barbican client role `citadel`). See the trait in [`integrations/barbican.rs`](../integrations/barbican.rs) for exact signatures.
 
 **Note:** Citadel reads inbox metadata directly from MongoDB using `inboxes_collection()` rather than calling the Barbican API. This is more efficient since both services share the same MongoDB database.
 
@@ -129,7 +129,8 @@ All methods go through a private `post_action` → `do_post` → `send_once` hel
 | 404 | `InboxNotFound` | Rejected | no | no |
 | 409 | `Conflict` | Rejected | no | no |
 | 422 | `InvalidStateTransition` (Barbican's message) | Rejected | no | no |
-| 400, 403, other 4xx | `BadGateway` | Rejected | no | no |
+| 403 (missing Barbican `citadel` role) | `BadGateway` (message names the role) | Rejected | no | no |
+| 400, other 4xx | `BadGateway` | Rejected | no | no |
 | 401 after one token refresh | `BadGateway` | Rejected | no | no |
 | 429, 5xx | `BadGateway` | Retryable | yes | yes, once retries are exhausted |
 | transport error / timeout | `BadGateway` | Retryable | yes | yes, once retries are exhausted |
@@ -144,7 +145,7 @@ Error messages come from Barbican's `common::api::ErrorBody` (or the raw body if
 
 ## Authentication to Barbican
 
-Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican`; no role is checked (D9). Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
+Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican` and that holds the Barbican client role `citadel`; without the role Barbican answers `403`, which Citadel treats as a misconfiguration (not retried). Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
 
 - **Token source**: `CITADEL_BARBICAN_CLIENT_ID` + `CITADEL_BARBICAN_CLIENT_SECRET` (secret from an environment variable; in Kubernetes from a Secret via `env.valueFrom.secretKeyRef`) → Keycloak client-credentials grant at `{CITADEL_KEYCLOAK_URL}/realms/{realm}/protocol/openid-connect/token`. Dev-only alternative: `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` (re-read on refresh). See [Configuration](configuration.md#barbican-service-token) for startup validation.
 - **Caching**: `common::ServiceTokenProvider` caches the token and refreshes it 30 s before expiry (capped at half the lifetime).
@@ -369,6 +370,7 @@ CITADEL_BARBICAN_CLIENT_ID=citadel
 | Inbox in wrong state | Barbican 422 → `AppError::InvalidStateTransition` (422 `invalid_state_transition`), no retry |
 | Drop/network timeout | Per-request timeout; retry |
 | Barbican `401` (service token rejected) | Invalidate token, resend once; still `401` → `bad_gateway`, no retry |
+| Barbican `403` (service account lacks the Barbican `citadel` role) | `bad_gateway` naming the role, no retry |
 | Service token cannot be obtained | `service_unavailable` (503) for that attempt |
 | Failure after a `*/start` transition | [Compensation](#compensation) → inbox `Failed` |
 

@@ -131,7 +131,9 @@ let auth_state = common::build_auth_state(&auth_config, "citadel");
 
 `auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error`, `403 forbidden`, or `503 service_unavailable` when the JWKS cannot be fetched.
 
-An **empty** `required_roles` list disables the role gate (any valid token passes). This mode cannot come from the environment — `from_lookup` rejects an empty `{P}_REQUIRED_ROLES` — so it only exists where a service builds an `AuthMiddlewareState` in code. Today that is Barbican's internal Citadel-callback routes (`*/{start,progress,complete,failure}`, decision D9), which reuse the public validator with `required_roles: Vec::new()`.
+The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only. (It used to disable the role gate entirely, so any valid token passed. Barbican used that for its internal routes, which let any Barbican user fabricate inbox state; REVIEW.md rev. 2, B3.) `from_lookup` still rejects an empty `{P}_REQUIRED_ROLES`, because an env typo should not lock out every non-admin user.
+
+A service can build a second `AuthMiddlewareState` in code for a route group with its own roles. Barbican does this for its internal Citadel-callback routes (`*/{start,progress,complete,failure}`): same validator, `required_roles: ["citadel"]`.
 
 ---
 
@@ -141,7 +143,7 @@ Barbican and Citadel call each other with a Bearer JWT that the peer's `auth_mid
 
 | Caller → peer | `from_env(prefix, peer, ..)` | Peer routes |
 |---------------|------------------------------|-------------|
-| Citadel → Barbican | `("CITADEL", "BARBICAN")` | Barbican internal `*/{start,progress,complete,failure}` routes (any valid token, no role gate) |
+| Citadel → Barbican | `("CITADEL", "BARBICAN")` | Barbican internal `*/{start,progress,complete,failure}` routes (Barbican role `citadel`) |
 | Barbican → Citadel | `("BARBICAN", "CITADEL")` | Citadel `/api/v1/inbox/*` (one of `CITADEL_REQUIRED_ROLES`) |
 
 Implemented in `common/src/auth/service_token.rs`.
@@ -194,7 +196,7 @@ env:
 
 - **Audience mapper**: the peer validates `aud` against its own `{Q}_KEYCLOAK_CLIENT_ID`, so the caller's client needs an audience mapper that adds the **peer's client ID** to `aud` (Citadel's token must contain `barbican`; Barbican's must contain `citadel`).
 - **Issuer**: the token is issued by the caller's realm (`token_url()`), so both services must use the same Keycloak URL and realm for the peer's `iss` check to pass.
-- **Roles**: the `barbican` client's service account needs a Citadel client role listed in `CITADEL_REQUIRED_ROLES` (grant `write`). Barbican's internal routes have no role gate.
+- **Roles**: the `barbican` client's service account needs a Citadel client role listed in `CITADEL_REQUIRED_ROLES` (grant `write`). Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it.
 
 ---
 
@@ -208,7 +210,7 @@ env:
 | Namespace | `{SERVICE}_*` prefix chosen by the service | Barbican and Citadel can run in one environment (or one `.env`) with different realms, clients or roles without collisions; every other service setting is already prefixed. |
 | Path prefix | Part of `{P}_KEYCLOAK_URL`, not hard-coded | The old `AuthConfig` always inserted `/auth/` before `/realms/`, which breaks Keycloak 17+ (no `/auth` context path). Making the prefix part of the base URL supports both generations. |
 | Testability | `from_lookup` takes a closure | Tests no longer mutate process-global env vars, which raced under parallel `cargo test`. |
-| Empty roles | Rejected from env; constructible only in code | Disabling the role gate is a deliberate routing decision (D9), not something a typo such as `BARBICAN_REQUIRED_ROLES=` should be able to switch on. |
+| Empty roles | Rejected from env | An empty list admits `admin` only (fail closed, B3), so a typo such as `BARBICAN_REQUIRED_ROLES=` would lock out every non-admin user. |
 | Default audience | Lowercased prefix | Matches the Keycloak client names (`barbican`, `citadel`) without extra configuration. |
 
 **Consequences:** deployments must set prefixed variables (see the root [README upgrade notes](../../../README.md#upgrading)); unprefixed `KEYCLOAK_*` variables are silently ignored.

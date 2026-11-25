@@ -50,8 +50,8 @@ Details:
 
 - **Service tokens** are token files (`ServiceTokenSource::StaticFile`)
   signed by the mock Keycloak with the audience and roles each peer requires:
-  `aud=citadel` + `write` for Barbican → Citadel, `aud=barbican` for
-  Citadel → Barbican.
+  `aud=citadel` + `write` for Barbican → Citadel, `aud=barbican` + the
+  Barbican `citadel` role (`barbican::INTERNAL_ROLE`) for Citadel → Barbican.
 - **Jobs do not run.** Citadel uses a `ScriptedExecutor` that only records
   submissions. A test finishes a job by POSTing Citadel's real
   `/api/v1/job/callback` with a Citadel `admin` JWT (the operator path),

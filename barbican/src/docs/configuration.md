@@ -192,10 +192,10 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 > what the auth layer actually consumed, so the documented `BARBICAN_*`
 > names had no effect. Migrate any deployment that set the unprefixed names.
 
-> There is **no `BARBICAN_INTERNAL_ROLES`** (D9): with the removal of the
-> `internal` role, the state-transition endpoints are gated only by the
-> generic auth layer (valid Bearer JWT, no role requirement). Trust is
-> delegated to Citadel, the only caller of those endpoints.
+> There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints
+> require the Barbican client role `citadel` (or `admin`), fixed in code as
+> `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
+> [Authentication](authentication.md#citadel--barbican)).
 
 ### Startup validation
 
@@ -209,10 +209,10 @@ status 1) when:
 - `BARBICAN_JWKS_REFRESH_SECS` < 60 or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
 - `PRODUCTION=true` and `BARBICAN_KEYCLOAK_URL` is the localhost default.
 
-> There is **no `BARBICAN_INTERNAL_ROLES`** (D9): with the removal of the
-> `internal` role, the state-transition endpoints are gated only by the
-> generic auth layer (valid Bearer JWT, no role requirement). Trust is
-> delegated to Citadel, the only caller of those endpoints.
+> There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints
+> require the Barbican client role `citadel` (or `admin`), fixed in code as
+> `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
+> [Authentication](authentication.md#citadel--barbican)).
 
 ### Derived URLs
 
@@ -263,9 +263,8 @@ BARBICAN_JWKS_REFRESH_SECS=300
 
 **Role Configuration:**
 - Use separate clients for external users and internal services
-- The state-transition endpoints are reachable by any valid Bearer token
-  (no role gate) — keep them off the public network; Citadel is the only
-  legitimate caller (see [Authentication](authentication.md))
+- The state-transition endpoints require the `citadel` role; grant it only
+  to Citadel's service account (see [Authentication](authentication.md))
 - Configure an audience mapper on the Keycloak client so `aud` contains
   `BARBICAN_KEYCLOAK_CLIENT_ID`; otherwise every token fails audience validation
 
@@ -475,9 +474,9 @@ BARBICAN_ALLOWED_ALGORITHMS=HS256
 BARBICAN_REQUIRED_ROLES=read,write
 ```
 
-**State-transition endpoints** have **no role requirement** (D9): only a
-valid Bearer JWT is required. `BARBICAN_INTERNAL_ROLES` does **not exist** —
-do not set it.
+**State-transition endpoints** require the fixed role `citadel` (or
+`admin`). It is not configurable; `BARBICAN_INTERNAL_ROLES` does **not
+exist**.
 
 ### JWKS Cache Settings
 

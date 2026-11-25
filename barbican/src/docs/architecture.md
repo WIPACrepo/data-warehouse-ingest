@@ -34,9 +34,9 @@ This document describes the system architecture, component relationships, and mo
 |  External   | ------------> |  Barbican   |
 |  Clients    |               |  (Frontend) |
 +-------------+               +------+------+
-                                      |
-                                      | Bearer JWT (no role gate, D9)
-                                      v
+                                  |       ^
+           JWT, Citadel `write` role  |       |  JWT, Barbican `citadel` role
+           (create/publish/delete)    v       |  (*/start, progress, complete, failure)
                               +-------------+
                               |  Citadel    |
                               |  (Backend)  |
@@ -81,7 +81,7 @@ This document describes the system architecture, component relationships, and mo
 |-------------|-----------|----------|------|
 | Client → Barbican | External | HTTP/REST | JWT (user roles) |
 | Barbican → Citadel | Internal | HTTP/REST | Bearer JWT from Keycloak client-credentials (`BARBICAN_CITADEL_CLIENT_ID`/`_SECRET`); `aud` must contain `citadel`, role `write` |
-| Citadel → Barbican | Internal | HTTP/REST | Bearer JWT from Keycloak client-credentials (`CITADEL_BARBICAN_CLIENT_ID`/`_SECRET`); no role gate — D9; trust delegated to Citadel |
+| Citadel → Barbican | Internal | HTTP/REST | Bearer JWT from Keycloak client-credentials (`CITADEL_BARBICAN_CLIENT_ID`/`_SECRET`); `aud` must contain `barbican`, Barbican role `citadel` (or `admin`) — decision 12 |
 | Barbican → MongoDB | Internal | MongoDB Wire | Native auth |
 | Citadel → MongoDB | Internal | MongoDB Wire | Native auth |
 
@@ -272,7 +272,8 @@ Citadel sent no token, so every state-transition call was rejected.)
 
 **Rationale**:
 - Consistent authentication mechanism
-- State-transition endpoints gated by the generic auth layer (no role gate, D9)
+- State-transition endpoints gated by the generic auth layer on a dedicated
+  `citadel` role (decision 12)
 - Audit trail of Citadel operations
 - No special authentication paths needed
 
@@ -381,6 +382,32 @@ in the unit tests hid it. A shared type makes such a mismatch a compile
 error; contract tests in `common` pin the JSON format. See
 [common: API wire types](../../../common/src/docs/api.md).
 
+### 12. Dedicated `citadel` Role for the Internal Routes
+
+**Decision**: The 12 internal `*/{start,progress,complete,failure}` routes
+require the Barbican client role `citadel` (`barbican::INTERNAL_ROLE`) or
+`admin`. Only Citadel's service account is granted `citadel`. The role name
+is fixed in code, like `admin`, and grants nothing on the user API.
+
+This replaces D9's "any valid Bearer token" rule for these routes. The
+shared `common::auth_middleware` now fails closed: an empty role list admits
+`admin` only.
+
+**Rationale**: Keycloak puts `barbican` in `aud` for every user with any
+Barbican role, and the internal routes share the public listener. Under D9 an
+ordinary `read` user could call `publish/complete` and fabricate inbox state
+(REVIEW.md rev. 2, B3). A role reuses the existing middleware and needs no
+deployment change.
+
+**Rejected alternative**: a separate, cluster-internal listener. It would
+need a second port and network policy, and protects nothing if the network
+is misconfigured. It can still be added later as defence in depth.
+
+**Not covered**: `admin` users can still call these routes directly, by
+design (operator repair). Keycloak role assignment is the trust boundary:
+granting `citadel` to anything other than Citadel's service account reopens
+B3.
+
 ---
 
 ## Scalability Considerations
@@ -413,9 +440,9 @@ error; contract tests in `common` pin the JSON format. See
 ### Authentication Layers
 
 1. **External Clients**: JWT with user roles (read, write, admin)
-2. **Citadel Service**: Bearer JWT (client-credentials service account) —
-   **no role gate** (D9); trust is delegated to Citadel, the only caller of
-   the state-transition endpoints
+2. **Citadel Service**: Bearer JWT (client-credentials service account)
+   with the Barbican `citadel` role; only Citadel's service account holds it
+   (decision 12). `admin` also passes.
 3. **Barbican → Citadel**: Bearer JWT from Barbican's own service account
    (`aud` contains `citadel`, role `write`), refreshed before expiry
 4. **MongoDB**: Native authentication and TLS
@@ -428,7 +455,7 @@ error; contract tests in `common` pin the JSON format. See
 | `POST /api/v1/inbox` | `write` or `admin` |
 | `GET /api/v1/inbox` | `read`, `write`, or `admin` |
 | `DELETE /api/v1/inbox/{id}` | `write` or `admin` |
-| Internal action endpoints | (none — valid Bearer JWT only; called only by Citadel) |
+| Internal action endpoints (`*/{start,progress,complete,failure}`) | `citadel` or `admin` (decision 12) |
 | `/health`, `/ready` | None (public) |
 
 ### Security Measures

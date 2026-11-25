@@ -35,8 +35,8 @@ pub struct AuthConfig {
     /// Expected `aud` claim. Keycloak only puts the client ID in `aud` when an
     /// audience mapper is configured on the client.
     pub keycloak_client_id: String,
-    /// Roles accepted by [`crate::auth::auth_middleware`]; empty disables the
-    /// role gate (valid Bearer token only).
+    /// Roles accepted by [`crate::auth::auth_middleware`], in addition to
+    /// `admin`. An empty list admits `admin` only (fail closed).
     pub required_roles: Vec<String>,
     pub allowed_algorithms: HashSet<String>,
     pub jwks_refresh_secs: u64,
@@ -87,9 +87,8 @@ impl AuthConfig {
         let required_roles = split_list(
             &get("REQUIRED_ROLES").unwrap_or_else(|| DEFAULT_REQUIRED_ROLES.to_string()),
         );
-        // An empty list disables the role gate in `auth_middleware`. That mode
-        // is only for routes a service deliberately builds in code (D9), never
-        // something an env typo should be able to switch on.
+        // An empty list admits `admin` only (`is_authorized` fails closed), so
+        // an env typo would lock out every non-admin user. Reject it.
         if required_roles.is_empty() {
             return Err(ConfigError::InvalidValue(format!(
                 "{} must name at least one role",

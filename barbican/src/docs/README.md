@@ -54,9 +54,9 @@ Barbican is the user-facing frontend service in the data warehouse ingestion sys
 |  External   | ------------> |  Barbican   |
 |  Clients    |               |  (Frontend) |
 +-------------+               +------+------+
-                                      |
-                                      | Bearer JWT (no role gate, D9)
-                                      v
+                                  |       ^
+           JWT, Citadel `write` role  |       |  JWT, Barbican `citadel` role
+           (create/publish/delete)    v       |  (*/start, progress, complete, failure)
                               +-------------+
                               |  Citadel    |
                               |  (Backend)  |

@@ -17,5 +17,5 @@ pub use config::{AuthConfig, build_auth_state};
 pub use error::{AuthError, ConfigError};
 pub use jwks_cache::{Jwk, Jwks, JwksCache};
 pub use jwt_validator::JwtValidator;
-pub use middleware::{AuthMiddlewareState, ClaimsExtractor, auth_middleware};
+pub use middleware::{AuthMiddlewareState, ClaimsExtractor, auth_middleware, is_authorized};
 pub use service_token::{SecretString, ServiceTokenProvider, ServiceTokenSource};

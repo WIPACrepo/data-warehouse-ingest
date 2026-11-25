@@ -107,7 +107,12 @@ impl Harness {
         let to_barbican = tmp.path().join("citadel-to-barbican.jwt");
         std::fs::write(
             &to_barbican,
-            kc.token("barbican", "barbican", &[], TOKEN_TTL_SECS),
+            kc.token(
+                "barbican",
+                "barbican",
+                &[barbican::INTERNAL_ROLE],
+                TOKEN_TTL_SECS,
+            ),
         )
         .unwrap();
 

@@ -163,7 +163,7 @@ async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
     use common::AppError;
     // (Barbican status, check on the resulting error)
     type Case = (StatusCode, fn(&AppError) -> bool);
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             |e| matches!(e, AppError::InvalidStateTransition(m) if m == "stub detail"),
@@ -175,6 +175,11 @@ async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
         (StatusCode::BAD_REQUEST, |e| {
             matches!(e, AppError::BadGateway(_))
         }),
+        // B3: a 403 most likely means the missing Barbican `citadel` role.
+        (
+            StatusCode::FORBIDDEN,
+            |e| matches!(e, AppError::BadGateway(m) if m.contains("'citadel'")),
+        ),
     ];
     for (status, is_expected) in cases {
         let (url, counter) = start_status_stub(status).await;

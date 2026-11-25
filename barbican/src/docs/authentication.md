@@ -235,7 +235,7 @@ async fn maybe_refresh_jwks(&self) -> Result<(), JwtError> {
 | `admin` | Full access to all endpoints |
 | `write` | Create, publish, delete inboxes |
 | `read` | Query inbox metadata only |
-| (no `internal`) | There is **no internal role** (D9) — see below |
+| `citadel` | Internal state-transition routes only; granted **only** to Citadel's service account (see below) |
 
 ### Endpoint Authorization
 
@@ -253,10 +253,15 @@ async fn maybe_refresh_jwks(&self) -> Result<(), JwtError> {
 
 | Endpoint Pattern | Required Roles |
 |------------------|----------------|
-| `/api/v1/inbox/{id}/*/start` | (none — valid Bearer JWT only) |
-| `/api/v1/inbox/{id}/*/progress` | (none — valid Bearer JWT only) |
-| `/api/v1/inbox/{id}/*/complete` | (none — valid Bearer JWT only) |
-| `/api/v1/inbox/{id}/*/failure` | (none — valid Bearer JWT only) |
+| `/api/v1/inbox/{id}/*/start` | `citadel`, `admin` |
+| `/api/v1/inbox/{id}/*/progress` | `citadel`, `admin` |
+| `/api/v1/inbox/{id}/*/complete` | `citadel`, `admin` |
+| `/api/v1/inbox/{id}/*/failure` | `citadel`, `admin` |
+
+`read` and `write` do **not** grant access to these routes, and `citadel`
+does not grant access to the external routes. A token holding only Citadel's
+own roles (`resource_access.citadel`) does not count: roles are read from
+`resource_access.barbican`.
 
 #### Public Endpoints
 
@@ -275,13 +280,15 @@ write ⊃ {read}
 - `admin` can access all endpoints
 - `write` can access read endpoints and write operations
 - `read` can only query inbox metadata
+- `citadel` can only call the internal state-transition endpoints
 
-> **Trust model (D9)**: the state-transition endpoints are reachable by any
-> valid Bearer token — there is no role gate. In a well-deployed network they
-> are **not publicly addressable**: Citadel is the only legitimate caller and
-> authenticates to Barbican. If agent-grade mutual-auth or role gating is
-> ever needed, that is a separate, dedicated task — do not assume it exists
-> here.
+> **Trust model (REVIEW.md rev. 2, B3)**: the internal routes share the
+> public listener, and Keycloak puts `barbican` in `aud` for every user with
+> any Barbican role. They used to accept any valid token (D9), so a `read`
+> user could call `publish/complete`. They now require the `citadel` role,
+> and Keycloak role assignment is the trust boundary: grant `citadel` to
+> Citadel's service account and nothing else. See
+> [architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes).
 
 ### Configuration
 
@@ -293,7 +300,8 @@ BARBICAN_REQUIRED_ROLES=read,write
 
 `admin` always passes the role check (hard-coded in
 `common::auth_middleware`; there is no `BARBICAN_ADMIN_ROLE` variable).
-`BARBICAN_INTERNAL_ROLES` does **not** exist.
+The internal role is fixed in code as `citadel` (`barbican::INTERNAL_ROLE`);
+there is no `BARBICAN_INTERNAL_ROLES` variable.
 
 ---
 
@@ -309,8 +317,16 @@ Tokens are obtained and refreshed by the shared `common::ServiceTokenProvider`
 Citadel sends a Bearer token to Barbican's internal
 `*/{start,progress,complete,failure}` routes (configured on Citadel's side
 with `CITADEL_BARBICAN_CLIENT_ID`/`CITADEL_BARBICAN_CLIENT_SECRET`). Barbican
-requires only a valid JWT — no role (D9) — whose `aud` contains
-`BARBICAN_KEYCLOAK_CLIENT_ID` (default `barbican`).
+requires a valid JWT whose `aud` contains `BARBICAN_KEYCLOAK_CLIENT_ID`
+(default `barbican`) and that holds the Barbican client role `citadel`.
+
+**Setup (Keycloak):**
+1. Enable *Service accounts* (client-credentials) on the client Citadel uses
+   (`CITADEL_BARBICAN_CLIENT_ID`).
+2. Add an audience mapper so the token's `aud` contains `barbican`.
+3. Create a client role `citadel` on the `barbican` client and grant it to
+   that service account. Grant it to nothing else: any holder can rewrite
+   inbox state.
 
 ### Barbican → Citadel
 
@@ -445,7 +461,9 @@ let state = Arc::new(AppState::new(store, config, auth_state, citadel_token));
 
 `create_app` derives a second `AuthMiddlewareState` for the internal
 `*/{start,progress,complete,failure}` routes with the same validator and an
-empty `required_roles` (Bearer-only, D9).
+`required_roles: ["citadel"]` (`INTERNAL_ROLE`). `common::is_authorized`
+fails closed: `admin` always passes, and an empty list would admit `admin`
+only.
 
 ### Claims (`common/src/auth/claims.rs`)
 
@@ -459,7 +477,7 @@ Role helpers take the service name, which selects
 | `is_admin(service)` | has `admin` |
 | `can_write(service)` | `admin` or `write` |
 | `can_read(service)` | `admin` or `read` |
-| `is_internal(service)` | `admin` or `internal` — exists but unused (no internal role, D9) |
+| `is_internal(service)` | `admin` or `internal` — exists but unused (the internal routes use the `citadel` role) |
 
 ### JWT validation (`common/src/auth/jwt_validator.rs`)
 
@@ -513,8 +531,8 @@ issuer `{URL}/realms/{realm}`, JWKS `{URL}/realms/{realm}/protocol/openid-connec
 > `JWKS_REFRESH_SECS`, `TOKEN_LEEWAY_MS` (previously what the auth layer
 > actually read). See [Configuration](configuration.md#keycloak-authentication).
 
-> `BARBICAN_INTERNAL_ROLES` does not exist (D9); the state-transition
-> endpoints require only a valid Bearer JWT. See
+> `BARBICAN_INTERNAL_ROLES` does not exist; the state-transition endpoints
+> require the fixed `citadel` role (or `admin`). See
 > [Role-Based Access Control](#role-based-access-control).
 
 ### Example Configuration

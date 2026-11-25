@@ -374,7 +374,7 @@ the `notify` crate and atomically swaps the in-memory value
 
 ## Outbound: Citadel → Barbican Service Token
 
-Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,progress,complete,failure}`) require a valid Bearer JWT whose `aud` includes `barbican`; no role is required (D9). Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
+Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,progress,complete,failure}`) require a valid Bearer JWT whose `aud` includes `barbican` and that holds the **Barbican** client role `citadel` (`resource_access.barbican.roles`). Grant that role to Citadel's service account in Keycloak; without it every call gets `403`. Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
 
 `main.rs` builds a `common::ServiceTokenSource::from_env("CITADEL", "BARBICAN", &auth_config)` and attaches a `common::ServiceTokenProvider` via `BarbicanClient::with_token_provider` ([`integrations/barbican.rs`](../integrations/barbican.rs)):
 

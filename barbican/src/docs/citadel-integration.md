@@ -399,8 +399,12 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
 **Citadel → Barbican** (`*/{start,progress,complete,failure}`):
 - Citadel sends a Bearer token on every call. (Previously it sent none, so
   every call was rejected by Barbican's auth layer.)
-- Barbican requires any valid JWT whose `aud` contains
-  `BARBICAN_KEYCLOAK_CLIENT_ID`; **no role gating** (D9).
+- Barbican requires a valid JWT whose `aud` contains
+  `BARBICAN_KEYCLOAK_CLIENT_ID` and that holds the Barbican client role
+  **`citadel`** (or `admin`); anything else gets `403`.
+- **Keycloak setup:** create the `citadel` client role on the `barbican`
+  client and grant it to Citadel's service account only (see
+  [Authentication → Citadel → Barbican](authentication.md#citadel--barbican)).
 
 **Barbican → Citadel** (`POST /api/v1/inbox/{id}/{create,publish,delete}`):
 - Citadel's inbox routes are role-gated: the token needs `citadel` in `aud`
@@ -410,10 +414,12 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
   re-read on every refresh; it is rejected when `PRODUCTION=true`. See
   [Configuration → Citadel service token](configuration.md#citadel-service-token).
 
-> Since D9, there is **no `internal` role** and no
-> `BARBICAN_INTERNAL_ROLES`. Barbican's 12 `*/{start,progress,complete,
-> failure}` action endpoints are protected only by the generic auth layer
-> (valid Bearer JWT); trust is delegated to Citadel, the only caller.
+> **Changed (REVIEW.md rev. 2, B3):** these 12 action endpoints used to
+> accept any valid Bearer token (D9), so any Barbican user could fabricate
+> inbox state. They now require the `citadel` role
+> ([architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes)).
+> The role name is fixed in code (`barbican::INTERNAL_ROLE`); there is no
+> `BARBICAN_INTERNAL_ROLES` variable.
 
 ### HTTP Client
 

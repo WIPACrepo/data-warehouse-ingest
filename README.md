@@ -310,6 +310,14 @@ Breaking configuration changes in this release:
   peer's client ID in `aud` (`citadel` client → `barbican`, `barbican` client
   → `citadel`), and grant the `barbican` service account a Citadel client role
   from `CITADEL_REQUIRED_ROLES` (`write`).
+- **New Barbican role `citadel` (required).** Barbican's internal
+  `*/{start,progress,complete,failure}` routes now require the Barbican client
+  role `citadel` (or `admin`); previously any valid token was accepted, so any
+  Barbican user could rewrite inbox state. Create the `citadel` client role
+  on the `barbican` client and grant it **only** to Citadel's service account
+  (`CITADEL_BARBICAN_CLIENT_ID`). Without it, every Citadel → Barbican call
+  gets `403` and no create, publish or delete can complete. The role name is
+  fixed; there is no variable for it.
 - **Job routes.** `POST /api/v1/job/callback` and `/api/v1/job/progress` now
   accept either a Bearer JWT with Citadel `admin` or (with no
   `Authorization` header) the callback secret + timestamp + nonce used by
