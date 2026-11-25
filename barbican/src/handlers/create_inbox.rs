@@ -20,24 +20,24 @@ pub struct CreateInboxResponse {
 /// Handler to create a new inbox
 ///
 /// Inserts an `Active` inbox and fires the Citadel create trigger
-/// asynchronously, returning `202 Accepted` immediately. A duplicate
+/// asynchronously, returning `202 Accepted` immediately. `warehouse_path`
+/// must pass `common::warehouse` rules and is stored canonically
+/// (`/a/b`). A duplicate
 /// `warehouse_path` is rejected: the fast in-process check returns 400, and
 /// the unique index on `warehouse_path` turns a concurrent race into a 409.
 pub async fn create_inbox(
     State(state): State<Arc<AppState>>,
     Json(input): Json<CreateInbox>,
 ) -> Result<(StatusCode, AppJson<CreateInboxResponse>), AppError> {
-    // Validate input
-    if input.warehouse_path.is_empty() {
-        return Err(AppError::ValidationError(
-            "warehouse_path is required".to_string(),
-        ));
-    }
+    // Validate the path and store its one canonical spelling, so `/a//b/`
+    // and `/a/b` collide on the unique index (REVIEW.md rev. 2, B12).
+    let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
+        .map_err(AppError::ValidationError)?;
 
     // Check for existing inbox with same warehouse_path (fast, friendly 400)
     let existing = state
         .store
-        .find_one(doc! { "warehouse_path": &input.warehouse_path })
+        .find_one(doc! { "warehouse_path": &warehouse_path })
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?;
 
@@ -53,7 +53,7 @@ pub async fn create_inbox(
         name: input.name,
         size: input.size,
         status: InboxStatus::Active,
-        warehouse_path: input.warehouse_path,
+        warehouse_path,
         inbox_path: None,
         lifetime: input.lifetime,
         archive_enabled: input.archive_enabled,

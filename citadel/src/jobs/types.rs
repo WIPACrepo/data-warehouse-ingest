@@ -12,6 +12,12 @@ pub enum JobType {
         inbox_id: ObjectId,
         notify_catalog: bool,
         notify_lta: bool,
+        /// The inbox's `warehouse_path` when the job was created: the publish
+        /// destination is `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`
+        /// (REVIEW.md rev. 2, B12). Empty on job documents written before
+        /// this field existed; such jobs are never resubmitted.
+        #[serde(default)]
+        warehouse_path: String,
     },
     DeleteInbox {
         inbox_id: ObjectId,

@@ -12,9 +12,9 @@ use crate::jobs::types::{JobExecutorInfo, JobStatus, JobStatusDetail};
 use crate::models::JobDB;
 use k8s_openapi::api::batch::v1::Job as K8sJob;
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
-    PodTemplateSpec, ResourceRequirements, SecretVolumeSource, SecurityContext, Volume,
-    VolumeMount,
+    Capabilities, Container, EmptyDirVolumeSource, EnvVar, PersistentVolumeClaimVolumeSource,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SecretVolumeSource,
+    SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -75,6 +75,18 @@ impl KubernetesExecutor {
     ) -> Result<K8sJob> {
         let job_name = format!("citadel-job-{}", job.job_id);
 
+        // Shared storage (B5). `CitadelConfig::validate_job_storage` already
+        // requires these at startup; this guards configs built in code.
+        let pvc = |name: &Option<String>, var: &str| {
+            name.clone()
+                .filter(|n| !n.trim().is_empty())
+                .ok_or_else(|| {
+                    AppError::KubernetesError(format!("{var} is not set; cannot mount job storage"))
+                })
+        };
+        let inbox_pvc = pvc(&config.kube_inbox_pvc, "CITADEL_KUBE_INBOX_PVC")?;
+        let protected_pvc = pvc(&config.kube_protected_pvc, "CITADEL_KUBE_PROTECTED_PVC")?;
+
         let job_type_str = match &job.job_type {
             crate::jobs::types::JobType::PublishInbox { .. } => "publish_inbox",
             crate::jobs::types::JobType::DeleteInbox { .. } => "delete_inbox",
@@ -118,16 +130,6 @@ impl KubernetesExecutor {
             EnvVar {
                 name: "INBOX_ID".to_string(),
                 value: Some(job.inbox_id.to_string()),
-                value_from: None,
-            },
-            EnvVar {
-                name: "INBOX_PATH".to_string(),
-                value: Some(format!("/data/inboxes/{}", job.inbox_id)),
-                value_from: None,
-            },
-            EnvVar {
-                name: "WAREHOUSE_PATH".to_string(),
-                value: Some(format!("/data/protected/{}", job.inbox_id)),
                 value_from: None,
             },
             EnvVar {
@@ -182,7 +184,12 @@ impl KubernetesExecutor {
                 value_from: None,
             },
         ];
-        for (name, value) in config.inbox_env_vars() {
+        // INBOX_PATH / WAREHOUSE_PATH are Citadel's own paths; the shared
+        // volumes are mounted at the same paths below (B5/B12).
+        for (name, value) in super::job_path_env(config, job)?
+            .into_iter()
+            .chain(config.inbox_env_vars())
+        {
             env.push(EnvVar {
                 name,
                 value: Some(value),
@@ -222,8 +229,13 @@ impl KubernetesExecutor {
                     ..Default::default()
                 },
                 VolumeMount {
-                    name: "data".to_string(),
-                    mount_path: "/data".to_string(),
+                    name: "inboxes".to_string(),
+                    mount_path: config.inbox_base_path.to_string_lossy().to_string(),
+                    ..Default::default()
+                },
+                VolumeMount {
+                    name: "protected".to_string(),
+                    mount_path: config.protected_base_path.to_string_lossy().to_string(),
                     ..Default::default()
                 },
             ]),
@@ -256,8 +268,19 @@ impl KubernetesExecutor {
                     ..Default::default()
                 },
                 Volume {
-                    name: "data".to_string(),
-                    empty_dir: Some(EmptyDirVolumeSource::default()),
+                    name: "inboxes".to_string(),
+                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                        claim_name: inbox_pvc.to_string(),
+                        read_only: Some(false),
+                    }),
+                    ..Default::default()
+                },
+                Volume {
+                    name: "protected".to_string(),
+                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                        claim_name: protected_pvc.to_string(),
+                        read_only: Some(false),
+                    }),
                     ..Default::default()
                 },
             ]),
@@ -420,6 +443,7 @@ fn k8s_job_status_to_citadel(k8s_job: &K8sJob) -> JobStatus {
 
 #[cfg(test)]
 mod tests {
+    use super::storage_tests::storage_config;
     use super::*;
 
     #[test]
@@ -435,7 +459,7 @@ mod tests {
             queue_publish_memory_limit: "4Gi".to_string(),
             queue_delete_cpu_limit: "1".to_string(),
             queue_delete_memory_limit: "2Gi".to_string(),
-            ..CitadelConfig::default()
+            ..storage_config()
         };
 
         let job = JobDB::new(
@@ -445,6 +469,7 @@ mod tests {
                 inbox_id: mongodb::bson::oid::ObjectId::new(),
                 notify_catalog: true,
                 notify_lta: true,
+                warehouse_path: "/test/warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -515,6 +540,7 @@ mod tests {
 }
 #[cfg(test)]
 mod namespace_tests {
+    use super::storage_tests::storage_config;
     use super::*;
     use mongodb::bson::oid::ObjectId;
 
@@ -534,7 +560,7 @@ mod namespace_tests {
             queue_publish_memory_limit: "4Gi".to_string(),
             queue_delete_cpu_limit: "1".to_string(),
             queue_delete_memory_limit: "2Gi".to_string(),
-            ..CitadelConfig::default()
+            ..storage_config()
         };
 
         let job = JobDB::new(
@@ -544,6 +570,7 @@ mod namespace_tests {
                 inbox_id: ObjectId::new(),
                 notify_catalog: true,
                 notify_lta: true,
+                warehouse_path: "/test/warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -562,7 +589,7 @@ mod namespace_tests {
     /// spec must not pre-provision a (soon stale) timestamp or nonce.
     #[test]
     fn test_job_spec_has_no_callback_timestamp_or_nonce() {
-        let config = CitadelConfig::default();
+        let config = storage_config();
         let job = JobDB::new(
             "test-job-env".to_string(),
             ObjectId::new(),
@@ -570,6 +597,7 @@ mod namespace_tests {
                 inbox_id: ObjectId::new(),
                 notify_catalog: false,
                 notify_lta: false,
+                warehouse_path: "/test/warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -584,5 +612,129 @@ mod namespace_tests {
         assert!(!names.contains(&"CITADEL_CALLBACK_TIMESTAMP"), "{names:?}");
         assert!(!names.contains(&"CITADEL_CALLBACK_NONCE"), "{names:?}");
         assert!(names.contains(&"CITADEL_CALLBACK_URL"), "{names:?}");
+    }
+}
+
+/// B5/B12: job pods mount the shared storage at Citadel's own paths and get
+/// Citadel's own INBOX_PATH / WAREHOUSE_PATH.
+#[cfg(test)]
+pub(crate) mod storage_tests {
+    use super::*;
+    use crate::jobs::types::JobType;
+    use mongodb::bson::oid::ObjectId;
+
+    /// A Kubernetes-ready config: PVCs set, absolute base paths.
+    pub(crate) fn storage_config() -> CitadelConfig {
+        CitadelConfig {
+            inbox_base_path: "/srv/inboxes".into(),
+            protected_base_path: "/srv/warehouse".into(),
+            kube_inbox_pvc: Some("inbox-pvc".to_string()),
+            kube_protected_pvc: Some("warehouse-pvc".to_string()),
+            ..CitadelConfig::default()
+        }
+    }
+
+    fn pod(config: &CitadelConfig, job_type: JobType, inbox_id: ObjectId) -> PodSpec {
+        let job = JobDB::new("j".to_string(), inbox_id, job_type, "kubernetes");
+        KubernetesExecutor::create_job_spec_static(config, "ns", &job, "2024-01-01T00:00:00Z")
+            .unwrap()
+            .spec
+            .unwrap()
+            .template
+            .spec
+            .unwrap()
+    }
+
+    fn env(pod: &PodSpec) -> BTreeMap<String, String> {
+        pod.containers[0]
+            .env
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.name, e.value.unwrap_or_default()))
+            .collect()
+    }
+
+    fn publish(inbox_id: ObjectId, warehouse_path: &str) -> JobType {
+        JobType::PublishInbox {
+            inbox_id,
+            notify_catalog: true,
+            notify_lta: true,
+            warehouse_path: warehouse_path.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_pvcs_mounted_at_citadel_base_paths() {
+        let id = ObjectId::new();
+        let pod = pod(&storage_config(), publish(id, "/exp/run1"), id);
+
+        let volumes = pod.volumes.clone().unwrap();
+        let claim = |name: &str| {
+            volumes
+                .iter()
+                .find(|v| v.name == name)
+                .and_then(|v| v.persistent_volume_claim.as_ref())
+                .map(|c| c.claim_name.clone())
+        };
+        assert_eq!(claim("inboxes").as_deref(), Some("inbox-pvc"));
+        assert_eq!(claim("protected").as_deref(), Some("warehouse-pvc"));
+        assert!(
+            volumes.iter().all(|v| v.name != "data"),
+            "the old emptyDir /data volume must be gone"
+        );
+
+        let mounts: BTreeMap<String, String> = pod.containers[0]
+            .volume_mounts
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.name, m.mount_path))
+            .collect();
+        assert_eq!(mounts["inboxes"], "/srv/inboxes");
+        assert_eq!(mounts["protected"], "/srv/warehouse");
+        assert!(!mounts.values().any(|p| p == "/data"), "{mounts:?}");
+    }
+
+    /// INBOX_PATH is where Citadel created the inbox; WAREHOUSE_PATH is the
+    /// inbox's warehouse_path under the protected base (not the inbox id),
+    /// and both sit under the mounted volumes and the forwarded base.
+    #[test]
+    fn test_publish_paths_match_citadel() {
+        let id = ObjectId::new();
+        let env = env(&pod(&storage_config(), publish(id, "/exp/run1"), id));
+        assert_eq!(env["INBOX_PATH"], format!("/srv/inboxes/{}", id.to_hex()));
+        assert_eq!(env["WAREHOUSE_PATH"], "/srv/warehouse/exp/run1");
+        assert_eq!(env["CITADEL_PROTECTED_BASE_PATH"], "/srv/warehouse");
+    }
+
+    #[test]
+    fn test_delete_has_no_warehouse_path() {
+        let id = ObjectId::new();
+        let env = env(&pod(
+            &storage_config(),
+            JobType::DeleteInbox { inbox_id: id },
+            id,
+        ));
+        assert_eq!(env["INBOX_PATH"], format!("/srv/inboxes/{}", id.to_hex()));
+        assert!(!env.contains_key("WAREHOUSE_PATH"));
+    }
+
+    #[test]
+    fn test_missing_pvc_is_an_error() {
+        let id = ObjectId::new();
+        let job = JobDB::new("j".to_string(), id, publish(id, "/a"), "kubernetes");
+        for config in [
+            CitadelConfig {
+                kube_inbox_pvc: None,
+                ..storage_config()
+            },
+            CitadelConfig {
+                kube_protected_pvc: Some(" ".to_string()),
+                ..storage_config()
+            },
+        ] {
+            assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
+        }
     }
 }

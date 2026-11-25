@@ -155,7 +155,7 @@ Jobs are tagged with a type in `JobType` (from [`jobs/types.rs`](../jobs/types.r
 
 | Job Type | Flags | Purpose |
 |----------|-------|---------|
-| `PublishInbox { inbox_id, notify_catalog, notify_lta }` | publish | Transfer inbox files to protected warehouse; then notify catalog + LTA |
+| `PublishInbox { inbox_id, notify_catalog, notify_lta, warehouse_path }` | publish | Transfer inbox files to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`; then notify catalog + LTA |
 | `DeleteInbox { inbox_id }` | delete | Remove the inbox directory and clean up |
 
 Queue admission is enforced by a **MongoDB-backed in-flight count** (no semaphore) per job type:

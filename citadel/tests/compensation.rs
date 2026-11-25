@@ -231,6 +231,50 @@ async fn test_publish_submit_failure_is_compensated() {
         .expect("job document");
     assert_eq!(job.status, citadel::jobs::types::JobStatus::Failed);
 
+    // B12: the job carries the inbox's warehouse_path as its destination.
+    match job.job_type {
+        citadel::jobs::types::JobType::PublishInbox { warehouse_path, .. } => {
+            assert_eq!(warehouse_path, "/test/warehouse/comp")
+        }
+        other => panic!("expected a publish job, got {other:?}"),
+    }
+
+    client.database(&config.mongodb_database).drop().await.ok();
+}
+
+/// B12: an inbox whose warehouse_path could leave the warehouse is refused
+/// with 400 before any job row or Barbican call.
+#[tokio::test]
+async fn test_publish_rejects_unsafe_warehouse_path() {
+    let transitioner = Arc::new(RecordingTransitioner::default());
+    let (state, inbox_id, client, config) = setup(transitioner.clone()).await;
+    citadel::db::inboxes_collection(&client, &config)
+        .update_one(
+            doc! { "_id": inbox_id },
+            doc! { "$set": { "warehouse_path": "/exp/../../etc" } },
+        )
+        .await
+        .unwrap();
+
+    let result = publish_inbox(
+        State(state.clone()),
+        Extension(writer_claims()),
+        Path(inbox_id.to_hex()),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(AppError::InvalidPublishParameters(_))),
+        "{:?}",
+        result.err()
+    );
+    assert!(transitioner.calls.lock().unwrap().is_empty());
+    let jobs = citadel::db::jobs_collection(&client, &config)
+        .count_documents(doc! { "inbox_id": inbox_id })
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0);
+
     client.database(&config.mongodb_database).drop().await.ok();
 }
 

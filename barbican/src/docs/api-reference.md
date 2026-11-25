@@ -113,6 +113,17 @@ rejected: the fast in-process check returns `400`, and the unique index on
 `warehouse_path` turns a concurrent race (or a soft-deleted duplicate) into a
 `409 Conflict` (P1.5/D3).
 
+**`warehouse_path`** is where the data is published **inside** the warehouse:
+Citadel writes it to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, and the
+same value is sent to catalog and LTA. Rules (`common::warehouse`):
+
+- only plain path segments; empty, `/`, and any `.` or `..` segment are
+  rejected with `400 validation_error`;
+- it is stored in one canonical spelling: a leading `/`, no trailing or
+  repeated `/` (`exp//run1/` → `/exp/run1`). The duplicate check and the
+  unique index compare canonical values, so two spellings of one directory
+  collide.
+
 ---
 
 ### Get Inbox

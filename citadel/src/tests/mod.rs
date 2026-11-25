@@ -1745,6 +1745,64 @@ mod config_tests {
         assert!(parse_inbox_collection("  ").is_err());
     }
 
+    /// B5: the Kubernetes executor needs both PVC names and absolute base
+    /// paths; the mock executor needs neither.
+    #[test]
+    fn test_validate_job_storage() {
+        use crate::config::JobExecutorType;
+        let ready = CitadelConfig {
+            job_executor: JobExecutorType::Kubernetes,
+            inbox_base_path: "/srv/inboxes".into(),
+            protected_base_path: "/srv/warehouse".into(),
+            kube_inbox_pvc: Some("inbox-pvc".into()),
+            kube_protected_pvc: Some("warehouse-pvc".into()),
+            ..CitadelConfig::default()
+        };
+        assert!(ready.validate_job_storage().is_ok());
+
+        let cases: [(&str, CitadelConfig); 4] = [
+            (
+                "CITADEL_KUBE_INBOX_PVC",
+                CitadelConfig {
+                    kube_inbox_pvc: None,
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_KUBE_PROTECTED_PVC",
+                CitadelConfig {
+                    kube_protected_pvc: Some("".into()),
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_INBOX_BASE_PATH",
+                CitadelConfig {
+                    inbox_base_path: "./data/inboxes".into(),
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_PROTECTED_BASE_PATH",
+                CitadelConfig {
+                    protected_base_path: "data/protected".into(),
+                    ..ready.clone()
+                },
+            ),
+        ];
+        for (var, config) in cases {
+            let err = config.validate_job_storage().unwrap_err();
+            assert!(err.to_string().contains(var), "{var}: {err}");
+        }
+
+        // The defaults (relative paths, no PVCs) are fine for the mock executor.
+        let mock = CitadelConfig {
+            job_executor: JobExecutorType::Mock,
+            ..CitadelConfig::default()
+        };
+        assert!(mock.validate_job_storage().is_ok());
+    }
+
     /// Citadel's auth settings are read with the CITADEL prefix by common.
     #[test]
     fn test_citadel_auth_prefix() {

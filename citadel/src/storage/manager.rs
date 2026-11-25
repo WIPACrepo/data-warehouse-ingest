@@ -47,9 +47,10 @@ impl StorageManager {
         warehouse_path: &str,
     ) -> Result<TransferResult> {
         let inbox_path = self.inbox_base.join(inbox_id.to_hex());
-        let protected_path = self
-            .protected_base
-            .join(warehouse_path.trim_start_matches('/'));
+        // Same rule as the job executors (B12): plain segments only.
+        let relative = common::warehouse::relative_warehouse_path(warehouse_path)
+            .map_err(AppError::InvalidPublishParameters)?;
+        let protected_path = self.protected_base.join(relative);
 
         // Use the transfer module for copy-verify-delete pattern
         let audit_context = crate::storage::transfer::AuditContext::new(Some(*inbox_id), None);

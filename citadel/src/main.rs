@@ -38,6 +38,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         error!("Failed to load configuration: {}", e);
         e
     })?;
+    // Shared job storage (B5): PVC names + absolute base paths when the
+    // Kubernetes executor is used. Service-only: job pods skip this.
+    config.validate_job_storage().map_err(|e| {
+        error!("Invalid job storage configuration: {}", e);
+        e
+    })?;
 
     info!("Starting Citadel service");
     info!("Bind address: {}", config.bind_address);

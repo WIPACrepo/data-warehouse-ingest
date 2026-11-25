@@ -85,6 +85,14 @@ pub struct CitadelConfig {
     pub job_executor: JobExecutorType,
     pub kube_config_path: Option<PathBuf>,
     pub kube_namespace: String,
+    /// PVC (in `kube_namespace`) holding the inbox tree; job pods mount it at
+    /// `inbox_base_path` (`CITADEL_KUBE_INBOX_PVC`, REVIEW.md rev. 2 B5).
+    /// Required with the Kubernetes executor.
+    pub kube_inbox_pvc: Option<String>,
+    /// PVC (in `kube_namespace`) holding the protected warehouse; job pods
+    /// mount it at `protected_base_path` (`CITADEL_KUBE_PROTECTED_PVC`).
+    /// Required with the Kubernetes executor.
+    pub kube_protected_pvc: Option<String>,
     pub job_image: String,
     pub job_binary: String,
     pub job_max_duration_secs: u64,
@@ -147,6 +155,8 @@ impl Default for CitadelConfig {
             job_executor: JobExecutorType::Kubernetes,
             kube_config_path: None,
             kube_namespace: "citadel-jobs".to_string(),
+            kube_inbox_pvc: None,
+            kube_protected_pvc: None,
             job_image: "citadel:latest".to_string(),
             job_binary: "citadel-job".to_string(),
             job_max_duration_secs: 86400,
@@ -222,6 +232,12 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_KUBE_NAMESPACE") {
             config.kube_namespace = val;
+        }
+        if let Ok(val) = std::env::var("CITADEL_KUBE_INBOX_PVC") {
+            config.kube_inbox_pvc = Some(val);
+        }
+        if let Ok(val) = std::env::var("CITADEL_KUBE_PROTECTED_PVC") {
+            config.kube_protected_pvc = Some(val);
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_IMAGE") {
             config.job_image = val;
@@ -388,7 +404,51 @@ impl CitadelConfig {
             config.inbox.pre_transfer_integrity_scan = parse_bool(&val)?;
         }
 
+        // `validate_job_storage` is NOT called here: `citadel-job` pods also
+        // load this config and do not set the executor variables. The
+        // service calls it at startup (main.rs).
         Ok(config)
+    }
+
+    /// With the Kubernetes executor, job pods mount the shared storage at
+    /// Citadel's own base paths (REVIEW.md rev. 2, B5), so both PVC names are
+    /// required and both base paths must be absolute (a pod mount path cannot
+    /// be relative). Called by the service at startup (not by `from_env`,
+    /// which job pods also use), so a mistake fails the deploy, not the
+    /// first job.
+    pub fn validate_job_storage(&self) -> Result<(), ConfigError> {
+        if self.job_executor != JobExecutorType::Kubernetes {
+            return Ok(());
+        }
+        for (var, value) in [
+            ("CITADEL_KUBE_INBOX_PVC", &self.kube_inbox_pvc),
+            ("CITADEL_KUBE_PROTECTED_PVC", &self.kube_protected_pvc),
+        ] {
+            if value.as_deref().is_none_or(|v| v.trim().is_empty()) {
+                return Err(ConfigError::InvalidValue(
+                    var.to_string(),
+                    "must name a PersistentVolumeClaim in CITADEL_KUBE_NAMESPACE \
+                     when CITADEL_JOB_EXECUTOR=kubernetes"
+                        .to_string(),
+                ));
+            }
+        }
+        for (var, path) in [
+            ("CITADEL_INBOX_BASE_PATH", &self.inbox_base_path),
+            ("CITADEL_PROTECTED_BASE_PATH", &self.protected_base_path),
+        ] {
+            if !path.is_absolute() {
+                return Err(ConfigError::InvalidValue(
+                    var.to_string(),
+                    format!(
+                        "'{}' must be absolute when CITADEL_JOB_EXECUTOR=kubernetes \
+                         (job pods mount the shared volume at this path)",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Environment variables that carry the warehouse base path and inbox

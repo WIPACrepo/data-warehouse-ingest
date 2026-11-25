@@ -623,6 +623,7 @@ pub async fn job_callback(
             notify_catalog,
             notify_lta,
             inbox_id,
+            ..
         } = &job_type
     {
         let inbox = inboxes_collection(&app_state.db_client, &app_state.config)

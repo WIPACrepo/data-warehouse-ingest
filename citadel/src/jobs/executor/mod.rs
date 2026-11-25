@@ -1,7 +1,8 @@
 //! Job executor trait and implementations
 
-use crate::error::Result;
-use crate::jobs::types::JobStatusDetail;
+use crate::config::CitadelConfig;
+use crate::error::{AppError, Result};
+use crate::jobs::types::{JobStatusDetail, JobType};
 use crate::models::JobDB;
 
 /// Job executor trait
@@ -10,6 +11,37 @@ pub trait JobExecutor: Send + Sync {
     async fn submit(&self, job: &JobDB) -> Result<String>;
     async fn cancel(&self, job_id: &str) -> Result<()>;
     async fn status(&self, job_id: &str) -> Result<JobStatusDetail>;
+}
+
+/// `INBOX_PATH` and (publish only) `WAREHOUSE_PATH` for a job, shared by
+/// every executor so they cannot drift (REVIEW.md rev. 2, B5/B12).
+///
+/// - `INBOX_PATH` = `{inbox_base_path}/{inbox_id hex}`, where
+///   `StorageManager::create_inbox` created it.
+/// - `WAREHOUSE_PATH` = `{protected_base_path}/{warehouse_path}`, from the
+///   path snapshotted on the publish job. Delete jobs get none.
+///
+/// The paths are Citadel's own: the Kubernetes executor mounts the shared
+/// volumes at the same paths, so no translation is needed.
+pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(String, String)>> {
+    let inbox_path = config.inbox_base_path.join(job.inbox_id.to_hex());
+    let mut env = vec![(
+        "INBOX_PATH".to_string(),
+        inbox_path.to_string_lossy().to_string(),
+    )];
+    if let JobType::PublishInbox { warehouse_path, .. } = &job.job_type {
+        let relative = common::warehouse::relative_warehouse_path(warehouse_path)
+            .map_err(AppError::InvalidPublishParameters)?;
+        env.push((
+            "WAREHOUSE_PATH".to_string(),
+            config
+                .protected_base_path
+                .join(relative)
+                .to_string_lossy()
+                .to_string(),
+        ));
+    }
+    Ok(env)
 }
 
 pub mod kubernetes;

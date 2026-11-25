@@ -55,7 +55,7 @@ impl MockExecutor {
     }
 
     /// Build environment variables for the job process
-    fn build_job_env(&self, job: &JobDB) -> Vec<(String, String)> {
+    fn build_job_env(&self, job: &JobDB) -> Result<Vec<(String, String)>> {
         let job_type_str = match &job.job_type {
             crate::jobs::types::JobType::PublishInbox { .. } => "publish_inbox",
             crate::jobs::types::JobType::DeleteInbox { .. } => "delete_inbox",
@@ -65,22 +65,6 @@ impl MockExecutor {
             ("JOB_ID".to_string(), job.job_id.clone()),
             ("JOB_TYPE".to_string(), job_type_str.to_string()),
             ("INBOX_ID".to_string(), job.inbox_id.to_string()),
-            (
-                "INBOX_PATH".to_string(),
-                self.config
-                    .inbox_base_path
-                    .join(job.inbox_id.to_string())
-                    .to_string_lossy()
-                    .to_string(),
-            ),
-            (
-                "WAREHOUSE_PATH".to_string(),
-                self.config
-                    .protected_base_path
-                    .join(job.inbox_id.to_string())
-                    .to_string_lossy()
-                    .to_string(),
-            ),
             (
                 "CITADEL_CALLBACK_URL".to_string(),
                 format!(
@@ -136,7 +120,10 @@ impl MockExecutor {
             env.push((name, value));
         }
 
-        env
+        // INBOX_PATH / WAREHOUSE_PATH: same rules as the Kubernetes executor.
+        env.extend(super::job_path_env(&self.config, job)?);
+
+        Ok(env)
     }
 }
 
@@ -146,7 +133,7 @@ impl JobExecutor for MockExecutor {
         info!("Mock executor submitting job {}", job.job_id);
 
         // Build environment for the job
-        let env_vars = self.build_job_env(job);
+        let env_vars = self.build_job_env(job)?;
 
         // Try to spawn the binary
         let binary_path = self.get_job_binary();
@@ -331,19 +318,32 @@ mod tests {
         let config = CitadelConfig::default();
         let executor = MockExecutor::new(config);
 
+        let inbox_id = mongodb::bson::oid::ObjectId::new();
         let job = JobDB::new(
             "test-job".to_string(),
-            mongodb::bson::oid::ObjectId::new(),
+            inbox_id,
             crate::jobs::types::JobType::PublishInbox {
-                inbox_id: mongodb::bson::oid::ObjectId::new(),
+                inbox_id,
                 notify_catalog: true,
                 notify_lta: true,
+                warehouse_path: "/exp/run1".to_string(),
             },
             "mock",
         );
 
-        let env_vars = executor.build_job_env(&job);
+        let env_vars = executor.build_job_env(&job).unwrap();
         let env_map: HashMap<String, String> = env_vars.into_iter().collect();
+
+        // B12: the destination is the inbox's warehouse_path under the
+        // protected base, not `{protected_base}/{inbox_id}`.
+        assert_eq!(
+            env_map.get("INBOX_PATH").map(String::as_str),
+            Some(format!("./data/inboxes/{}", inbox_id.to_hex()).as_str())
+        );
+        assert_eq!(
+            env_map.get("WAREHOUSE_PATH").map(String::as_str),
+            Some("./data/protected/exp/run1")
+        );
 
         assert_eq!(env_map.get("JOB_ID"), Some(&"test-job".to_string()));
         assert_eq!(env_map.get("JOB_TYPE"), Some(&"publish_inbox".to_string()));
@@ -371,5 +371,44 @@ mod tests {
             env_map.get("CITADEL_MONGODB_INBOX_COLLECTION"),
             Some(&"inboxes".to_string())
         );
+    }
+
+    /// Delete jobs only touch the inbox: no WAREHOUSE_PATH is sent.
+    #[test]
+    fn test_build_job_env_delete_has_no_warehouse_path() {
+        let executor = MockExecutor::new(CitadelConfig::default());
+        let inbox_id = mongodb::bson::oid::ObjectId::new();
+        let job = JobDB::new(
+            "del".to_string(),
+            inbox_id,
+            crate::jobs::types::JobType::DeleteInbox { inbox_id },
+            "mock",
+        );
+        let env: HashMap<String, String> =
+            executor.build_job_env(&job).unwrap().into_iter().collect();
+        assert!(env.contains_key("INBOX_PATH"));
+        assert!(!env.contains_key("WAREHOUSE_PATH"));
+    }
+
+    /// A publish job whose path is unusable (e.g. written before the field
+    /// existed) is refused at submit instead of writing somewhere arbitrary.
+    #[test]
+    fn test_build_job_env_rejects_unusable_warehouse_path() {
+        let executor = MockExecutor::new(CitadelConfig::default());
+        let inbox_id = mongodb::bson::oid::ObjectId::new();
+        for bad in ["", "../escape"] {
+            let job = JobDB::new(
+                "p".to_string(),
+                inbox_id,
+                crate::jobs::types::JobType::PublishInbox {
+                    inbox_id,
+                    notify_catalog: true,
+                    notify_lta: true,
+                    warehouse_path: bad.to_string(),
+                },
+                "mock",
+            );
+            assert!(executor.build_job_env(&job).is_err(), "{bad:?}");
+        }
     }
 }

@@ -231,4 +231,59 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
+
+    async fn post_create(app: Router, warehouse_path: &str) -> StatusCode {
+        let body = serde_json::json!({"name": "t", "size": 1, "warehouse_path": warehouse_path});
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/inbox")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    /// B12: paths that could leave the warehouse, or name a directory a
+    /// second way, are rejected before touching the store.
+    #[tokio::test]
+    async fn test_create_inbox_rejects_unsafe_warehouse_path() {
+        for bad in ["/", "../etc", "/exp/../../etc", "/exp/./run1"] {
+            // No expectations: any store call would panic.
+            let state = create_test_state(Arc::new(MockInboxStore::new()));
+            let app = Router::new()
+                .route("/api/v1/inbox", post(create_inbox))
+                .with_state(state);
+            assert_eq!(
+                post_create(app, bad).await,
+                StatusCode::BAD_REQUEST,
+                "{bad}"
+            );
+        }
+    }
+
+    /// B12: the duplicate check and the stored document both use the
+    /// canonical spelling, so `exp//run1/` and `/exp/run1` collide.
+    #[tokio::test]
+    async fn test_create_inbox_stores_canonical_warehouse_path() {
+        let mut mock_store = MockInboxStore::new();
+        mock_store
+            .expect_find_one()
+            .withf(|filter| filter.get_str("warehouse_path") == Ok("/exp/run1"))
+            .times(1)
+            .returning(|_| Ok(None));
+        mock_store
+            .expect_insert_one()
+            .withf(|inbox| inbox.warehouse_path == "/exp/run1")
+            .times(1)
+            .returning(|_| Ok(mongodb::results::InsertOneResult::default()));
+        let state = create_test_state(Arc::new(mock_store));
+        let app = Router::new()
+            .route("/api/v1/inbox", post(create_inbox))
+            .with_state(state);
+        assert_eq!(post_create(app, "exp//run1/").await, StatusCode::ACCEPTED);
+    }
 }

@@ -210,8 +210,8 @@ citadel/src/
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, JobStatusDetail, Job
 │   ├── metadata_poll.rs # citadel-job bail-out poll: observe inbox status, decide continue/warn/cancel
 │   └── executor/
-│       ├── mod.rs       # JobExecutor trait (submit/cancel/status)
-│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec + submit/cancel/status
+│       ├── mod.rs       # JobExecutor trait (submit/cancel/status); job_path_env (INBOX_PATH/WAREHOUSE_PATH, decision 14)
+│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (PVCs at Citadel's base paths) + submit/cancel/status
 │       └── mock.rs      # MockExecutor: spawns local citadel-job processes for testing
 ├── storage/             # Filesystem operations
 │   ├── mod.rs           # Module exports (transfer types re-exported)
@@ -268,7 +268,8 @@ CITADEL_PROTECTED_BASE_PATH/ (default ./data/protected)
 ```
 
 - Inbox directories are created by `StorageManager::create_inbox` using the inbox `ObjectId` as the directory name
-- Protected destinations are derived from the `warehouse_path` in inbox metadata
+- Protected destinations are `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`; the publish job stores the inbox's `warehouse_path` when it is created, and both executors build `INBOX_PATH`/`WAREHOUSE_PATH` with one function (`job_path_env`, decision 14)
+- `warehouse_path` may only contain plain segments (`common::warehouse`), checked at Barbican create and again at Citadel publish
 - All paths are validated with `validate_path` (canonicalization) to prevent traversal
 - Inbox trees are transferred **recursively**: subdirectories are preserved in
   the warehouse, symlinks are resolved safely (see
@@ -462,6 +463,18 @@ Update job: Completed / Failed / TimedOut
 **Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds (REVIEW.md rev. 2, B4). The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
 
 **Trade-off**: if the inbox really is gone, the transfer runs to the end and the completion callback then fails at Barbican; the job-status poller and compensation handle that path.
+
+### 14. Job Pods See Citadel's Storage at Citadel's Paths
+
+**Decision**: A publish job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, using the `warehouse_path` stored on the job when it was created (`JobType::PublishInbox.warehouse_path`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`. Kubernetes job pods mount `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` at exactly those base paths, so the paths need no translation. Delete jobs get no `WAREHOUSE_PATH`.
+
+**Rationale**:
+- Job pods used to mount an `emptyDir` at `/data` and get `/data/inboxes/<id>` and `/data/protected/<id>`. The inbox never existed there, and the pod's protected base (forwarded from Citadel) did not match `/data/protected`, so every Kubernetes publish and delete failed (REVIEW.md rev. 2, B5).
+- Both executors also ignored the inbox's `warehouse_path` and wrote to `<protected>/<inbox_id>`, while Barbican, catalog and LTA were told `warehouse_path`, where nothing was (B12). Writing to the documented location makes what they are told true; their payloads are unchanged.
+- Storing the path on the job means the destination cannot change between job creation and submission, and the executors do not need a database read.
+- Paths are checked lexically (`common::warehouse`) at Barbican create and Citadel publish, and for containment by `validate_warehouse_path` in the job, so a bad path fails early with a 400 instead of leaving the inbox `failed`.
+
+**Rejected alternatives**: a fixed `/data` layout inside the pod (needs path translation for `CITADEL_PROTECTED_BASE_PATH` and every stored path); defaults for the claim names (a wrong guess surfaces only as a job pod stuck `Pending`).
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 

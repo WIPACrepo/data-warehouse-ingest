@@ -25,6 +25,7 @@
 //! # Key Exports
 //!
 //! - **Wire types**: [`api`] — every Barbican↔Citadel JSON body
+//! - **Warehouse paths**: [`warehouse`] — `warehouse_path` validation and canonical form
 //! - **Models**: [`CreateInbox`], [`InboxDB`], [`InboxError`], [`InboxProgress`], [`InboxStatus`]
 //! - **Storage**: [`InboxStore`] trait, [`MongoInboxStore`] adapter
 //! - **Errors**: [`AppError`], [`AppJson`], [`log_app_errors`]
@@ -45,6 +46,7 @@ pub mod models;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 pub mod traits;
+pub mod warehouse;
 
 pub use adapters::MongoInboxStore;
 #[cfg(feature = "auth")]

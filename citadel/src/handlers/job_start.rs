@@ -78,50 +78,55 @@ pub(crate) fn is_definite_rejection(e: &AppError) -> bool {
 }
 
 /// Which job-backed operation to start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobOp {
-    Publish,
+    /// Publish to `warehouse_path`, already checked by
+    /// `common::warehouse::relative_warehouse_path` in the handler.
+    Publish {
+        warehouse_path: String,
+    },
     Delete,
 }
 
 impl JobOp {
-    fn operation(self) -> Operation {
+    fn operation(&self) -> Operation {
         match self {
-            JobOp::Publish => Operation::Publish,
+            JobOp::Publish { .. } => Operation::Publish,
             JobOp::Delete => Operation::Delete,
         }
     }
 
     /// `job_type.type` as stored in MongoDB (used by the quota count).
-    fn type_tag(self) -> &'static str {
+    fn type_tag(&self) -> &'static str {
         match self {
-            JobOp::Publish => "publish_inbox",
+            JobOp::Publish { .. } => "publish_inbox",
             JobOp::Delete => "delete_inbox",
         }
     }
 
     /// Short name used in responses and logs.
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
-            JobOp::Publish => "publish",
+            JobOp::Publish { .. } => "publish",
             JobOp::Delete => "delete",
         }
     }
 
-    fn job_type(self, inbox_id: ObjectId) -> JobType {
+    fn job_type(&self, inbox_id: ObjectId) -> JobType {
         match self {
-            JobOp::Publish => JobType::PublishInbox {
+            JobOp::Publish { warehouse_path } => JobType::PublishInbox {
                 inbox_id,
                 notify_catalog: true,
                 notify_lta: true,
+                warehouse_path: warehouse_path.clone(),
             },
             JobOp::Delete => JobType::DeleteInbox { inbox_id },
         }
     }
 
-    fn queue_limit(self, state: &AppState) -> usize {
+    fn queue_limit(&self, state: &AppState) -> usize {
         match self {
-            JobOp::Publish => state.config.queue_publish_rate_limit,
+            JobOp::Publish { .. } => state.config.queue_publish_rate_limit,
             JobOp::Delete => state.config.queue_delete_rate_limit,
         }
     }
@@ -187,7 +192,7 @@ async fn start_job_inner(
     // 3. Barbican `*/start`: the only place the inbox enters
     // Publishing/Deleting (D-B1.1).
     let start_result = match op {
-        JobOp::Publish => {
+        JobOp::Publish { .. } => {
             state
                 .barbican_client
                 .publish_start(&inbox_id, &job_id)

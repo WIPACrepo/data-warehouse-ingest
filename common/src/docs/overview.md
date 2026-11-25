@@ -72,6 +72,13 @@ responses, `*/start|progress|complete|failure` requests, and the shared
 `ErrorBody`) live in `common::api`, so a shape mismatch is a compile error.
 See [api.md](api.md).
 
+`common::warehouse` holds the `warehouse_path` rules both services apply
+(REVIEW.md rev. 2, B12): `relative_warehouse_path` (the path under the
+warehouse root; plain segments only, no `.`/`..`, not empty) and
+`canonical_warehouse_path` (the single stored spelling, `/a/b`). Barbican
+validates and canonicalises at create; Citadel validates at publish and
+builds the job's destination `{CITADEL_PROTECTED_BASE_PATH}/{relative}`.
+
 ### 2. The Storage Abstraction
 
 - `InboxStore` trait — the async interface handlers depend on (ping/insert/find/count/update/delete)

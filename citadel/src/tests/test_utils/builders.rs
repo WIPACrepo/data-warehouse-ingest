@@ -26,6 +26,7 @@ impl Default for JobBuilder {
                 inbox_id: ObjectId::new(),
                 notify_catalog: true,
                 notify_lta: true,
+                warehouse_path: "/test/warehouse".to_string(),
             },
             status: JobStatus::Queued,
             version: 0,
@@ -108,6 +109,7 @@ pub fn queued_publish_job() -> JobDB {
             inbox_id: ObjectId::new(),
             notify_catalog: true,
             notify_lta: true,
+            warehouse_path: "/test/warehouse".to_string(),
         })
         .build()
 }
@@ -121,6 +123,7 @@ pub fn running_publish_job() -> JobDB {
             inbox_id: ObjectId::new(),
             notify_catalog: true,
             notify_lta: true,
+            warehouse_path: "/test/warehouse".to_string(),
         })
         .build()
 }
@@ -133,6 +136,7 @@ pub fn completed_publish_job() -> JobDB {
             inbox_id: ObjectId::new(),
             notify_catalog: true,
             notify_lta: true,
+            warehouse_path: "/test/warehouse".to_string(),
         })
         .build()
 }

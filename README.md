@@ -333,6 +333,19 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Kubernetes job storage (required).** Job pods now mount two PVCs at
+  Citadel's own base paths instead of an empty scratch volume. Set
+  `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` (claims in
+  `CITADEL_KUBE_NAMESPACE`, ReadWriteMany, backed by the same storage Citadel
+  mounts) and make `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH`
+  absolute. With `CITADEL_JOB_EXECUTOR=kubernetes`, Citadel exits at startup
+  otherwise. Previously every Kubernetes publish and delete failed.
+- **Publish writes to the inbox's `warehouse_path`.** Data now lands at
+  `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, the path Barbican, catalog
+  and LTA are told; previously it went to `<protected>/<inbox_id>`.
+  `warehouse_path` may contain only plain segments (no `.`/`..`), and Barbican
+  stores it canonically (`/a/b`). Existing inboxes with a non-conforming path
+  get `400 invalid_publish_parameters` on publish.
 - **Publish no longer cancels itself.** The `citadel-job` metadata poll
   looked the inbox up by a string id that never matched, and cancelled every
   publish as soon as MongoDB was reachable. It now uses the `ObjectId`, and

@@ -94,7 +94,16 @@ pub async fn publish_inbox(
         ));
     }
 
+    // The destination is `{protected_base}/{warehouse_path}` (B12). Reject a
+    // path that is not a plain warehouse-relative path before creating a job:
+    // the job would only fail later, leaving the inbox `failed`.
+    common::warehouse::relative_warehouse_path(&inbox.warehouse_path)
+        .map_err(AppError::InvalidPublishParameters)?;
+
     // Job row, quota, Barbican publish/start, executor submit (job_start.rs).
-    let (status, response) = start_job(app_state, JobOp::Publish, object_id).await?;
+    let op = JobOp::Publish {
+        warehouse_path: inbox.warehouse_path,
+    };
+    let (status, response) = start_job(app_state, op, object_id).await?;
     Ok((status, Json(response)))
 }

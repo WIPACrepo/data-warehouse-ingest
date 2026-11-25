@@ -11,7 +11,8 @@
 //! - `INBOX_ID` - MongoDB ObjectId of the inbox (24 hex chars; anything else is
 //!   a startup error)
 //! - `INBOX_PATH` - Filesystem path to the inbox directory
-//! - `WAREHOUSE_PATH` - Filesystem path for protected storage target
+//! - `WAREHOUSE_PATH` - Publish destination, `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`
+//!   (publish jobs only; delete jobs ignore it)
 //!
 //! Optional (with defaults):
 //! - `CITADEL_CALLBACK_URL` - http://localhost:8081/api/v1/job/callback
@@ -92,7 +93,8 @@ pub struct JobConfig {
     pub job_type: String,
     pub inbox_id: ObjectId,
     pub inbox_path: PathBuf,
-    pub warehouse_path: PathBuf,
+    /// Publish destination; required for `publish_inbox`, unused by delete.
+    pub warehouse_path: Option<PathBuf>,
     pub callback_url: String,
     pub callback_secret_file: PathBuf,
     pub transfer_parallelism: usize,
@@ -145,7 +147,15 @@ impl JobConfig {
                 })?
             },
             inbox_path: PathBuf::from(required("INBOX_PATH")?),
-            warehouse_path: PathBuf::from(required("WAREHOUSE_PATH")?),
+            warehouse_path: {
+                let path = lookup("WAREHOUSE_PATH").map(PathBuf::from);
+                if path.is_none() && lookup("JOB_TYPE").as_deref() == Some("publish_inbox") {
+                    return Err(JobError::ConfigError(
+                        "Missing WAREHOUSE_PATH (required for publish_inbox)".to_string(),
+                    ));
+                }
+                path
+            },
             callback_url: lookup("CITADEL_CALLBACK_URL")
                 .unwrap_or_else(|| "http://localhost:8081/api/v1/job/callback".to_string()),
             callback_secret_file: lookup("CITADEL_CALLBACK_SECRET_FILE")
@@ -192,7 +202,7 @@ mod tests {
             job_type: "publish_inbox".to_string(),
             inbox_id: ObjectId::parse_str("000000000000000000000000").unwrap(),
             inbox_path: PathBuf::from("/tmp/inbox"),
-            warehouse_path: PathBuf::from("/tmp/warehouse"),
+            warehouse_path: Some(PathBuf::from("/tmp/warehouse")),
             callback_url: url.to_string(),
             callback_secret_file: PathBuf::from("/tmp/secret"),
             transfer_parallelism: 4,
@@ -323,6 +333,20 @@ mod tests {
             err.to_string().contains("CITADEL_MONGODB_INBOX_COLLECTION"),
             "{err}"
         );
+    }
+
+    /// B12: WAREHOUSE_PATH is required for publish and optional for delete
+    /// (delete jobs only remove the inbox).
+    #[test]
+    fn test_job_config_warehouse_path_only_required_for_publish() {
+        let mut vars = job_vars(&[]);
+        vars.remove("WAREHOUSE_PATH");
+        let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+        assert!(err.to_string().contains("WAREHOUSE_PATH"), "{err}");
+
+        vars.insert("JOB_TYPE".into(), "delete_inbox".into());
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert!(c.warehouse_path.is_none());
     }
 
     #[test]
@@ -693,6 +717,16 @@ async fn execute_publish(config: &JobConfig) -> TransferResult {
         }
     };
 
+    // `from_lookup` guarantees WAREHOUSE_PATH for publish jobs.
+    let Some(warehouse_path) = config.warehouse_path.as_ref() else {
+        error!("publish job has no WAREHOUSE_PATH");
+        return TransferResult {
+            success: false,
+            files_transferred: 0,
+            total_bytes: 0,
+        };
+    };
+
     let audit_context = citadel::storage::transfer::AuditContext::new(
         Some(config.inbox_id),
         Some(config.job_id.clone()),
@@ -703,7 +737,7 @@ async fn execute_publish(config: &JobConfig) -> TransferResult {
 
     match citadel::storage::transfer::transfer_files_with_metrics(
         &config.inbox_path,
-        &config.warehouse_path,
+        warehouse_path,
         &citadel_config,
         config.transfer_parallelism,
         config.transfer_chunk_size_mb,

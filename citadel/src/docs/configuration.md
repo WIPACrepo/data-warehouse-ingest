@@ -62,7 +62,11 @@ CITADEL_PROMETHEUS_PORT=9090
 | `CITADEL_INBOX_BASE_PATH` | `./data/inboxes` | Base path for inbox directories |
 | `CITADEL_PROTECTED_BASE_PATH` | `./data/protected` | Base path for the protected warehouse |
 
-Inbox directories are created as `{INBOX_BASE_PATH}/{inbox_id}`; published data lands at `{PROTECTED_BASE_PATH}/{warehouse_path}`.
+Inbox directories are created as `{INBOX_BASE_PATH}/{inbox_id}`; published data lands at `{PROTECTED_BASE_PATH}/{warehouse_path}` (leading `/` ignored). Both executors pass exactly these paths to `citadel-job` as `INBOX_PATH` and `WAREHOUSE_PATH` (`jobs/executor/mod.rs::job_path_env`).
+
+**`warehouse_path` rules** (`common::warehouse`): only plain segments; empty, root-only, `.` and `..` are rejected. Barbican rejects such a path at create (400) and stores the canonical spelling (`/a/b`); Citadel's publish refuses one with `400 invalid_publish_parameters` before creating a job.
+
+With `CITADEL_JOB_EXECUTOR=kubernetes` both base paths **must be absolute**: job pods mount the shared volumes at these same paths (see [Job storage](#job-storage-kubernetes)).
 
 **Examples:**
 ```bash
@@ -143,6 +147,8 @@ CITADEL_TOKEN_LEEWAY_MS=5000
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` | `kubernetes` or `mock` |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* | Path to Kubernetes config file; **effective** — when set, `KubernetesExecutor` loads it via `kube::Config::from_path` (else in-cluster/default resolution) |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` | Namespace for K8s jobs; **effective** — passed into every job spec |
+| `CITADEL_KUBE_INBOX_PVC` | *(unset)* | PVC **in `CITADEL_KUBE_NAMESPACE`** with the inbox tree; mounted in job pods at `CITADEL_INBOX_BASE_PATH`. **Required** with the Kubernetes executor (startup error otherwise) |
+| `CITADEL_KUBE_PROTECTED_PVC` | *(unset)* | PVC **in `CITADEL_KUBE_NAMESPACE`** with the protected warehouse; mounted in job pods at `CITADEL_PROTECTED_BASE_PATH`. **Required** with the Kubernetes executor |
 | `CITADEL_JOB_IMAGE` | `citadel:latest` | Container image for K8s jobs |
 | `CITADEL_JOB_BINARY` | `citadel-job` | Binary name within the image |
 | `CITADEL_JOB_MAX_DURATION_SECS` | `86400` | Maximum job duration (24h); enforced as the K8s `activeDeadlineSeconds` and by the poller's timeout detection |
@@ -155,6 +161,8 @@ CITADEL_JOB_EXECUTOR=mock
 CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_CONFIG_PATH=/etc/kubernetes/config
 CITADEL_KUBE_NAMESPACE=citadel-jobs
+CITADEL_KUBE_INBOX_PVC=citadel-inboxes
+CITADEL_KUBE_PROTECTED_PVC=citadel-warehouse
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_BINARY=citadel-job
 CITADEL_JOB_MAX_DURATION_SECS=86400
@@ -163,6 +171,39 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 > **Status**: both executors are functional — `KubernetesExecutor` creates real K8s Jobs (`submit`/`cancel`/`status`), and `MockExecutor` spawns local `citadel-job` processes. See [Implementation Status](architecture.md#implementation-status).
 
 ---
+
+
+### Job storage (Kubernetes)
+
+Job pods mount two PersistentVolumeClaims at Citadel's own base paths
+(REVIEW.md rev. 2, B5; [architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)):
+
+| Volume | Claim | Mounted at |
+|--------|-------|------------|
+| `inboxes` | `CITADEL_KUBE_INBOX_PVC` | `CITADEL_INBOX_BASE_PATH` |
+| `protected` | `CITADEL_KUBE_PROTECTED_PVC` | `CITADEL_PROTECTED_BASE_PATH` |
+
+Deployment requirements:
+
+- **Same data as Citadel.** The claims must show the job pod the same files
+  Citadel sees at those paths: Citadel creates inbox directories, and the job
+  reads and writes them. Mount the same storage in the Citadel pod at the
+  same paths.
+- **Job namespace.** A pod can only mount a PVC from its own namespace, so
+  both claims must exist in `CITADEL_KUBE_NAMESPACE` (default
+  `citadel-jobs`). If Citadel runs elsewhere, bind a second claim in each
+  namespace to the same shared storage (for example NFS or CephFS).
+- **ReadWriteMany.** Citadel and several job pods use the storage at the
+  same time.
+- **Ownership.** Job pods run as UID/GID 1000 with `fsGroup: 1000`.
+
+Startup check (`CitadelConfig::validate_job_storage`, service only): with
+`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names must be set and both base
+paths absolute, or Citadel exits. The mock executor needs neither.
+
+> **Changed:** job pods used to get `INBOX_PATH=/data/inboxes/<id>` and
+> `WAREHOUSE_PATH=/data/protected/<id>` on an `emptyDir`, a fresh empty
+> folder per pod, so every Kubernetes publish and delete failed.
 
 ## Transfer Settings
 
@@ -404,7 +445,8 @@ RUST_LOG=debug
 CITADEL_BIND_ADDRESS=0.0.0.0:8081
 CITADEL_PROMETHEUS_PORT=9090
 
-# Storage (PersistentVolume paths)
+# Storage: absolute paths where the shared volumes are mounted, in the
+# Citadel pod AND (by the PVCs below) in every job pod
 CITADEL_INBOX_BASE_PATH=/data/inboxes
 CITADEL_PROTECTED_BASE_PATH=/data/protected
 
@@ -423,6 +465,8 @@ CITADEL_ALLOWED_ALGORITHMS=RS256,RS384
 # Job executor
 CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_NAMESPACE=citadel-jobs
+CITADEL_KUBE_INBOX_PVC=citadel-inboxes        # PVCs in citadel-jobs
+CITADEL_KUBE_PROTECTED_PVC=citadel-warehouse
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_MAX_DURATION_SECS=86400
 
@@ -474,6 +518,8 @@ RUST_LOG=info,citadel=info
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` |
+| `CITADEL_KUBE_INBOX_PVC` | *(unset; required for `kubernetes`)* |
+| `CITADEL_KUBE_PROTECTED_PVC` | *(unset; required for `kubernetes`)* |
 | `CITADEL_JOB_IMAGE` | `citadel:latest` |
 | `CITADEL_JOB_BINARY` | `citadel-job` |
 | `CITADEL_JOB_MAX_DURATION_SECS` | `86400` |

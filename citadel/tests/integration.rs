@@ -30,6 +30,7 @@ async fn test_db_lifecycle() {
             inbox_id: ObjectId::new(),
             notify_catalog: true,
             notify_lta: true,
+            warehouse_path: "/test/warehouse".to_string(),
         },
         "integration",
     );

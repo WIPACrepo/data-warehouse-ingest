@@ -157,10 +157,10 @@ Authorization: Bearer <jwt_token>
 
 **Behavior:**
 1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
-2. Validates the inbox has an `inbox_path` (i.e., it was created)
+2. Validates the inbox has an `inbox_path` (i.e., it was created) and that its `warehouse_path` contains only plain segments (`common::warehouse`), else `400 invalid_publish_parameters`
 Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client disconnect cannot stop them part-way (D-B1.3).
 
-3. Creates a `PublishInbox` job record in MongoDB (status `queued`)
+3. Creates a `PublishInbox` job record in MongoDB (status `queued`), storing the inbox's `warehouse_path`; the job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT`; the job row is removed
 5. Transitions the inbox `ready → publishing` via Barbican `publish/start` — the only place this happens (D-B1.1)
    - Barbican `404`/`409`/`422`: the job row is removed and the same status is returned
@@ -180,6 +180,7 @@ Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client discon
 ```
 
 **Errors:**
+- `400 invalid_publish_parameters` — the inbox's `warehouse_path` is empty, root-only, or contains `.`/`..` (no job is created)
 - `404` — inbox not found (Citadel's lookup, or Barbican's `404` passed through)
 - `409` — another job owns the inbox (Barbican's `409` passed through)
 - `422` — inbox not created yet (no `inbox_path`), or Barbican's `publish/start` refused the state (e.g. not `ready`)
