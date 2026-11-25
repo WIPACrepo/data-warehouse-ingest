@@ -88,7 +88,9 @@ impl JobStatusPoller {
     }
 
     /// Execute a single polling cycle
-    async fn poll_once(&self) -> Result<()> {
+    /// One poller tick. Public so integration tests can drive the poller
+    /// without waiting for its interval.
+    pub async fn poll_once(&self) -> Result<()> {
         let jobs_coll = crate::db::jobs_collection(&self.db_client, &self.config);
 
         // 1. Poll for running jobs that may have changed status in K8s
@@ -100,7 +102,12 @@ impl JobStatusPoller {
         // 3. Reconciliation: detect jobs where Citadel missed the callback
         self.reconcile_orphaned_jobs(&jobs_coll).await?;
 
-        // 4. Self-heal inbox state: terminal JobDB status but inbox still
+        // 4. Cancel jobs stuck in `queued` (start sequence never finished),
+        //    then finish cancels whose job never reported (B11).
+        self.cancel_stale_queued_jobs(&jobs_coll).await?;
+        self.finalize_cancelling_jobs(&jobs_coll).await?;
+
+        // 5. Self-heal inbox state: terminal JobDB status but inbox still
         //    mid-transition (lost callback / Barbican outage during callback).
         self.reconcile_inbox_transition(&jobs_coll).await?;
 
@@ -316,6 +323,175 @@ impl JobStatusPoller {
         Ok(())
     }
 
+    /// Cancel jobs stuck in `queued` (REVIEW.md rev. 2, B11).
+    ///
+    /// A `queued` job older than `STALE_QUEUED_AFTER_SECS` means the start
+    /// sequence never finished: Citadel died part-way, or the job was
+    /// submitted but recording `running` failed. It is moved to `cancelling`
+    /// (version-conditional) and the executor is asked to stop it by job id;
+    /// `finalize_cancelling_jobs` then finishes it after the grace period and
+    /// tells Barbican, unless the job reports first. The executor's status is
+    /// deliberately not used to "repair" the job to `running`: Kubernetes
+    /// reports a missing Job as `Completed` (B15).
+    async fn cancel_stale_queued_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
+        use crate::handlers::job_start::{STALE_QUEUED_AFTER_SECS, is_stale_queued};
+        let mut cursor = jobs_coll
+            .find(doc! { "status": Self::status_to_string(JobStatus::Queued) })
+            .await
+            .map_err(|e| {
+                crate::error::AppError::DatabaseError(format!("Failed to query queued jobs: {}", e))
+            })?;
+
+        let now = chrono::Utc::now();
+        while let Some(job) = cursor.next().await.transpose().map_err(|e| {
+            crate::error::AppError::DatabaseError(format!("Failed to iterate jobs: {}", e))
+        })? {
+            if !is_stale_queued(job.created_at, now) {
+                continue;
+            }
+            let update = doc! {
+                "$set": {
+                    "status": Self::status_to_string(JobStatus::Cancelling),
+                    "cancel_requested_at": now.to_rfc3339(),
+                    "updated_at": now.to_rfc3339(),
+                },
+                "$inc": { "version": 1 },
+                "$push": { "errors": {
+                    "code": "stale_queued",
+                    "message": format!(
+                        "Job stayed queued for over {} s (start sequence did not finish); cancelling",
+                        STALE_QUEUED_AFTER_SECS
+                    ),
+                    "timestamp": now.to_rfc3339(),
+                } },
+            };
+            match jobs_coll
+                .update_one(
+                    doc! { "job_id": &job.job_id, "version": job.version },
+                    update,
+                )
+                .await
+            {
+                Ok(r) if r.matched_count == 1 => {}
+                Ok(_) => continue, // changed concurrently (e.g. its callback)
+                Err(e) => {
+                    error!("Failed to cancel stale queued job {}: {}", job.job_id, e);
+                    continue;
+                }
+            }
+            warn!("Job {} was stuck in queued; cancelling it", job.job_id);
+            // Errors are retried by `finalize_cancelling_jobs`.
+            if let Err(e) = self.executor.cancel(&job.job_id).await {
+                warn!("Stopping stale queued job {} failed: {}", job.job_id, e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish cancels that the job never reported (REVIEW.md rev. 2, B11).
+    ///
+    /// A `cancelling` job normally ends through its own callback
+    /// (`cancelled`, or `completed` if it had already committed). If none
+    /// arrives within `CITADEL_JOB_CANCEL_GRACE_SECS` of the request (pod
+    /// killed hard, callback lost), the poller:
+    /// 1. asks the executor to stop the job again (idempotent); on error the
+    ///    job is left for the next tick, since the work may still be running;
+    /// 2. marks the job `cancelled` (version-conditional: a late callback
+    ///    wins);
+    /// 3. sends Barbican `*_failure` with code `cancelled`, so the inbox
+    ///    becomes `failed`. A lost call is retried by the self-heal step.
+    async fn finalize_cancelling_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
+        let mut cursor = jobs_coll
+            .find(doc! { "status": Self::status_to_string(JobStatus::Cancelling) })
+            .await
+            .map_err(|e| {
+                crate::error::AppError::DatabaseError(format!(
+                    "Failed to query cancelling jobs: {}",
+                    e
+                ))
+            })?;
+
+        let now = chrono::Utc::now();
+        let grace = chrono::Duration::seconds(self.config.job_cancel_grace_secs as i64);
+        while let Some(job) = cursor.next().await.transpose().map_err(|e| {
+            crate::error::AppError::DatabaseError(format!("Failed to iterate jobs: {}", e))
+        })? {
+            let requested = job.cancel_requested_at.unwrap_or(job.updated_at);
+            if now - requested < grace {
+                continue;
+            }
+
+            if let Err(e) = self.executor.cancel(&job.job_id).await {
+                warn!(
+                    "Cancel of job {}: stopping it failed again ({}); retrying next tick",
+                    job.job_id, e
+                );
+                continue;
+            }
+
+            let update = doc! {
+                "$set": {
+                    "status": Self::status_to_string(JobStatus::Cancelled),
+                    "updated_at": now.to_rfc3339(),
+                },
+                "$inc": { "version": 1 },
+                "$push": { "errors": {
+                    "code": crate::handlers::job_callback::CANCELLED_CODE,
+                    "message": "Cancelled; the job did not report within the grace period",
+                    "timestamp": now.to_rfc3339(),
+                } },
+            };
+            match jobs_coll
+                .update_one(
+                    doc! { "job_id": &job.job_id, "version": job.version },
+                    update,
+                )
+                .await
+            {
+                Ok(r) if r.matched_count == 1 => {}
+                Ok(_) => continue, // a callback finished the job first
+                Err(e) => {
+                    error!("Failed to finalize cancel of job {}: {}", job.job_id, e);
+                    continue;
+                }
+            }
+            info!("Finalized cancel of job {}", job.job_id);
+            self.metrics
+                .jobs_total
+                .with_label_values(&["cancelled"])
+                .inc();
+            self.send_failure(&job, &JobStatus::Cancelled).await;
+        }
+        Ok(())
+    }
+
+    /// Send Barbican the `*_failure` matching a failed/cancelled/timed-out
+    /// job. Errors are logged and metered; the self-heal step retries.
+    async fn send_failure(&self, job: &JobDB, status: &JobStatus) {
+        use crate::handlers::job_callback::failure_reason;
+        let result = match &job.job_type {
+            crate::jobs::types::JobType::PublishInbox { inbox_id, .. } => {
+                let (code, message) = failure_reason(status, "publish");
+                self.barbican_client
+                    .publish_failure(inbox_id, &job.job_id, &code, &message)
+                    .await
+            }
+            crate::jobs::types::JobType::DeleteInbox { inbox_id } => {
+                let (code, message) = failure_reason(status, "delete");
+                self.barbican_client
+                    .delete_failure(inbox_id, &job.job_id, &code, &message)
+                    .await
+            }
+        };
+        if let Err(e) = result {
+            error!(
+                "Barbican failure for job {} not delivered: {}",
+                job.job_id, e
+            );
+            self.metrics.barbican_api_errors_total.inc();
+        }
+    }
+
     /// Self-heal inbox state that is stuck mid-transition.
     ///
     /// For jobs whose `JobDB` is in a terminal status (`completed`/`failed`/
@@ -337,6 +513,7 @@ impl JobStatusPoller {
             Self::status_to_string(JobStatus::Completed),
             Self::status_to_string(JobStatus::Failed),
             Self::status_to_string(JobStatus::TimedOut),
+            Self::status_to_string(JobStatus::Cancelled),
         ];
 
         let filter = doc! {
@@ -355,7 +532,10 @@ impl JobStatusPoller {
             // Skip jobs that haven't finished (recently submitted etc.).
             let terminal_ok = matches!(
                 job.status,
-                JobStatus::Completed | JobStatus::Failed | JobStatus::TimedOut
+                JobStatus::Completed
+                    | JobStatus::Failed
+                    | JobStatus::TimedOut
+                    | JobStatus::Cancelled
             );
             if !terminal_ok {
                 continue;
@@ -401,22 +581,7 @@ impl JobStatusPoller {
                             "Self-heal: inbox {} stuck in Publishing; re-issuing publish_failure for job {}",
                             inbox_id, job.job_id
                         );
-                        if let Err(e) = self
-                            .barbican_client
-                            .publish_failure(
-                                &inbox_id,
-                                &job.job_id,
-                                "publish_failed",
-                                "Job terminated without callback; reconciled by poller",
-                            )
-                            .await
-                        {
-                            error!(
-                                "Self-heal publish_failure failed for job {}: {}",
-                                job.job_id, e
-                            );
-                            self.metrics.barbican_api_errors_total.inc();
-                        }
+                        self.send_failure(&job, &job.status).await;
                     }
                 }
                 crate::jobs::types::JobType::DeleteInbox { .. } => {
@@ -447,22 +612,7 @@ impl JobStatusPoller {
                             "Self-heal: inbox {} stuck in Deleting; re-issuing delete_failure for job {}",
                             inbox_id, job.job_id
                         );
-                        if let Err(e) = self
-                            .barbican_client
-                            .delete_failure(
-                                &inbox_id,
-                                &job.job_id,
-                                "delete_failed",
-                                "Job terminated without callback; reconciled by poller",
-                            )
-                            .await
-                        {
-                            error!(
-                                "Self-heal delete_failure failed for job {}: {}",
-                                job.job_id, e
-                            );
-                            self.metrics.barbican_api_errors_total.inc();
-                        }
+                        self.send_failure(&job, &job.status).await;
                     }
                 }
             }

@@ -340,16 +340,34 @@ fn status_str(status: &JobStatus) -> &'static str {
     }
 }
 
+/// Error code on a cancelled job and on the Barbican `*_failure` it causes
+/// (REVIEW.md rev. 2, B11).
+pub const CANCELLED_CODE: &str = "cancelled";
+
+/// Barbican `*_failure` code and message for a terminal job status, per
+/// operation (`publish` / `delete`).
+pub(crate) fn failure_reason(status: &JobStatus, op: &str) -> (String, String) {
+    match status {
+        JobStatus::Cancelled => (
+            CANCELLED_CODE.to_string(),
+            format!("{op} job was cancelled"),
+        ),
+        JobStatus::TimedOut => (format!("{op}_timed_out"), format!("{op} job timed out")),
+        _ => (format!("{op}_failed"), format!("{op} job reported failure")),
+    }
+}
+
 /// Forward a terminal job result to Barbican so the inbox reaches its
 /// terminal state. Errors are logged + metered but never fail the callback.
 async fn forward_terminal_transition(
     app_state: &AppState,
     job_id: &str,
     job_type: &JobType,
-    success: bool,
+    status: &JobStatus,
     files_transferred: usize,
     total_bytes: u64,
 ) {
+    let success = *status == JobStatus::Completed;
     match job_type {
         JobType::PublishInbox { inbox_id, .. } => {
             let inbox_id = *inbox_id;
@@ -375,14 +393,10 @@ async fn forward_terminal_transition(
                     )
                     .await
             } else {
+                let (code, message) = failure_reason(status, "publish");
                 app_state
                     .barbican_client
-                    .publish_failure(
-                        &inbox_id,
-                        job_id,
-                        "publish_failed",
-                        "Publish job reported failure",
-                    )
+                    .publish_failure(&inbox_id, job_id, &code, &message)
                     .await
             };
             match result {
@@ -409,14 +423,10 @@ async fn forward_terminal_transition(
                     .delete_complete(&inbox_id, job_id)
                     .await
             } else {
+                let (code, message) = failure_reason(status, "delete");
                 app_state
                     .barbican_client
-                    .delete_failure(
-                        &inbox_id,
-                        job_id,
-                        "delete_failed",
-                        "Delete job reported failure",
-                    )
+                    .delete_failure(&inbox_id, job_id, &code, &message)
                     .await
             };
             match result {
@@ -549,6 +559,27 @@ pub async fn job_callback(
             )
         }
         "timed_out" => (JobStatus::TimedOut, None, Vec::new()),
+        // The job stopped on SIGTERM (B11). Citadel asked for that only if
+        // the job is `cancelling`; otherwise something else killed the pod
+        // (e.g. a node drain), which is a failure.
+        "cancelled" if job.status == JobStatus::Cancelling => (
+            JobStatus::Cancelled,
+            None,
+            vec![crate::models::JobError {
+                code: CANCELLED_CODE.to_string(),
+                message: "Job stopped after a cancel request".to_string(),
+                timestamp: event_time,
+            }],
+        ),
+        "cancelled" => (
+            JobStatus::Failed,
+            None,
+            vec![crate::models::JobError {
+                code: "job_terminated".to_string(),
+                message: "Job was stopped by SIGTERM without a cancel request".to_string(),
+                timestamp: event_time,
+            }],
+        ),
         other => {
             return Err(AppError::InternalError(format!(
                 "Unknown callback status: {}",
@@ -645,7 +676,7 @@ pub async fn job_callback(
         &app_state,
         &job_id,
         &job_type,
-        terminal_success,
+        &terminal_status,
         files_transferred,
         reported_total_bytes,
     )

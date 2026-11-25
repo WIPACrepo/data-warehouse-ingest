@@ -92,6 +92,7 @@ impl JobBuilder {
             errors: vec![],
             result: None,
             timeout_at: self.timeout_at,
+            cancel_requested_at: None,
         }
     }
 }

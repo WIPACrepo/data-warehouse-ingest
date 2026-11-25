@@ -331,24 +331,28 @@ Authorization: Bearer <jwt_token>
 **Path Parameter:**
 - `job_id` — the unique job identifier
 
-**Behavior:**
-1. Loads the job; rejects if it is `completed`, `cancelled`, `failed`, `timed_out`, or already `cancelling`
-2. Sets the job to `cancelling`
-3. Calls `executor.cancel()` (K8s delete / mock no-op)
-4. Sets the job to `cancelled`
+A cancel is a **request** ([architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome)).
 
-**Response (200 OK):**
+**Behavior:**
+1. Loads the job; `running` jobs can be cancelled, and `queued` jobs once they are older than 300 s (`STALE_QUEUED_AFTER_SECS`: the start sequence never finished)
+2. Sets the job to `cancelling` and records `cancel_requested_at` (version-checked)
+3. Asks the executor to stop it: Kubernetes deletes the Job **and its pods** (`propagationPolicy: Background`); the mock executor sends SIGTERM to the process
+4. Returns `202`. `citadel-job` stops on SIGTERM and reports `cancelled` (job → `cancelled`, inbox → `failed` via Barbican `*_failure` code `cancelled`), or `completed` if it had already committed (that result wins)
+5. If the job does not report within `CITADEL_JOB_CANCEL_GRACE_SECS` (default 60), the job-status poller stops it again, marks it `cancelled`, and tells Barbican
+
+**Response (202 Accepted):**
 ```json
 {
   "job_id": "58a3e4c0-...",
-  "status": "cancelled"
+  "status": "cancelling"
 }
 ```
 
 **Errors:**
 - `403` — requires `admin`
-- `409` — job not in a cancellable state
 - `404` — job not found
+- `409` — `queued` and under 300 s old (still starting; retry), already `cancelling`, or terminal
+- `502` — the cancel was recorded but stopping the job failed; the job stays `cancelling` and the poller retries
 
 ---
 
@@ -386,14 +390,15 @@ X-Callback-Secret: <shared-secret>
 `timestamp` and `nonce` are optional in the schema (required only on the worker path).
 
 **Behavior:**
-1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers) (when configured): `X-Callback-Secret` must match the configured secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. When no secret is configured, a warning is logged and validation falls back to timestamp + nonce only.
+1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (B8; Citadel does not start without one).
 2. **Timestamp validation**: `age < 300 s` (`NONCE_TTL_SECS`) and no more than 60 s in the future (`TIMESTAMP_SKEW_SECS`). `citadel-job` stamps a fresh timestamp + UUID nonce on **every** send attempt (including retries), so long-running jobs are not rejected
 3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows (B9)
-4. Loads the job; ignores callbacks for already-terminal jobs
+4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed` (B11)
 5. On `completed` + `success`: sets `Completed`, records `JobResult`; the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError`
 7. On `timed_out`: sets `TimedOut`
-8. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
+8. On `cancelled` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`; otherwise `Failed` with `job_terminated` (the pod was stopped without a cancel request, e.g. a node drain)
+9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
 
 **Response (200 OK):**
 ```json

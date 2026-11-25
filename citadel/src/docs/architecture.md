@@ -145,8 +145,8 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 ### Job Cancellation Flow (admin only)
 
 1. Admin calls `POST /api/v1/job/{job_id}/cancel` with an `admin` JWT
-2. Handler validates the job isn't in a terminal state
-3. Handler sets the job to `cancelling`, calls `executor.cancel()`, then marks it `cancelled`
+2. Handler accepts a `running` job (or a `queued` one stuck for over 300 s), sets it to `cancelling`, asks the executor to stop it, and returns `202`
+3. `citadel-job` stops on SIGTERM and reports `cancelled` (or `completed` if it had committed); the poller finishes the cancel if it does not report (decision 17)
 
 ---
 
@@ -495,6 +495,22 @@ Update job: Completed / Failed / TimedOut
 - Expiry counted from receipt left a replay window of up to `TIMESTAMP_SKEW_SECS` for a request stamped in the future; counting from the timestamp matches the acceptance window exactly.
 
 **Alternative considered**: plain `insert_one` relying on the TTL monitor to free expired nonces. Rejected: the monitor runs about once a minute, so an expired row could block a legitimate reuse; the filtered upsert does not depend on its timing.
+
+### 17. Cancel Is a Request; the Job Reports the Outcome
+
+**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `cancelled`, or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, mark `cancelled`, Barbican `*_failure` with code `cancelled`. The self-heal step covers `cancelled` jobs too.
+
+**Rationale** (REVIEW.md rev. 2, B11): the old handler marked the job `cancelled` straight away and stopped there:
+- Barbican was never told, so the inbox stayed `publishing`/`deleting` for good.
+- The K8s delete orphaned the pod, and the mock never killed its process, so the work kept running.
+- A transfer that then committed had its callback dropped (`cancelled` was terminal).
+- An executor error left the job in `cancelling`, counting toward the queue limit forever.
+
+**Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Before, only the 24 h max-duration timeout released it, holding a queue slot and leaving the inbox `publishing`/`deleting` meanwhile. The executor's status is not used to repair such a job to `running`, because Kubernetes reports a missing Job as `Completed` (B15). The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
+
+**Rules**: `running` jobs, and `queued` jobs once stale (a fresh `queued` job is still inside the start sequence → `409`, retry); a `cancelled` callback without a cancel request (e.g. node drain) is a failure (`job_terminated`); if stopping the job keeps failing, the poller does not finish the cancel, because the work may still be running.
+
+**Known limit**: a pod killed hard after committing but before reporting ends `cancelled`. Telling that apart needs the poller to know whether the job succeeded (B15).
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 

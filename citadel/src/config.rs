@@ -128,6 +128,11 @@ pub struct CitadelConfig {
     /// Service-side: cadence of the background K8s job-status poller
     /// (`polling/job_status.rs`). `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`.
     pub job_status_poll_interval_secs: u64,
+    /// Service-side: how long a `cancelling` job may wait for its own
+    /// callback before the poller marks it `cancelled` and tells Barbican
+    /// (`CITADEL_JOB_CANCEL_GRACE_SECS`, default 60, REVIEW.md rev. 2 B11).
+    /// Kubernetes gives a pod 30 s after SIGTERM; the rest is callback time.
+    pub job_cancel_grace_secs: u64,
     pub progress_update_interval_secs: u64,
 
     // Queue rate limits
@@ -181,6 +186,7 @@ impl Default for CitadelConfig {
             barbican_api_timeout_secs: 5,
             job_metadata_poll_interval_secs: 15,
             job_status_poll_interval_secs: 30,
+            job_cancel_grace_secs: 60,
             progress_update_interval_secs: 30,
             queue_publish_rate_limit: 10,
             queue_delete_rate_limit: 20,
@@ -306,6 +312,10 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_STATUS_POLL_INTERVAL_SECS") {
             config.job_status_poll_interval_secs = parse_job_status_poll_interval(&val)?;
+        }
+        if let Ok(val) = std::env::var("CITADEL_JOB_CANCEL_GRACE_SECS") {
+            config.job_cancel_grace_secs =
+                parse_positive_secs("CITADEL_JOB_CANCEL_GRACE_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS") {
             config.progress_update_interval_secs = val.parse().map_err(|_| {
@@ -558,6 +568,14 @@ pub(crate) fn parse_inbox_collection(val: &str) -> Result<String, ConfigError> {
         ));
     }
     Ok(val.to_string())
+}
+
+/// Parse a duration in whole seconds that must be at least 1.
+pub(crate) fn parse_positive_secs(var: &str, val: &str) -> Result<u64, ConfigError> {
+    match val.trim().parse::<u64>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(ConfigError::InvalidValue(var.to_string(), val.to_string())),
+    }
 }
 
 /// Parse `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`: a positive integer (a zero

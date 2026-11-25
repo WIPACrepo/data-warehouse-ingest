@@ -50,8 +50,8 @@ pub enum JobStatus {
 | `Running` | Executor accepted the job (`executor_id` set) | No |
 | `Completed` | Callback with `status=completed` and `result.success=true` | Yes |
 | `Failed` | Callback failure, failed submission (compensation), or rejected completion | Yes |
-| `Cancelling` | `POST /job/{id}/cancel`; not yet finished | No |
-| `Cancelled` | Cancellation completed | Yes |
+| `Cancelling` | `POST /job/{id}/cancel` was accepted; waiting for the job to report (or for the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`). A callback in this state is processed normally | No |
+| `Cancelled` | The job reported `cancelled` after a cancel request, or the poller finished an unreported cancel | Yes |
 | `TimedOut` | Callback with `status=timed_out`, or the job-status poller (`detect_timed_out_jobs`) finding a `queued`/`running` job older than `CITADEL_JOB_MAX_DURATION_SECS` | Yes |
 
 ---
@@ -138,14 +138,24 @@ Where: [`handlers/job_callback.rs`](../handlers/job_callback.rs).
 - Callback with `status = "timed_out"` → `job.status = TimedOut`
 - The `JobStatusPoller` also detects K8s jobs exceeding `CITADEL_JOB_MAX_DURATION_SECS`, marks them `timed_out` (with the same optimistic-locked terminal write), and re-issues the matching Barbican failure transition so the inbox is never left mid-publish/delete (P1.2 self-healing).
 
-### Running → Cancelling → Cancelled
+### Running → Cancelling → Cancelled | Completed | Failed
 
-Where: [`handlers/cancel_job.rs`](../handlers/cancel_job.rs).
+Where: [`handlers/cancel_job.rs`](../handlers/cancel_job.rs), the callback
+([`handlers/job_callback.rs`](../handlers/job_callback.rs)) and the poller
+([`polling/job_status.rs`](../polling/job_status.rs) `finalize_cancelling_jobs`).
+REVIEW.md rev. 2, B11; [architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome).
 
-1. Validate the job isn't in a terminal state (`completed`, `cancelled`, `failed`, `timed_out`) and isn't already `cancelling`
-2. `job.status = Cancelling`; persist
-3. `app_state.executor.cancel(&job_id)` (K8s delete / mock no-op)
-4. `job.status = Cancelled`; persist
+1. A `running` job can be cancelled, and so can a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s: its start sequence never finished). A fresh `queued` job → `409`, retry. The poller also cancels stale `queued` jobs by itself (`cancel_stale_queued_jobs`, error code `stale_queued`), instead of waiting for the 24 h timeout
+2. `Cancelling` + `cancel_requested_at`, version-checked; the executor is asked to stop the job (K8s Job and pods deleted; mock SIGTERM). Response `202`
+3. `citadel-job` gets SIGTERM, stops its transfer, and reports:
+   - `cancelled` → job `Cancelled`, Barbican `*_failure` code `cancelled` (inbox `failed`, can then be deleted)
+   - `completed` (it had committed first) → job `Completed`, `*_complete` as usual
+4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick), marks it `Cancelled` and sends `*_failure(cancelled)`
+5. A `cancelled` callback for a job that was **not** `cancelling` (e.g. a node drain killed the pod) → `Failed` with code `job_terminated`
+
+`Cancelling` jobs keep counting toward the queue limit until they end, because the work may still be running.
+
+**Known limit:** a pod killed hard after committing but before reporting is marked `Cancelled`, and the inbox `failed`, although the data was published. Telling those cases apart needs the poller to know whether the job succeeded (REVIEW.md B15).
 
 ---
 

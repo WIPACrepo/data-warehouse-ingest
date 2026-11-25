@@ -507,6 +507,8 @@ currently sends:
 | `executor_error` | `publish/failure`, `delete/failure` | The job could not be submitted to the executor |
 | `publish_failed` | `publish/failure` | The publish job reported failure, or the poller found it terminated without a callback |
 | `delete_failed` | `delete/failure` | Same, for delete jobs |
+| `publish_timed_out`, `delete_timed_out` | `publish/failure`, `delete/failure` | The job exceeded `CITADEL_JOB_MAX_DURATION_SECS` |
+| `cancelled` | `publish/failure`, `delete/failure` | An admin cancelled the job (Citadel `POST /api/v1/job/{job_id}/cancel`, B11) |
 
 Barbican itself writes `citadel_trigger_failed` (D2 fallback, no endpoint
 call) when its **create** trigger to Citadel fails. A failed publish or delete

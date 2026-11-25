@@ -20,6 +20,8 @@ pub struct MockExecutor {
     running_jobs: Arc<RwLock<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
     /// Completed job status map
     completed_jobs: Arc<RwLock<HashMap<String, JobStatus>>>,
+    /// PIDs of spawned `citadel-job` processes, for `cancel` (B11).
+    pids: Arc<RwLock<HashMap<String, u32>>>,
 }
 
 impl MockExecutor {
@@ -28,6 +30,7 @@ impl MockExecutor {
             config,
             running_jobs: Arc::new(RwLock::new(HashMap::new())),
             completed_jobs: Arc::new(RwLock::new(HashMap::new())),
+            pids: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -145,6 +148,9 @@ impl JobExecutor for MockExecutor {
             {
                 Ok(mut child) => {
                     let pid = child.id().unwrap_or(0);
+                    if pid != 0 {
+                        self.pids.write().await.insert(job.job_id.clone(), pid);
+                    }
                     info!(
                         "Mock executor spawned process for job {} (PID: {})",
                         job.job_id, pid
@@ -154,9 +160,12 @@ impl JobExecutor for MockExecutor {
                     let job_id = job.job_id.clone();
                     let completed_jobs = self.completed_jobs.clone();
                     let running_jobs = self.running_jobs.clone();
+                    let pids = self.pids.clone();
 
                     tokio::spawn(async move {
-                        match child.wait().await {
+                        let waited = child.wait().await;
+                        pids.write().await.remove(&job_id);
+                        match waited {
                             Ok(status) => {
                                 let final_status = if status.success() {
                                     JobStatus::Completed
@@ -209,17 +218,31 @@ impl JobExecutor for MockExecutor {
         Ok(job.job_id.clone())
     }
 
+    /// Stop the job's process with SIGTERM, as Kubernetes does to a pod
+    /// (REVIEW.md rev. 2, B11). `citadel-job` then stops its transfer and
+    /// reports `cancelled`; its exit is recorded by the monitor task. A job
+    /// with no live process is marked `Cancelled` directly.
     async fn cancel(&self, job_id: &str) -> Result<()> {
         info!("Mock executor cancelling job {}", job_id);
 
-        // Mark as completed with cancelled status
-        let mut completed = self.completed_jobs.write().await;
-        completed.insert(job_id.to_string(), JobStatus::Cancelled);
+        if let Some(pid) = self.pids.read().await.get(job_id).copied() {
+            use nix::sys::signal::{Signal, kill};
+            use nix::unistd::Pid;
+            return match kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
+                // ESRCH: the process already exited; the monitor records it.
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+                Err(e) => Err(crate::error::AppError::InternalError(format!(
+                    "Failed to signal job {job_id} (PID {pid}): {e}"
+                ))),
+            };
+        }
 
-        // Remove from running
-        let mut running = self.running_jobs.write().await;
-        running.remove(job_id);
-
+        // No process (binary not found, or already gone).
+        self.completed_jobs
+            .write()
+            .await
+            .insert(job_id.to_string(), JobStatus::Cancelled);
+        self.running_jobs.write().await.remove(job_id);
         Ok(())
     }
 
@@ -410,5 +433,50 @@ mod tests {
             );
             assert!(executor.build_job_env(&job).is_err(), "{bad:?}");
         }
+    }
+
+    /// B11: cancel really stops the process (SIGTERM), instead of only
+    /// marking the job cancelled while the transfer kept running.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_cancel_sends_sigterm_to_the_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-citadel-job");
+        std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let executor = MockExecutor::new(CitadelConfig {
+            job_binary: script.to_string_lossy().to_string(),
+            ..CitadelConfig::default()
+        });
+        let inbox_id = mongodb::bson::oid::ObjectId::new();
+        let job = JobDB::new(
+            "cancel-me".to_string(),
+            inbox_id,
+            crate::jobs::types::JobType::DeleteInbox { inbox_id },
+            "mock",
+        );
+        executor.submit(&job).await.unwrap();
+        let pid = executor.pids.read().await.get("cancel-me").copied();
+        assert!(pid.is_some(), "the process must be tracked");
+
+        executor.cancel("cancel-me").await.unwrap();
+
+        // The process exits on SIGTERM (non-zero), well before `sleep 30`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = executor.status("cancel-me").await.unwrap().status;
+            if status != JobStatus::Running {
+                assert_eq!(status, JobStatus::Failed);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "process still running"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(executor.pids.read().await.get("cancel-me").is_none());
     }
 }

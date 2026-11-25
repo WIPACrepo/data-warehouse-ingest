@@ -349,6 +349,16 @@ mod tests {
         assert!(c.warehouse_path.is_none());
     }
 
+    /// B11: a run stopped by SIGTERM reports `cancelled`, unless it
+    /// finished successfully (then the commit must be recorded).
+    #[test]
+    fn test_callback_status() {
+        assert_eq!(callback_status(true, false), "completed");
+        assert_eq!(callback_status(true, true), "completed");
+        assert_eq!(callback_status(false, true), "cancelled");
+        assert_eq!(callback_status(false, false), "failed");
+    }
+
     #[test]
     fn test_citadel_base_url_strips_callback_suffix() {
         let config = config_with_callback_url("http://localhost:8081/api/v1/job/callback");
@@ -571,12 +581,15 @@ struct ProgressMonitor {
 /// The poll reads the shared `inboxes` collection; if the inbox is no longer
 /// `publishing`, `cancel` is triggered so the in-flight transfer unwinds.
 /// Progress snapshots are POSTed to Citadel on the progress cadence.
-fn spawn_progress_monitor(config: &JobConfig) -> ProgressMonitor {
+///
+/// The transfer's token is a child of `stop` (cancelled on SIGTERM), so a
+/// cancel and a metadata bail-out both stop the transfer.
+fn spawn_progress_monitor(config: &JobConfig, stop: &CancellationToken) -> ProgressMonitor {
     let tracker = Arc::new(citadel::storage::progress::ProgressTracker::new(
         0,
         config.progress_update_interval_secs,
     ));
-    let cancel = CancellationToken::new();
+    let cancel = stop.child_token();
 
     let cfg = config.clone();
     let tracker_for_loop = tracker.clone();
@@ -638,9 +651,48 @@ fn spawn_progress_monitor(config: &JobConfig) -> ProgressMonitor {
     ProgressMonitor { tracker, cancel }
 }
 
+/// Callback status for a finished run (REVIEW.md rev. 2, B11).
+///
+/// - success → `completed`, even after SIGTERM: the data was committed and
+///   must be recorded;
+/// - failure after SIGTERM → `cancelled` (Citadel marks the job `cancelled`
+///   if it asked for the cancel, else `failed` with `job_terminated`);
+/// - other failure → `failed`.
+fn callback_status(success: bool, stopped_by_signal: bool) -> &'static str {
+    match (success, stopped_by_signal) {
+        (true, _) => "completed",
+        (false, true) => "cancelled",
+        (false, false) => "failed",
+    }
+}
+
+/// Cancel `stop` on SIGTERM. Kubernetes sends SIGTERM when Citadel deletes
+/// the Job (cancel), and the mock executor does the same; the transfer then
+/// stops through its normal cancellation path and the job still reports.
+fn stop_on_sigterm() -> CancellationToken {
+    let stop = CancellationToken::new();
+    #[cfg(unix)]
+    {
+        let stop = stop.clone();
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::spawn(async move {
+                    if sigterm.recv().await.is_some() {
+                        warn!("SIGTERM received; stopping the job");
+                        stop.cancel();
+                    }
+                });
+            }
+            Err(e) => warn!("Cannot listen for SIGTERM: {}", e),
+        }
+    }
+    stop
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
+    let stop = stop_on_sigterm();
 
     let config = match JobConfig::from_env() {
         Ok(c) => c,
@@ -659,7 +711,7 @@ async fn main() {
 
     // Execute based on job type
     let callback_result = match config.job_type.as_str() {
-        "publish_inbox" => execute_publish(&config).await,
+        "publish_inbox" => execute_publish(&config, &stop).await,
         "delete_inbox" => execute_delete(&config).await,
         _ => {
             error!("Unknown job type: {}", config.job_type);
@@ -671,12 +723,9 @@ async fn main() {
         }
     };
 
-    // Send callback to Citadel
-    let status = if callback_result.success {
-        "completed"
-    } else {
-        "failed"
-    };
+    // Send callback to Citadel. A run stopped by SIGTERM reports
+    // `cancelled`; Citadel decides whether that was a requested cancel.
+    let status = callback_status(callback_result.success, stop.is_cancelled());
 
     if let Err(e) = send_callback(&config, status, &callback_result).await {
         error!("Failed to send callback (retrying 2 more times): {}", e);
@@ -702,7 +751,7 @@ async fn main() {
 }
 
 /// Execute a publish (transfer) job
-async fn execute_publish(config: &JobConfig) -> TransferResult {
+async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> TransferResult {
     // Load the full Citadel configuration (protected base path + inbox
     // security settings). `from_env` only fails on malformed values; the
     // deployment forwards the relevant variables via the job environment.
@@ -733,7 +782,7 @@ async fn execute_publish(config: &JobConfig) -> TransferResult {
     );
 
     // Wire the ProgressTracker + metadata bail-out poll (D5/P4.1).
-    let monitor = spawn_progress_monitor(config);
+    let monitor = spawn_progress_monitor(config, stop);
 
     match citadel::storage::transfer::transfer_files_with_metrics(
         &config.inbox_path,

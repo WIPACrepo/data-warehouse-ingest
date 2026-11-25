@@ -1,4 +1,10 @@
-//! Cancel job handler
+//! Cancel job handler (`POST /api/v1/job/{job_id}/cancel`, admin only).
+//!
+//! A cancel is a **request** (REVIEW.md rev. 2, B11): the job moves to
+//! `cancelling`, the executor is asked to stop it, and the response is
+//! `202 Accepted`. The job's own callback decides the outcome; the
+//! job-status poller finishes cancels that never report. See Citadel
+//! architecture decision 17.
 
 use axum::{
     Json,
@@ -6,12 +12,14 @@ use axum::{
     http::StatusCode,
 };
 use serde::Serialize;
+use tracing::{error, info};
 
 use crate::AppState;
 use common::Claims;
 
 use crate::db::jobs_collection;
 use crate::error::{AppError, Result};
+use crate::handlers::job_start::{STALE_QUEUED_AFTER_SECS, is_stale_queued};
 use crate::jobs::types::JobStatus;
 
 #[derive(Debug, Serialize)]
@@ -41,12 +49,18 @@ pub async fn cancel_job(
         .map_err(|e| AppError::DatabaseError(format!("Failed to query job: {}", e)))?
         .ok_or_else(|| AppError::JobNotFound(job_id.clone()))?;
 
-    // Check if job can be cancelled
+    // A running job, or a `queued` one whose start sequence is stuck, can be
+    // cancelled (REVIEW.md rev. 2, B11). Both executors stop a job by its
+    // job id, so this also reaches a job that was submitted but never
+    // recorded as `running`.
     match job.status {
-        JobStatus::Completed | JobStatus::Cancelled | JobStatus::Failed | JobStatus::TimedOut => {
+        JobStatus::Running => {}
+        JobStatus::Queued if is_stale_queued(job.created_at, chrono::Utc::now()) => {}
+        JobStatus::Queued => {
             return Err(AppError::Conflict(format!(
-                "Job {} cannot be cancelled in status {:?}",
-                job_id, job.status
+                "Job {} is still being started; retry the cancel in a moment \
+                 (a queued job can be cancelled once it is {} s old)",
+                job_id, STALE_QUEUED_AFTER_SECS
             )));
         }
         JobStatus::Cancelling => {
@@ -55,70 +69,61 @@ pub async fn cancel_job(
                 job_id
             )));
         }
-        _ => {}
+        JobStatus::Completed | JobStatus::Cancelled | JobStatus::Failed | JobStatus::TimedOut => {
+            return Err(AppError::Conflict(format!(
+                "Job {} cannot be cancelled in status {:?}",
+                job_id, job.status
+            )));
+        }
     }
 
-    // Note: we use version-conditional `update_one` (not full-doc replace_one)
-    // so concurrent writers cannot clobber each other's changes silently. The
-    // `version` read when the job was fetched is part of the filter and the
-    // update bumps it (P2.3). A 0-matched update means the job changed
-    // concurrently.
-    let read_version = job.version;
-    let job_id_for_update = job_id.clone();
-    let now = chrono::Utc::now().to_rfc3339();
-
-    // Update job status to cancelling
-    let cancelling = jobs_coll
+    // 1. Record the request: `cancelling` is a waiting state, not a final
+    //    one. Version-conditional so a concurrent callback or poller write
+    //    wins instead of being overwritten (P2.3).
+    let now = chrono::Utc::now();
+    let requested = jobs_coll
         .update_one(
-            mongodb::bson::doc! { "job_id": &job_id_for_update, "version": read_version },
+            mongodb::bson::doc! { "job_id": &job_id, "version": job.version },
             mongodb::bson::doc! {
                 "$set": {
                     "status": "cancelling",
-                    "updated_at": &now,
-                    "version": read_version + 1,
-                }
+                    "cancel_requested_at": now.to_rfc3339(),
+                    "updated_at": now.to_rfc3339(),
+                },
+                "$inc": { "version": 1 },
             },
         )
         .await
         .map_err(|e| AppError::DatabaseError(format!("Failed to update job status: {}", e)))?;
-
-    if cancelling.matched_count == 0 {
+    if requested.matched_count == 0 {
         return Err(AppError::Conflict(format!(
-            "Job {} was modified concurrently while being cancelled",
-            job_id_for_update
+            "Job {} changed while being cancelled; check its status and retry",
+            job_id
         )));
     }
 
-    // Cancel the job in the executor
-    app_state.executor.cancel(&job_id_for_update).await?;
-
-    // Update final status
-    let cancelled = jobs_coll
-        .update_one(
-            mongodb::bson::doc! { "job_id": &job_id_for_update, "version": read_version + 1 },
-            mongodb::bson::doc! {
-                "$set": {
-                    "status": "cancelled",
-                    "updated_at": &now,
-                    "version": read_version + 2,
-                }
-            },
-        )
-        .await
-        .map_err(|e| AppError::DatabaseError(format!("Failed to update job status: {}", e)))?;
-
-    if cancelled.matched_count == 0 {
-        return Err(AppError::Conflict(format!(
-            "Job {} was modified concurrently while being cancelled",
-            job_id_for_update
+    // 2. Ask the executor to stop the work (Kubernetes: delete the Job and
+    //    its pods; mock: SIGTERM). The job then reports its real outcome:
+    //    `cancelled`, or `completed` if it had already committed. If it never
+    //    reports, the poller finishes the cancel after
+    //    CITADEL_JOB_CANCEL_GRACE_SECS and tells Barbican.
+    if let Err(e) = app_state.executor.cancel(&job_id).await {
+        error!(
+            "Cancel of job {} requested, but stopping it failed: {}",
+            job_id, e
+        );
+        return Err(AppError::BadGateway(format!(
+            "Cancel of job {job_id} was recorded, but stopping it failed ({e}); \
+             the job-status poller will retry"
         )));
     }
+    info!("Cancel requested for job {} by {}", job_id, claims.sub);
 
     Ok((
-        StatusCode::OK,
+        StatusCode::ACCEPTED,
         Json(CancelJobResponse {
-            job_id: job_id_for_update,
-            status: "cancelled".to_string(),
+            job_id,
+            status: "cancelling".to_string(),
         }),
     ))
 }

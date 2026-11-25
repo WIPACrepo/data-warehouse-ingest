@@ -41,6 +41,11 @@ pub struct JobDB {
     pub errors: Vec<JobError>,
     pub result: Option<JobResult>,
     pub timeout_at: Option<DateTime<Utc>>,
+    /// When `POST /api/v1/job/{job_id}/cancel` moved the job to `cancelling`;
+    /// the poller finishes the cancel `CITADEL_JOB_CANCEL_GRACE_SECS` later
+    /// if the job has not reported (REVIEW.md rev. 2, B11).
+    #[serde(default)]
+    pub cancel_requested_at: Option<DateTime<Utc>>,
 }
 
 impl JobDB {
@@ -64,6 +69,7 @@ impl JobDB {
             errors: Vec::new(),
             result: None,
             timeout_at: None,
+            cancel_requested_at: None,
         }
     }
 }

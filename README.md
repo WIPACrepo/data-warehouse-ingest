@@ -333,6 +333,13 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Job cancel is a request.** `POST /api/v1/job/{job_id}/cancel` now
+  returns `202` with `cancelling` (was `200` with `cancelled`) and accepts
+  `running` jobs, and `queued` jobs stuck for over 5 minutes (the poller also
+  cancels those itself). The job is stopped (Kubernetes pods are deleted,
+  the mock process gets SIGTERM), reports its own outcome, and Barbican is
+  told (`*_failure` code `cancelled`), so the inbox no longer stays
+  `publishing`/`deleting`. New `CITADEL_JOB_CANCEL_GRACE_SECS` (default 60).
 - **Callback nonces fixed.** Nonce dates are now stored as BSON dates, so
   the TTL index finally removes old rows, and a unique index on `nonce` makes
   lookups indexed and replay rejection atomic. Citadel exits at startup if it

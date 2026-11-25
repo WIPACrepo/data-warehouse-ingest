@@ -335,11 +335,13 @@ Three distinct knobs — one service-side, two passed to the job pod:
 | Variable | Default | Where it runs | Description |
 |----------|---------|---------------|-------------|
 | `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS` | `30` | Citadel service | Cadence of the background job-status poller (`polling/job_status.rs`): K8s job status, timeouts, missed-callback reconciliation. Must be `>= 1` (startup error otherwise) |
+| `CITADEL_JOB_CANCEL_GRACE_SECS` | `60` | Citadel service | How long a `cancelling` job may take to report before the poller marks it `cancelled` and tells Barbican (B11). Kubernetes gives a pod 30 s after SIGTERM; keep this above that plus callback time. Must be `>= 1` |
 | `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` | `15` | `citadel-job` (pod env) | Worker's bail-out poll of the inbox collection (`CITADEL_MONGODB_INBOX_COLLECTION`) during a publish; first poll one interval after start. Cancels only if the inbox is no longer `publishing`; not found or a read error only warns ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)). Positive integer (job startup error otherwise) |
 | `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` | `30` | `citadel-job` (pod env) | Cadence at which the worker POSTs `POST /api/v1/job/progress`, forwarded to Barbican's `publish/progress`/`delete/progress` (P4.1). Positive integer (job startup error otherwise) |
 
 ```bash
 CITADEL_JOB_STATUS_POLL_INTERVAL_SECS=30
+CITADEL_JOB_CANCEL_GRACE_SECS=60
 CITADEL_JOB_METADATA_POLL_INTERVAL_SECS=15
 CITADEL_PROGRESS_UPDATE_INTERVAL_SECS=30
 ```

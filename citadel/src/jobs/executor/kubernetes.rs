@@ -364,7 +364,7 @@ impl JobExecutor for KubernetesExecutor {
         let jobs_api = kube::api::Api::<K8sJob>::namespaced(self.client.clone(), &self.namespace);
         let job_name = format!("citadel-job-{}", job_id);
 
-        let delete_params = kube::api::DeleteParams::default();
+        let delete_params = cancel_delete_params();
 
         match jobs_api.delete(&job_name, &delete_params).await {
             Ok(_) => {
@@ -426,6 +426,14 @@ impl JobExecutor for KubernetesExecutor {
 }
 
 /// Convert Kubernetes job status to Citadel job status
+/// Delete options for a cancel (REVIEW.md rev. 2, B11): `Background`
+/// propagation deletes the Job's pods too, so the transfer receives SIGTERM
+/// and stops. With the default (`Orphan` for `batch/v1` Jobs created by
+/// older clients) the pod kept running after its Job was gone.
+fn cancel_delete_params() -> kube::api::DeleteParams {
+    kube::api::DeleteParams::background()
+}
+
 fn k8s_job_status_to_citadel(k8s_job: &K8sJob) -> JobStatus {
     if let Some(status) = &k8s_job.status {
         if status.succeeded.unwrap_or_default() > 0 {
@@ -738,6 +746,16 @@ pub(crate) mod storage_tests {
             .and_then(|v| v.secret)
             .and_then(|s| s.secret_name);
         assert_eq!(secret.as_deref(), Some("my-callback"));
+    }
+
+    /// B11: cancelling deletes the pods too, so the transfer is stopped.
+    #[test]
+    fn test_cancel_deletes_pods_in_background() {
+        let params = cancel_delete_params();
+        assert!(matches!(
+            params.propagation_policy,
+            Some(kube::api::PropagationPolicy::Background)
+        ));
     }
 
     #[test]

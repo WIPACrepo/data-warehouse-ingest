@@ -10,8 +10,9 @@
 
 #![cfg(feature = "integration-tests")]
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+mod support;
+
+use std::sync::Arc;
 
 use axum::extract::{Extension, Path, State};
 use mongodb::bson::{doc, oid::ObjectId};
@@ -22,102 +23,11 @@ use citadel::error::{AppError, Result};
 use citadel::handlers::compensate::codes;
 use citadel::handlers::delete_inbox::delete_inbox;
 use citadel::handlers::publish_inbox::{count_in_flight_jobs, publish_inbox};
-use citadel::integrations::barbican::InboxTransitioner;
 use citadel::jobs::executor::JobExecutor;
 use citadel::jobs::types::JobStatusDetail;
 use citadel::models::JobDB;
-use common::auth::ResourceAccess;
-use common::{Claims, InboxDB};
-
-/// Records `(method, error_code)` for every call. All calls succeed except
-/// `*_start`, which returns `start_error()` when set.
-#[derive(Default)]
-struct RecordingTransitioner {
-    calls: Mutex<Vec<(String, String)>>,
-    start_error: Option<fn() -> AppError>,
-}
-
-impl RecordingTransitioner {
-    fn record(&self, method: &str, code: &str) -> Result<InboxDB> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((method.to_string(), code.to_string()));
-        if let Some(make_err) = self.start_error
-            && method.ends_with("_start")
-        {
-            return Err(make_err());
-        }
-        Ok(common::test_utils::create_test_inbox_with_id(
-            ObjectId::new(),
-            "x",
-            0,
-        ))
-    }
-}
-
-#[async_trait::async_trait]
-impl InboxTransitioner for RecordingTransitioner {
-    async fn create_start(&self, _: &ObjectId, _: &str) -> Result<InboxDB> {
-        self.record("create_start", "")
-    }
-    async fn create_progress(&self, _: &ObjectId, _: &str, _: &str, _: u64) -> Result<InboxDB> {
-        self.record("create_progress", "")
-    }
-    async fn create_complete(&self, _: &ObjectId, _: &str, _: &str) -> Result<InboxDB> {
-        self.record("create_complete", "")
-    }
-    async fn create_failure(&self, _: &ObjectId, _: &str, code: &str, _: &str) -> Result<InboxDB> {
-        self.record("create_failure", code)
-    }
-    async fn publish_start(&self, _: &ObjectId, _: &str) -> Result<InboxDB> {
-        self.record("publish_start", "")
-    }
-    async fn publish_progress(
-        &self,
-        _: &ObjectId,
-        _: &str,
-        _: &str,
-        _: u64,
-        _: u64,
-        _: u64,
-        _: u64,
-    ) -> Result<InboxDB> {
-        self.record("publish_progress", "")
-    }
-    async fn publish_complete(
-        &self,
-        _: &ObjectId,
-        _: &str,
-        _: u64,
-        _: u64,
-        _: &str,
-    ) -> Result<InboxDB> {
-        self.record("publish_complete", "")
-    }
-    async fn publish_failure(&self, _: &ObjectId, _: &str, code: &str, _: &str) -> Result<InboxDB> {
-        self.record("publish_failure", code)
-    }
-    async fn delete_start(&self, _: &ObjectId, _: &str) -> Result<InboxDB> {
-        self.record("delete_start", "")
-    }
-    async fn delete_progress(
-        &self,
-        _: &ObjectId,
-        _: &str,
-        _: &str,
-        _: u64,
-        _: u64,
-    ) -> Result<InboxDB> {
-        self.record("delete_progress", "")
-    }
-    async fn delete_complete(&self, _: &ObjectId, _: &str) -> Result<InboxDB> {
-        self.record("delete_complete", "")
-    }
-    async fn delete_failure(&self, _: &ObjectId, _: &str, code: &str, _: &str) -> Result<InboxDB> {
-        self.record("delete_failure", code)
-    }
-}
+use common::Claims;
+use support::RecordingTransitioner;
 
 /// Executor whose submissions always fail.
 struct FailingExecutor;
@@ -136,21 +46,7 @@ impl JobExecutor for FailingExecutor {
 }
 
 fn writer_claims() -> Claims {
-    let mut ra = HashMap::new();
-    ra.insert(
-        "citadel".to_string(),
-        ResourceAccess {
-            roles: vec!["write".to_string()],
-        },
-    );
-    Claims {
-        sub: "tester".into(),
-        iss: "iss".into(),
-        aud: vec!["citadel".to_string()],
-        exp: usize::MAX,
-        iat: 0,
-        resource_access: Some(ra),
-    }
+    support::citadel_claims(&["write"])
 }
 
 /// Fresh database with one created inbox; returns the state, inbox id and client.

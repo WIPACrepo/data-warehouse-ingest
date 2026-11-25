@@ -43,6 +43,26 @@ use crate::jobs::types::{JobStatus, JobType};
 use crate::models::JobDB;
 use common::api::JobStartedResponse;
 
+/// A `queued` job older than this is stuck: the start sequence never
+/// finished (REVIEW.md rev. 2, B11).
+///
+/// A healthy sequence takes seconds; its slowest step is Barbican `*/start`
+/// at about 18 s worst case with the default Barbican client settings
+/// (3 attempts × 5 s + backoff), plus the executor submit. Five minutes
+/// leaves a wide margin. A job stays `queued` past this only if Citadel died
+/// mid-sequence, or recording `running` failed after a successful submit.
+/// Such jobs may be cancelled by an admin and are cancelled by the poller.
+pub const STALE_QUEUED_AFTER_SECS: i64 = 300;
+
+/// True when a `queued` job created at `created_at` is stuck (see
+/// [`STALE_QUEUED_AFTER_SECS`]).
+pub fn is_stale_queued(
+    created_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    now - created_at >= chrono::Duration::seconds(STALE_QUEUED_AFTER_SECS)
+}
+
 /// Run `fut` in its own task and wait for it.
 ///
 /// The work runs to completion even if the caller's future is dropped (client

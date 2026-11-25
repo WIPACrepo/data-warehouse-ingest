@@ -1711,7 +1711,9 @@ mod progress_wiring_tests {
 /// job-status poller interval is its own knob.
 #[cfg(test)]
 mod config_tests {
-    use crate::config::{CitadelConfig, parse_inbox_collection, parse_job_status_poll_interval};
+    use crate::config::{
+        CitadelConfig, parse_inbox_collection, parse_job_status_poll_interval, parse_positive_secs,
+    };
 
     #[test]
     fn test_job_status_poll_interval_default_is_30() {
@@ -1803,6 +1805,18 @@ mod config_tests {
             ..CitadelConfig::default()
         };
         assert!(mock.validate_job_storage().is_ok());
+    }
+
+    /// B11: the cancel grace period defaults to 60 s and must be >= 1.
+    #[test]
+    fn test_cancel_grace_default_and_parse() {
+        assert_eq!(CitadelConfig::default().job_cancel_grace_secs, 60);
+        let var = "CITADEL_JOB_CANCEL_GRACE_SECS";
+        assert_eq!(parse_positive_secs(var, " 90 ").unwrap(), 90);
+        for bad in ["0", "-1", "soon"] {
+            let err = parse_positive_secs(var, bad).unwrap_err();
+            assert!(err.to_string().contains(var), "{bad}: {err}");
+        }
     }
 
     /// Citadel's auth settings are read with the CITADEL prefix by common.
