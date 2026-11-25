@@ -476,6 +476,14 @@ Update job: Completed / Failed / TimedOut
 
 **Rejected alternatives**: a fixed `/data` layout inside the pod (needs path translation for `CITADEL_PROTECTED_BASE_PATH` and every stored path); defaults for the claim names (a wrong guess surfaces only as a job pod stuck `Pending`).
 
+### 15. The Callback Secret Is Required
+
+**Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. Job pods get the secret from the Kubernetes Secret `CITADEL_KUBE_CALLBACK_SECRET`, which must exist in the job namespace.
+
+**Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions (REVIEW.md rev. 2, B8). Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
+
+**Hot reload** is unchanged: the watcher only ever replaces the secret with a new non-blank value, so a running Citadel never loses it.
+
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
 ---

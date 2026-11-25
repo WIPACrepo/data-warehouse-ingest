@@ -126,7 +126,8 @@ export CITADEL_KEYCLOAK_REALM=data-warehouse
 export CITADEL_KEYCLOAK_CLIENT_ID=citadel
 export CITADEL_JOB_EXECUTOR=mock
 export CITADEL_BARBICAN_API_URL=http://localhost:8080
-export CITADEL_JOB_CALLBACK_SECRET_FILE=./dev/callback-secret
+export CITADEL_JOB_CALLBACK_SECRET_FILE=./dev/callback-secret   # required; Citadel exits without it
+# mkdir -p dev && head -c 32 /dev/urandom | base64 > dev/callback-secret
 # Service token for Barbican (without one Barbican rejects Citadel's calls)
 export CITADEL_BARBICAN_CLIENT_ID=citadel
 export CITADEL_BARBICAN_CLIENT_SECRET=...           # or CITADEL_BARBICAN_SERVICE_TOKEN_FILE (dev only)

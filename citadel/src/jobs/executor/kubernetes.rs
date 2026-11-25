@@ -257,7 +257,8 @@ impl KubernetesExecutor {
                 Volume {
                     name: "callback-secret".to_string(),
                     secret: Some(SecretVolumeSource {
-                        secret_name: Some("citadel-callback-secret".to_string()),
+                        // Must exist in the job namespace (B8).
+                        secret_name: Some(config.kube_callback_secret.clone()),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -718,6 +719,25 @@ pub(crate) mod storage_tests {
         ));
         assert_eq!(env["INBOX_PATH"], format!("/srv/inboxes/{}", id.to_hex()));
         assert!(!env.contains_key("WAREHOUSE_PATH"));
+    }
+
+    /// B8: the callback-secret volume uses the configured Secret name.
+    #[test]
+    fn test_callback_secret_name_is_configurable() {
+        let id = ObjectId::new();
+        let config = CitadelConfig {
+            kube_callback_secret: "my-callback".to_string(),
+            ..storage_config()
+        };
+        let pod = pod(&config, publish(id, "/a"), id);
+        let secret = pod
+            .volumes
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == "callback-secret")
+            .and_then(|v| v.secret)
+            .and_then(|s| s.secret_name);
+        assert_eq!(secret.as_deref(), Some("my-callback"));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use citadel::integrations::lta::{LtaNotifier, NoOpLtaNotifier};
 use citadel::jobs::executor::{JobExecutor, KubernetesExecutor, MockExecutor};
 use citadel::metrics::CitadelMetrics;
 use citadel::polling::job_status::JobStatusPoller;
-use citadel::secret_reloader::{load_callback_secret, start_secret_watcher};
+use citadel::secret_reloader::{load_required_callback_secret, start_secret_watcher};
 use citadel::storage::manager::StorageManager;
 use citadel::{AppState, AuthConfig, build_auth_state};
 
@@ -113,10 +113,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_notifier: Arc<dyn CatalogNotifier> = Arc::new(NoOpCatalogNotifier);
     let lta_notifier: Arc<dyn LtaNotifier> = Arc::new(NoOpLtaNotifier);
 
-    // Load callback secret
-    let callback_secret: Arc<tokio::sync::RwLock<Option<String>>> = Arc::new(
-        tokio::sync::RwLock::new(load_callback_secret(&config.job_callback_secret_file)),
-    );
+    // Callback secret: required (B8). Without it job callbacks cannot be
+    // authenticated, so refuse to start rather than accept them unchecked.
+    let secret = load_required_callback_secret(&config.job_callback_secret_file).map_err(|e| {
+        error!("{}", e);
+        e
+    })?;
+    let callback_secret: Arc<tokio::sync::RwLock<Option<String>>> =
+        Arc::new(tokio::sync::RwLock::new(Some(secret)));
 
     // Create shared application state
     let app_state = AppState {

@@ -170,7 +170,10 @@ impl Harness {
             lta_notifier: Arc::new(citadel::integrations::lta::NoOpLtaNotifier),
             metrics: Arc::new(citadel::metrics::CitadelMetrics::new().unwrap()),
             db_client: Arc::new(mongo.clone()),
-            callback_secret: Arc::new(tokio::sync::RwLock::new(None)),
+            // Citadel requires a callback secret at startup (B8); mirror that.
+            callback_secret: Arc::new(tokio::sync::RwLock::new(Some(
+                "e2e-callback-secret".to_string(),
+            ))),
         };
         let c_app = citadel::create_app(c_state);
 

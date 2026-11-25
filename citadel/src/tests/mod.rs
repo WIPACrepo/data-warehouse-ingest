@@ -12,6 +12,8 @@ mod job_auth_tests;
 mod job_start_tests;
 #[cfg(test)]
 mod metadata_poll_tests;
+#[cfg(test)]
+mod secret_reloader_tests;
 
 /// Test the transfer module end-to-end
 #[cfg(test)]

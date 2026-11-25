@@ -344,17 +344,23 @@ pub struct CallbackNonceDB {
 
 ### Callback Secret Validation (implemented)
 
-When a secret is configured (read from `CITADEL_JOB_CALLBACK_SECRET_FILE`),
-the handler verifies the `X-Callback-Secret` request header using a
+The secret is **required**: Citadel exits at startup if
+`CITADEL_JOB_CALLBACK_SECRET_FILE` is missing, unreadable or blank
+(`secret_reloader::load_required_callback_secret`). The handler verifies the `X-Callback-Secret` request header using a
 **constant-time byte comparison** (`ct_eq`, in `handlers/job_callback.rs`)
 to prevent timing side-channels:
 
 - Secret configured + header present and matching → accepted
 - Secret configured + header missing or mismatching → rejected with
   `401 invalid_callback_secret` (and `callback_errors_total` incremented)
-- No secret configured → dev-mode passthrough (a warning is logged unless
-  the mock executor is in use); authentication then relies on
-  timestamp + nonce only
+- No secret loaded (only possible for a state built in code) → rejected
+  with `503 service_unavailable`; an `admin` JWT still works
+
+> **Changed (REVIEW.md rev. 2, B8):** with no secret, the worker path used to
+> let every request through, so anyone who could reach Citadel could complete
+> or fail any job (triggering catalog/LTA notifications and Barbican
+> transitions) with just a fresh timestamp and nonce. See
+> [architecture decision 15](architecture.md#15-the-callback-secret-is-required).
 
 The secret is **hot-reloaded**: `secret_reloader.rs` watches the file via
 the `notify` crate and atomically swaps the in-memory value

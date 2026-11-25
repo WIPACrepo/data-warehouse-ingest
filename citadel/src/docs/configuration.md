@@ -271,9 +271,10 @@ CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the shared callback secret file |
+| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the shared callback secret file. **Required**: Citadel exits at startup if it is missing, unreadable or blank |
+| `CITADEL_KUBE_CALLBACK_SECRET` | `citadel-callback-secret` | Kubernetes Secret mounted into job pods at `/etc/citadel/secrets` (key `callback-secret`). Must exist **in `CITADEL_KUBE_NAMESPACE`**, with the same value as Citadel's file |
 
-The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`); when none is configured it logs a warning and falls back to timestamp + nonce only. The configured secret is hot-reloaded from this file via the `notify` watcher.
+The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`). If no secret is loaded, which `main` prevents, the worker path is closed (`503`) rather than open (B8). The configured secret is hot-reloaded from this file via the `notify` watcher.
 
 ```bash
 CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret

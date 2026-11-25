@@ -3,12 +3,37 @@
 //! Watches the callback secret file for changes and reloads atomically
 //! without requiring a service restart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
-/// Load a callback secret from a file
+/// Load the callback secret Citadel needs to start (REVIEW.md rev. 2, B8).
+///
+/// Errors when the file is missing, unreadable or blank. Citadel must not
+/// start without one: with no secret, `citadel-job` callbacks could not be
+/// authenticated. The message names the file and the variable.
+pub fn load_required_callback_secret(path: &Path) -> Result<String, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "cannot read the job callback secret from {} \
+             (CITADEL_JOB_CALLBACK_SECRET_FILE): {e}",
+            path.display()
+        )
+    })?;
+    let secret = raw.trim();
+    if secret.is_empty() {
+        return Err(format!(
+            "the job callback secret file {} (CITADEL_JOB_CALLBACK_SECRET_FILE) is empty",
+            path.display()
+        ));
+    }
+    Ok(secret.to_string())
+}
+
+/// Load a callback secret from a file; `None` if missing, unreadable or
+/// blank. Used by the hot-reload watcher, which keeps the current secret in
+/// that case.
 pub fn load_callback_secret(path: &PathBuf) -> Option<String> {
     std::fs::read_to_string(path)
         .ok()

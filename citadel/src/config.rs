@@ -93,6 +93,11 @@ pub struct CitadelConfig {
     /// mount it at `protected_base_path` (`CITADEL_KUBE_PROTECTED_PVC`).
     /// Required with the Kubernetes executor.
     pub kube_protected_pvc: Option<String>,
+    /// Kubernetes Secret (in `kube_namespace`) holding the callback secret;
+    /// job pods mount it at `/etc/citadel/secrets` and read the
+    /// `callback-secret` key (`CITADEL_KUBE_CALLBACK_SECRET`, default
+    /// `citadel-callback-secret`, REVIEW.md rev. 2 B8).
+    pub kube_callback_secret: String,
     pub job_image: String,
     pub job_binary: String,
     pub job_max_duration_secs: u64,
@@ -157,6 +162,7 @@ impl Default for CitadelConfig {
             kube_namespace: "citadel-jobs".to_string(),
             kube_inbox_pvc: None,
             kube_protected_pvc: None,
+            kube_callback_secret: "citadel-callback-secret".to_string(),
             job_image: "citadel:latest".to_string(),
             job_binary: "citadel-job".to_string(),
             job_max_duration_secs: 86400,
@@ -238,6 +244,15 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_KUBE_PROTECTED_PVC") {
             config.kube_protected_pvc = Some(val);
+        }
+        if let Ok(val) = std::env::var("CITADEL_KUBE_CALLBACK_SECRET") {
+            if val.trim().is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "CITADEL_KUBE_CALLBACK_SECRET".to_string(),
+                    val,
+                ));
+            }
+            config.kube_callback_secret = val;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_IMAGE") {
             config.job_image = val;

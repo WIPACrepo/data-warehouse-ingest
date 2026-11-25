@@ -333,6 +333,12 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Callback secret required.** Citadel exits at startup if
+  `CITADEL_JOB_CALLBACK_SECRET_FILE` is missing, unreadable or empty (any
+  executor). Previously job callbacks were accepted without any secret check
+  in that case. Job pods mount the Kubernetes Secret
+  `CITADEL_KUBE_CALLBACK_SECRET` (default `citadel-callback-secret`), which
+  must exist in `CITADEL_KUBE_NAMESPACE`.
 - **Kubernetes job storage (required).** Job pods now mount two PVCs at
   Citadel's own base paths instead of an empty scratch volume. Set
   `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` (claims in

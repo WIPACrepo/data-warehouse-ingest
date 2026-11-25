@@ -174,3 +174,52 @@ async fn test_user_routes_still_require_jwt() {
     resp.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(error_code(&resp.text()), "auth_error");
 }
+
+/// A server whose state has **no** callback secret loaded.
+async fn server_without_secret() -> (TestServer, TestKeycloak) {
+    let kc = start_test_keycloak("test").await;
+    let auth_state = common::build_auth_state(&kc.auth_config("citadel"), "citadel");
+    let state = test_app_state(auth_state).await;
+    *state.callback_secret.write().await = None;
+    (TestServer::new(crate::create_app(state)).unwrap(), kc)
+}
+
+/// B8: with no secret loaded, the secret path is closed (503), whatever the
+/// caller sends. It used to let every request through.
+#[tokio::test]
+async fn test_job_secret_path_rejected_when_no_secret_loaded() {
+    let (server, _kc) = server_without_secret().await;
+    for route in JOB_ROUTES {
+        for header in [None, Some(""), Some(TEST_CALLBACK_SECRET)] {
+            let mut req = server.post(route).json(&body_for(route, true));
+            if let Some(value) = header {
+                req = req.add_header("X-Callback-Secret", value);
+            }
+            let resp = req.await;
+            assert_eq!(
+                resp.status_code(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{route} {header:?}"
+            );
+            assert_eq!(error_code(&resp.text()), "service_unavailable");
+            assert!(resp.text().contains("callback secret"), "{}", resp.text());
+        }
+    }
+}
+
+/// B8: operators can still act on jobs with an admin JWT when no secret is
+/// loaded.
+#[tokio::test]
+async fn test_admin_jwt_still_works_without_secret() {
+    let (server, kc) = server_without_secret().await;
+    let token = kc.token("citadel", "citadel", &["admin"], 300);
+    for route in JOB_ROUTES {
+        let resp = server
+            .post(route)
+            .authorization_bearer(&token)
+            .json(&body_for(route, false))
+            .await;
+        // Auth passed; the job lookup (MongoDB) is unreachable.
+        assert_eq!(error_code(&resp.text()), "database_error", "{route}");
+    }
+}

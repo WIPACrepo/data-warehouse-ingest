@@ -167,7 +167,10 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// - Secret configured + header present: constant-time comparison; mismatch
 ///   is rejected with [`AppError::InvalidCallbackSecret`].
 /// - Secret configured + header missing: rejected.
-/// - No secret configured: dev-mode passthrough (warning is logged).
+/// - No secret loaded: rejected with `503` (REVIEW.md rev. 2, B8). This
+///   used to let every request through, so anyone who could reach Citadel
+///   could complete or fail any job. `main` refuses to start without a
+///   secret; this guards states built in code.
 async fn validate_callback_secret(
     app_state: &AppState,
     headers: &axum::http::HeaderMap,
@@ -191,14 +194,13 @@ async fn validate_callback_secret(
             }
         }
         None => {
-            // No secret configured — log warning in production
-            if !matches!(
-                app_state.config.job_executor,
-                crate::config::JobExecutorType::Mock
-            ) {
-                warn!("Callback secret not configured; relying on nonce+timestamp only");
-            }
-            Ok(())
+            error!("Callback rejected: no callback secret is loaded");
+            app_state.metrics.callback_errors_total.inc();
+            Err(AppError::ServiceUnavailable(
+                "Job callbacks are disabled: Citadel has no callback secret loaded \
+                 (CITADEL_JOB_CALLBACK_SECRET_FILE). Operators can still use an admin JWT."
+                    .to_string(),
+            ))
         }
     }
 }
