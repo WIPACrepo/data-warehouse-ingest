@@ -20,7 +20,15 @@ pub struct Config {
     // `common::ServiceTokenSource::from_env("BARBICAN", "CITADEL", ..)`:
     // BARBICAN_CITADEL_CLIENT_ID/_CLIENT_SECRET or _SERVICE_TOKEN_FILE.
     pub citadel_api_url: String,
+    /// Total time a publish/delete/create trigger may wait for Citadel,
+    /// retries included (`BARBICAN_CITADEL_API_TIMEOUT_SECS`, default 30).
+    /// Keep it above Citadel's `CITADEL_REQUEST_TIMEOUT_SECS` (default 25)
+    /// so Barbican receives Citadel's answer.
     pub citadel_api_timeout_secs: u64,
+    /// Request timeout for Barbican's own HTTP routes
+    /// (`BARBICAN_REQUEST_TIMEOUT_SECS`, default 45). Must exceed
+    /// `citadel_api_timeout_secs`, since publish/delete wait for Citadel.
+    pub request_timeout_secs: u64,
     pub citadel_api_retry_max: u32,
 
     // Observability
@@ -37,6 +45,7 @@ impl Default for Config {
             mongodb_inbox_collection: "inboxes".to_string(),
             citadel_api_url: "http://citadel:8081".to_string(),
             citadel_api_timeout_secs: 30,
+            request_timeout_secs: 45,
             citadel_api_retry_max: 3,
             prometheus_port: 9091,
         }
@@ -90,6 +99,20 @@ impl Config {
         }
         if let Some(v) = lookup("BARBICAN_PROMETHEUS_PORT") {
             config.prometheus_port = parse("BARBICAN_PROMETHEUS_PORT", v)?;
+        }
+        if let Some(v) = lookup("BARBICAN_REQUEST_TIMEOUT_SECS") {
+            config.request_timeout_secs = parse("BARBICAN_REQUEST_TIMEOUT_SECS", v)?;
+        }
+        // A trigger must finish before the request carrying it is cut off,
+        // or the user gets a 500 while the operation starts.
+        if config.request_timeout_secs <= config.citadel_api_timeout_secs {
+            return Err(ConfigError::InvalidValue(
+                "BARBICAN_REQUEST_TIMEOUT_SECS".to_string(),
+                format!(
+                    "{} must exceed BARBICAN_CITADEL_API_TIMEOUT_SECS ({})",
+                    config.request_timeout_secs, config.citadel_api_timeout_secs
+                ),
+            ));
         }
         // A typo used to surface only as failed Citadel calls (B19).
         if !common::config::is_http_url(&config.citadel_api_url) {

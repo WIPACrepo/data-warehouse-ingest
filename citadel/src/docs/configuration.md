@@ -311,12 +311,21 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 
 **Timeout budget.** Barbican waits for Citadel's publish/delete start
 sequence, which includes Citadel's call to Barbican's `*/start` (D-B1.2).
-Keep Citadel's worst case for one call,
-`(RETRY_MAX + 1) × TIMEOUT_SECS + backoff`, well under Barbican's
-`BARBICAN_CITADEL_API_TIMEOUT_SECS` (default 30 s), leaving room for the
-MongoDB writes and the executor submit. Defaults: `3 × 5 s + 1 s + 2 s ≈ 18 s`.
-Otherwise Barbican reports "outcome unknown" (502) for a start that was only
-slow.
+Every wait must fit inside the one that carries it:
+
+| Step | Bound | Default |
+|------|-------|---------|
+| Citadel → Barbican `*/start`, worst case | `(CITADEL_BARBICAN_API_RETRY_MAX + 1) × CITADEL_BARBICAN_API_TIMEOUT_SECS + backoff` | 3 × 5 s + 1 s + 2 s = 18 s |
+| Citadel request timeout (its trigger routes wait for that call) | `CITADEL_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 25 s |
+| Barbican → Citadel trigger, total incl. retries (5 s connect timeout per attempt) | `BARBICAN_CITADEL_API_TIMEOUT_SECS`; keep it **above** `CITADEL_REQUEST_TIMEOUT_SECS` so Barbican hears Citadel's answer (not checkable across services) | 30 s |
+| Barbican request timeout (publish/delete wait for the trigger) | `BARBICAN_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 45 s |
+
+Each request timeout used to be a fixed 10 s for every route, which cut off
+slow but successful starts: the user got a `500` while the operation ran.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CITADEL_REQUEST_TIMEOUT_SECS` | `25` | Request timeout for Citadel's routes; must exceed `(RETRY_MAX + 1) × TIMEOUT_SECS + backoff` (startup error otherwise) and stay below Barbican's `BARBICAN_CITADEL_API_TIMEOUT_SECS` |
 
 ```bash
 CITADEL_BARBICAN_API_URL=http://barbican:8080
@@ -562,6 +571,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_BARBICAN_API_RETRY_MAX` | `2` |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` |
 | `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` |
+| `CITADEL_REQUEST_TIMEOUT_SECS` | `25` |
 | `CITADEL_BARBICAN_CLIENT_ID` | *(unset)* |
 | `CITADEL_BARBICAN_CLIENT_SECRET` | *(unset)* |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | *(unset; dev only)* |

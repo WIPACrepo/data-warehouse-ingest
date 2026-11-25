@@ -232,12 +232,22 @@ BARBICAN_CITADEL_CLIENT_SECRET=...
 
 (`BARBICAN_CITADEL_TRIGGER_RETRY_MS` does **not** exist — see Retry Logic.)
 
-**Timeout budget.** A publish/delete request now waits for Citadel's whole
-start sequence, including Citadel's own retries to Barbican
-(`CITADEL_BARBICAN_API_RETRY_MAX`, default 2, with a 5 s per-request
-timeout: ≈18 s worst case). Keep `BARBICAN_CITADEL_API_TIMEOUT_SECS` (30 s)
-above Citadel's worst case, or Barbican reports "outcome unknown" for starts
-that are only slow.
+**Timeout budget.** A publish/delete request waits for Citadel's whole
+start sequence, which waits for Barbican's `*/start`. Every wait must fit
+inside the one that carries it:
+
+| Step | Bound | Default |
+|------|-------|---------|
+| Citadel → Barbican `*/start`, worst case | `(CITADEL_BARBICAN_API_RETRY_MAX + 1) × CITADEL_BARBICAN_API_TIMEOUT_SECS + backoff` | 3 × 5 s + 1 s + 2 s = 18 s |
+| Citadel request timeout (its trigger routes wait for that call) | `CITADEL_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 25 s |
+| Barbican → Citadel trigger, total incl. retries (5 s connect timeout per attempt) | `BARBICAN_CITADEL_API_TIMEOUT_SECS`; keep it **above** `CITADEL_REQUEST_TIMEOUT_SECS` so Barbican hears Citadel's answer (not checkable across services) | 30 s |
+| Barbican request timeout (publish/delete wait for the trigger) | `BARBICAN_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 45 s |
+
+Each request timeout used to be a fixed 10 s for every route, which cut off
+slow but successful starts: the user got a `500` while the operation ran.
+
+Running out of `BARBICAN_CITADEL_API_TIMEOUT_SECS` is `502` "outcome
+unknown" (Citadel may have started the operation).
 
 ### Retry Logic
 

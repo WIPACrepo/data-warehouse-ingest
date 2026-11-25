@@ -28,6 +28,9 @@ pub struct CitadelClient {
 #[derive(Debug, Serialize)]
 struct EmptyBody {}
 
+/// Connect timeout for calls to Citadel.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl CitadelClient {
     /// Create a new Citadel client from configuration.
     ///
@@ -38,8 +41,12 @@ impl CitadelClient {
         config: &Config,
         token_provider: Option<Arc<ServiceTokenProvider>>,
     ) -> Result<Self, CitadelError> {
+        let timeout = Duration::from_secs(config.citadel_api_timeout_secs);
         let client = Client::builder()
-            .timeout(Duration::from_secs(config.citadel_api_timeout_secs))
+            // A connect that hangs counts as a connection failure and is
+            // retried; bound it so retries stay within the deadline.
+            .connect_timeout(CONNECT_TIMEOUT.min(timeout))
+            .timeout(timeout)
             .build()
             .map_err(|e| CitadelError::ClientCreation(e.to_string()))?;
 
@@ -127,6 +134,33 @@ impl CitadelClient {
     ///   re-sent once with a fresh token (not counted as an attempt).
     /// - **Any other non-2xx**: returned at once as [`CitadelError::ApiError`].
     async fn call_with_retry<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &impl Serialize,
+        operation: &str,
+    ) -> Result<T, CitadelError> {
+        // The whole trigger, retries included, is bounded by
+        // `BARBICAN_CITADEL_API_TIMEOUT_SECS`, so it ends before the request
+        // carrying it (`BARBICAN_REQUEST_TIMEOUT_SECS`). Citadel may already
+        // have started the operation, so running out is "outcome unknown".
+        let deadline = Duration::from_secs(self.config.citadel_api_timeout_secs);
+        match tokio::time::timeout(deadline, self.attempt_with_retry(url, body, operation)).await {
+            Ok(result) => result,
+            Err(_) => {
+                error!(
+                    "{} trigger to Citadel got no answer within {}s; outcome unknown",
+                    operation,
+                    deadline.as_secs()
+                );
+                Err(CitadelError::OutcomeUnknown(format!(
+                    "no answer from Citadel within {}s",
+                    deadline.as_secs()
+                )))
+            }
+        }
+    }
+
+    async fn attempt_with_retry<T: DeserializeOwned>(
         &self,
         url: &str,
         body: &impl Serialize,

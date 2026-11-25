@@ -21,7 +21,13 @@ fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
 /// Router logging, timeout and panic layers: tracing spans, a request
 /// timeout, and a JSON `500` instead of a dropped connection when a handler
 /// panics.
-pub fn router_logging_layer<T>(router: Router<T>) -> Router<T>
+///
+/// `request_timeout` must exceed the longest request a service serves. It
+/// used to be a fixed 10 s, which cut off Barbican's publish/delete (they wait
+/// for Citadel) and Citadel's trigger routes (they wait for Barbican's
+/// `*/start`) while the operation still started; each service now passes its
+/// configured `{P}_REQUEST_TIMEOUT_SECS`.
+pub fn router_logging_layer<T>(router: Router<T>, request_timeout: Duration) -> Router<T>
 where
     T: std::clone::Clone + std::marker::Send + 'static + std::marker::Sync,
 {
@@ -42,7 +48,7 @@ where
         // requests don't hang forever.
         TimeoutLayer::with_status_code(
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Duration::from_secs(10),
+            request_timeout,
         ),
         CatchPanicLayer::custom(panic_response),
     ))
@@ -60,7 +66,7 @@ mod tests {
         // and returns a Router<T> with TraceLayer + TimeoutLayer applied.
         let handler = || async { "ok" };
         let base: Router<()> = Router::new().route("/ping", get(handler));
-        let layered = router_logging_layer(base);
+        let layered = router_logging_layer(base, Duration::from_secs(10));
 
         // Verify the layered router still compiles and is a Router.
         let _: Router<()> = layered;
@@ -74,7 +80,10 @@ mod tests {
         async fn boom() -> &'static str {
             panic!("handler bug")
         }
-        let app = router_logging_layer(Router::<()>::new().route("/boom", get(boom)));
+        let app = router_logging_layer(
+            Router::<()>::new().route("/boom", get(boom)),
+            Duration::from_secs(10),
+        );
         let response = app
             .oneshot(
                 axum::http::Request::builder()
@@ -94,5 +103,35 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"], "internal_error");
         assert!(!json["message"].as_str().unwrap().contains("handler bug"));
+    }
+
+    /// The request timeout is the one passed in, not a fixed 10 s.
+    #[tokio::test]
+    async fn request_timeout_is_configurable() {
+        use tower::ServiceExt;
+        async fn slow() -> &'static str {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            "done"
+        }
+        let call = |timeout| async move {
+            router_logging_layer(Router::<()>::new().route("/slow", get(slow)), timeout)
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri("/slow")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(
+            call(Duration::from_millis(100)).await,
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            call(Duration::from_secs(2)).await,
+            axum::http::StatusCode::OK
+        );
     }
 }

@@ -1832,6 +1832,33 @@ mod config_tests {
         assert!(mock.validate_job_storage().is_ok());
     }
 
+    /// Request timeout vs. the Barbican call budget: defaults are
+    /// 3 x 5 s + 1 s + 2 s = 18 s < 25 s; a timeout at or below the budget is
+    /// a startup error.
+    #[test]
+    fn test_request_timeout_covers_barbican_budget() {
+        let c = CitadelConfig::default();
+        assert_eq!(c.barbican_call_budget_secs(), 18);
+        assert!(c.validate_request_timeout().is_ok());
+        let tight = CitadelConfig {
+            request_timeout_secs: 18,
+            ..CitadelConfig::default()
+        };
+        let err = tight.validate_request_timeout().unwrap_err();
+        assert!(
+            err.to_string().contains("CITADEL_REQUEST_TIMEOUT_SECS"),
+            "{err}"
+        );
+        // Backoff doubles and is capped at 30 s per wait.
+        let slow = CitadelConfig {
+            barbican_api_retry_max: 5,
+            barbican_api_retry_backoff_ms: 20_000,
+            barbican_api_timeout_secs: 1,
+            ..CitadelConfig::default()
+        };
+        assert_eq!(slow.barbican_call_budget_secs(), 6 + 20 + 30 + 30 + 30 + 30);
+    }
+
     /// B19: the executor name is checked; anything else used to mean
     /// Kubernetes silently.
     #[test]

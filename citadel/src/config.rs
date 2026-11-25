@@ -125,6 +125,12 @@ pub struct CitadelConfig {
     pub barbican_api_retry_max: u32,
     pub barbican_api_retry_backoff_ms: u64,
     pub barbican_api_timeout_secs: u64,
+    /// Request timeout for Citadel's HTTP routes
+    /// (`CITADEL_REQUEST_TIMEOUT_SECS`, default 25). Must exceed the worst
+    /// case of a Barbican call (`barbican_call_budget_secs`), since the
+    /// create/publish/delete routes wait for Barbican's `*/start`; keep it
+    /// below Barbican's `BARBICAN_CITADEL_API_TIMEOUT_SECS` (30).
+    pub request_timeout_secs: u64,
 
     // Polling intervals
     /// Worker-side: how often `citadel-job` re-reads the inbox document to
@@ -190,6 +196,7 @@ impl Default for CitadelConfig {
             barbican_api_retry_max: 2,
             barbican_api_retry_backoff_ms: 1000,
             barbican_api_timeout_secs: 5,
+            request_timeout_secs: 25,
             job_metadata_poll_interval_secs: 15,
             job_status_poll_interval_secs: 30,
             job_cancel_grace_secs: 60,
@@ -320,6 +327,10 @@ impl CitadelConfig {
                 ConfigError::InvalidValue("CITADEL_BARBICAN_API_TIMEOUT_SECS".to_string(), val)
             })?;
         }
+        if let Ok(val) = std::env::var("CITADEL_REQUEST_TIMEOUT_SECS") {
+            config.request_timeout_secs =
+                parse_positive_secs("CITADEL_REQUEST_TIMEOUT_SECS", &val)?;
+        }
         if let Ok(val) = std::env::var("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS") {
             // Zero is rejected here as in `citadel-job` (B19); it used to pass
             // Citadel and then fail every job at startup.
@@ -446,10 +457,45 @@ impl CitadelConfig {
             config.inbox.pre_transfer_integrity_scan = parse_bool(&val)?;
         }
 
+        config.validate_request_timeout()?;
         // `validate_job_storage` is NOT called here: `citadel-job` pods also
         // load this config and do not set the executor variables. The
         // service calls it at startup (main.rs).
         Ok(config)
+    }
+
+    /// Worst-case seconds for one call to Barbican: every attempt times out
+    /// (`retry_max + 1` attempts) plus the backoff between them (doubling
+    /// from `barbican_api_retry_backoff_ms`, capped at 30 s), rounded up.
+    pub fn barbican_call_budget_secs(&self) -> u64 {
+        let attempts = u64::from(self.barbican_api_retry_max) + 1;
+        let mut backoff_ms = self.barbican_api_retry_backoff_ms;
+        let mut total_backoff_ms = 0u64;
+        for _ in 0..self.barbican_api_retry_max {
+            total_backoff_ms = total_backoff_ms.saturating_add(backoff_ms);
+            backoff_ms = backoff_ms.saturating_mul(2).min(30_000);
+        }
+        attempts
+            .saturating_mul(self.barbican_api_timeout_secs)
+            .saturating_add(total_backoff_ms.div_ceil(1000))
+    }
+
+    /// `request_timeout_secs` must exceed `barbican_call_budget_secs`: the
+    /// trigger routes wait for Barbican, and the old fixed 10 s cut them off
+    /// while the operation still started.
+    pub fn validate_request_timeout(&self) -> Result<(), ConfigError> {
+        let budget = self.barbican_call_budget_secs();
+        if self.request_timeout_secs <= budget {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_REQUEST_TIMEOUT_SECS".to_string(),
+                format!(
+                    "{} must exceed the worst case of a Barbican call ({}s = (RETRY_MAX+1) x \
+                     TIMEOUT_SECS + backoff)",
+                    self.request_timeout_secs, budget
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// With the Kubernetes executor, job pods mount the shared storage at

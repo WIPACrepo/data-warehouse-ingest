@@ -146,7 +146,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = citadel::create_app(app_state.clone());
 
     // P1.6: Apply common logging layer (TraceLayer + TimeoutLayer)
-    let app = common::router_logging_layer(app);
+    let app = common::router_logging_layer(
+        app,
+        std::time::Duration::from_secs(config.request_timeout_secs),
+    );
 
     // Start metrics server on separate port using common infrastructure
     let metrics_state = app_state.clone();

@@ -70,3 +70,23 @@ fn test_citadel_api_url_must_be_http_url() {
         );
     }
 }
+
+/// The request timeout must exceed the trigger deadline, or a publish that
+/// is still waiting for Citadel would be cut off with a 500.
+#[test]
+fn test_request_timeout_must_exceed_citadel_timeout() {
+    let c = load(&[]).unwrap();
+    assert!(c.request_timeout_secs > c.citadel_api_timeout_secs);
+    for (req, api) in [("30", "30"), ("20", "30")] {
+        let err = load(&[
+            ("BARBICAN_REQUEST_TIMEOUT_SECS", req),
+            ("BARBICAN_CITADEL_API_TIMEOUT_SECS", api),
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("BARBICAN_REQUEST_TIMEOUT_SECS"),
+            "{err}"
+        );
+    }
+    assert!(load(&[("BARBICAN_REQUEST_TIMEOUT_SECS", "31")]).is_ok());
+}

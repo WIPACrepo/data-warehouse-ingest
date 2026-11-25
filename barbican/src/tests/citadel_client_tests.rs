@@ -161,3 +161,26 @@ async fn test_connect_failure_is_retried() {
     // Two attempts with one 1 s backoff between them.
     assert!(started.elapsed() >= std::time::Duration::from_millis(900));
 }
+
+/// Connection retries stay within BARBICAN_CITADEL_API_TIMEOUT_SECS: the
+/// whole trigger has that deadline, so it ends before the request carrying
+/// it is cut off (BARBICAN_REQUEST_TIMEOUT_SECS).
+#[tokio::test]
+async fn test_retries_stop_at_the_trigger_deadline() {
+    let url = crate::test_utils::citadel_stub::unreachable_url().await;
+    let config = Config {
+        citadel_api_url: url,
+        // Unbounded, this would back off 1 + 2 + 4 + ... seconds.
+        citadel_api_retry_max: 10,
+        citadel_api_timeout_secs: 2,
+        ..Config::default()
+    };
+    let client = CitadelClient::new(&config, None).unwrap();
+    let started = std::time::Instant::now();
+    let err = client.trigger_publish("abc").await.unwrap_err();
+    assert!(
+        matches!(err, crate::clients::CitadelError::OutcomeUnknown(_)),
+        "{err:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+}

@@ -281,7 +281,10 @@ pub fn create_app(state: Arc<AppState>) -> Router {
     ));
 
     // Add logging layer
-    let router = common::router_logging_layer(router);
+    let router = common::router_logging_layer(
+        router,
+        std::time::Duration::from_secs(state.config.request_timeout_secs),
+    );
 
     // Add error logging layer - need to use the store from state
     router

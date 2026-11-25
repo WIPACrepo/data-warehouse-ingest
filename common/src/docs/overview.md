@@ -99,7 +99,7 @@ Documented in [infrastructure.md](infrastructure.md).
 - `db_setup`, `db_database`, `db_collection` — MongoDB client/database/collection helpers
 - `logging_setup` — `tracing`/`tracing-subscriber` initialization with env-var filter control
 - `shutdown_signal` — graceful shutdown (SIGINT/SIGTERM)
-- `router_logging_layer` — `tower-http` trace + 10s request timeout + panic → JSON 500
+- `router_logging_layer(router, timeout)` — `tower-http` trace + request timeout + panic → JSON 500
 - `metrics_app`, `router_prometheus`, `start_metrics_server` — Prometheus metrics
 
 ### 5. Authentication (feature `auth`)
