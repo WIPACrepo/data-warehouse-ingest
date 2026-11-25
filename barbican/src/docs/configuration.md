@@ -181,6 +181,7 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 | `BARBICAN_REQUIRED_ROLES` | `read,write` | Comma-separated roles accepted on external routes (any one grants access; `admin` always passes). Must name at least one role |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated JWT algorithm allow-list. `HS*` and `none` are rejected |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval in seconds (minimum `60`) |
+| `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` in milliseconds (maximum `60000`) |
 | `PRODUCTION` *(global, unprefixed)* | unset | When `true`, the localhost default `BARBICAN_KEYCLOAK_URL` is rejected, and Citadel client credentials become mandatory (see [Citadel service token](#citadel-service-token)) |
 
@@ -206,7 +207,7 @@ status 1) when:
   is not a non-negative integer — the message names the variable;
 - `BARBICAN_REQUIRED_ROLES` is empty;
 - `BARBICAN_ALLOWED_ALGORITHMS` is empty or contains `HS*` / `none`;
-- `BARBICAN_JWKS_REFRESH_SECS` < 60 or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
+- `BARBICAN_JWKS_REFRESH_SECS` < 60, `BARBICAN_JWKS_MAX_STALE_SECS` < `BARBICAN_JWKS_REFRESH_SECS`, or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
 - `PRODUCTION=true` and `BARBICAN_KEYCLOAK_URL` is the localhost default.
 
 > There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints

@@ -112,6 +112,7 @@ Auth parsing lives in `common` ([`common/src/auth/config.rs`](../../../common/sr
 | `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated; any one passes). Must be non-empty |
 | `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms (comma-separated). `HS*` and `none` are rejected at startup |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60` |
+| `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf`; maximum `60000` |
 | `PRODUCTION` | *(unset)* | Global (unprefixed) flag; `true` enables the production checks above |
 

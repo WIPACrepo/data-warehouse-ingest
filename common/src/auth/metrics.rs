@@ -37,6 +37,14 @@ pub static JWKS_REFRESH_RATE_LIMITED: Lazy<Counter> = Lazy::new(|| {
     .unwrap()
 });
 
+pub static JWKS_STALE_SERVED: Lazy<Counter> = Lazy::new(|| {
+    Counter::new(
+        "auth_jwks_stale_served_total",
+        "Times the last good JWKS was used because a refresh failed",
+    )
+    .unwrap()
+});
+
 // Token validation
 pub static TOKEN_VALIDATION_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
     CounterVec::new(
@@ -110,6 +118,7 @@ pub fn init_auth_metrics() -> Result<(), prometheus::Error> {
     AUTH_REGISTRY.register(Box::new(JWKS_CACHE_HITS.clone()))?;
     AUTH_REGISTRY.register(Box::new(JWKS_CACHE_STALENESS.clone()))?;
     AUTH_REGISTRY.register(Box::new(JWKS_REFRESH_RATE_LIMITED.clone()))?;
+    AUTH_REGISTRY.register(Box::new(JWKS_STALE_SERVED.clone()))?;
     AUTH_REGISTRY.register(Box::new(TOKEN_VALIDATION_TOTAL.clone()))?;
     AUTH_REGISTRY.register(Box::new(TOKEN_VALIDATION_DURATION.clone()))?;
     AUTH_REGISTRY.register(Box::new(ALGORITHM_REJECTED_TOTAL.clone()))?;

@@ -40,6 +40,10 @@ pub struct AuthConfig {
     pub required_roles: Vec<String>,
     pub allowed_algorithms: HashSet<String>,
     pub jwks_refresh_secs: u64,
+    /// How long the last good JWKS may be used while fetching fails
+    /// (`{P}_JWKS_MAX_STALE_SECS`, default 86400; must be at least
+    /// `jwks_refresh_secs`). REVIEW.md rev. 2, B18.
+    pub jwks_max_stale_secs: u64,
     pub leeway_ms: u64,
 }
 
@@ -101,6 +105,10 @@ impl AuthConfig {
         .into_iter()
         .collect();
         let jwks_refresh_secs = get_u64("JWKS_REFRESH_SECS", DEFAULT_JWKS_REFRESH_SECS)?;
+        let jwks_max_stale_secs = get_u64(
+            "JWKS_MAX_STALE_SECS",
+            crate::auth::jwks_cache::DEFAULT_MAX_STALE_SECS,
+        )?;
         let leeway_ms = get_u64("TOKEN_LEEWAY_MS", DEFAULT_TOKEN_LEEWAY_MS)?;
 
         let config = Self {
@@ -110,6 +118,7 @@ impl AuthConfig {
             required_roles,
             allowed_algorithms,
             jwks_refresh_secs,
+            jwks_max_stale_secs,
             leeway_ms,
         };
 
@@ -154,6 +163,13 @@ impl AuthConfig {
             return Err(ConfigError::InvalidValue(format!(
                 "{}_JWKS_REFRESH_SECS must be at least {}",
                 prefix, DEFAULT_JWKS_REFRESH_SECS
+            )));
+        }
+
+        if self.jwks_max_stale_secs < self.jwks_refresh_secs {
+            return Err(ConfigError::InvalidValue(format!(
+                "{}_JWKS_MAX_STALE_SECS must be at least {}_JWKS_REFRESH_SECS ({})",
+                prefix, prefix, self.jwks_refresh_secs
             )));
         }
 
@@ -206,7 +222,10 @@ impl AuthConfig {
 /// Build the shared auth middleware state (JWKS cache → validator → state)
 /// that every service previously assembled by hand.
 pub fn build_auth_state(config: &AuthConfig, service_name: &str) -> Arc<AuthMiddlewareState> {
-    let jwks_cache = Arc::new(JwksCache::new(config.jwks_url(), config.jwks_refresh_secs));
+    let jwks_cache = Arc::new(
+        JwksCache::new(config.jwks_url(), config.jwks_refresh_secs)
+            .with_max_stale_secs(config.jwks_max_stale_secs),
+    );
     let validator = Arc::new(JwtValidator::new(jwks_cache, config.clone()));
     Arc::new(AuthMiddlewareState {
         validator,

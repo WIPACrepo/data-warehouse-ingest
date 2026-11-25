@@ -70,6 +70,7 @@ let auth_config = common::AuthConfig::from_lookup("CITADEL", |name| map.get(name
 | `{P}_REQUIRED_ROLES` | `read,write` | Comma-separated; any one role grants access (`admin` always passes). Must name at least one role. |
 | `{P}_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated allow-list. `HS*` and `none` are rejected. |
 | `{P}_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60`. |
+| `{P}_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak's JWKS endpoint is unreachable; must be ≥ `{P}_JWKS_REFRESH_SECS`. See [JWKS Cache](#jwks-cache). |
 | `{P}_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`; maximum `60000`. Converted to whole seconds, rounding up; see [Leeway Units](#leeway-units-fixed). |
 | `PRODUCTION` (global, unprefixed) | unset | When `true`, the default localhost Keycloak URL is rejected. |
 
@@ -106,11 +107,29 @@ The issuer must match the token's `iss` claim exactly, so this value must be the
 2. `PRODUCTION=true` and the URL is the default `http://localhost:8080`;
 3. the algorithm list is empty, or contains `none` or any `HS*` algorithm;
 4. `jwks_refresh_secs < 60`;
-5. `leeway_ms > 60000`.
+5. `jwks_max_stale_secs < jwks_refresh_secs`;
+6. `leeway_ms > 60000`.
 
 Services treat a `ConfigError` as fatal at startup.
 
 ---
+
+## JWKS Cache
+
+`JwksCache` (`common/src/auth/jwks_cache.rs`) holds Keycloak's signing keys for `JwtValidator` (REVIEW.md rev. 2, B18):
+
+| Situation | Behaviour |
+|-----------|-----------|
+| Keys younger than `{P}_JWKS_REFRESH_SECS` | Served from memory. |
+| Keys older than that | One refresh. Concurrent requests wait for that single fetch instead of fetching themselves. |
+| Token with an unknown `kid` (key rotation) | Refresh at once, at most once every 10 s (`UNKNOWN_KID_REFRESH_INTERVAL_SECS`) counted between such forced refreshes, so made-up `kid`s cannot flood Keycloak. Still unknown afterwards → `401`. |
+| Fetch fails | The last good keys keep being used for up to `{P}_JWKS_MAX_STALE_SECS` (default 24 h) after they were fetched (metric `auth_jwks_stale_served_total`). Further attempts back off: 1 s, 2 s, 4 s … up to 60 s, reset on success (`auth_jwks_refresh_rate_limited_total`). |
+| No keys, or keys older than the stale limit | `503 service_unavailable` (`JwksNotAvailable`). |
+| Keycloak stalls | Fetches time out: 5 s to connect, 10 s in total. |
+
+**Security trade-off of the stale limit:** while Keycloak is unreachable, a key that was removed from Keycloak (e.g. because it was compromised) stays accepted until the limit. Lower `{P}_JWKS_MAX_STALE_SECS` to shorten that window, at the cost of failing authentication sooner during an outage.
+
+Before B18: an unknown `kid` did not trigger a refresh while the cache was fresh (a rotated key was rejected for up to the refresh interval); a failed refresh did not fall back to the stale keys, did not count toward the rate limit, and every request tried again; concurrent requests each fetched; and the HTTP client had no timeout, so a stalled Keycloak hung every authenticated request.
 
 ## Building the Middleware State
 
@@ -118,7 +137,7 @@ Services treat a `ConfigError` as fatal at startup.
 pub fn build_auth_state(config: &AuthConfig, service_name: &str) -> Arc<AuthMiddlewareState>;
 ```
 
-`build_auth_state` replaces the per-service wiring each service used to do by hand: it creates the `JwksCache` (from `jwks_url()` and `jwks_refresh_secs`), wraps it in a `JwtValidator`, and returns an `AuthMiddlewareState` carrying `config.required_roles` and `service_name`. Pass the result to `axum::middleware::from_fn_with_state(state, common::auth_middleware)`.
+`build_auth_state` replaces the per-service wiring each service used to do by hand: it creates the `JwksCache` (from `jwks_url()`, `jwks_refresh_secs` and `jwks_max_stale_secs`), wraps it in a `JwtValidator`, and returns an `AuthMiddlewareState` carrying `config.required_roles` and `service_name`. Pass the result to `axum::middleware::from_fn_with_state(state, common::auth_middleware)`.
 
 ```rust
 let auth_config = AuthConfig::from_env_prefixed("CITADEL")?;

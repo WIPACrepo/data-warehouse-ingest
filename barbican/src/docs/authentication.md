@@ -195,38 +195,19 @@ Response:
 
 ### Caching Strategy
 
-To reduce load on Keycloak and improve performance:
+`common::JwksCache` (see [common: JWKS Cache](../../../common/src/docs/auth.md#jwks-cache)):
 
-- **Cache Duration**: JWKS cached for `BARBICAN_JWKS_REFRESH_SECS` (default and minimum 60 seconds)
-- **Lazy Refresh**: Fetch new JWKS only when cache expires
-- **Kid Rotation**: Immediately refresh if unknown `kid` encountered
-- **Rate Limiting**: Max 1 JWKS refresh per minute
+- Keys are served from memory for `BARBICAN_JWKS_REFRESH_SECS` (default and minimum 60 s), then refreshed once; concurrent requests share that fetch.
+- A token with an unknown `kid` (key rotation) forces a refresh at once, at most once every 10 s.
+- If Keycloak is unreachable, the last good keys are used for up to `BARBICAN_JWKS_MAX_STALE_SECS` (default 24 h), with retries backing off up to 60 s; after that, `503`.
+- Fetches time out after 10 s (5 s to connect).
 
 Configuration:
 ```bash
 BARBICAN_JWKS_REFRESH_SECS=60
+BARBICAN_JWKS_MAX_STALE_SECS=86400
 BARBICAN_KEYCLOAK_URL=http://keycloak:8080
 BARBICAN_KEYCLOAK_REALM=data-warehouse
-```
-
-### JWKS Refresh Logic
-
-```rust
-async fn maybe_refresh_jwks(&self) -> Result<(), JwtError> {
-    let last_refresh = self.last_refresh.read().await;
-    
-    // Check if cache is still valid
-    if last_refresh.elapsed() < refresh_interval {
-        return Ok(());
-    }
-    drop(last_refresh);
-    
-    // Acquire write lock and fetch new JWKS
-    let mut jwks_guard = self.jwks.write().await;
-    
-    // Double-check after acquiring lock
-    // ... fetch JWKS from Keycloak ...
-}
 ```
 
 ---
@@ -424,7 +405,7 @@ Response:
 
 ### Rate Limiting
 
-- **JWKS Refresh**: Max 1 refresh/minute to prevent abuse
+- **JWKS Refresh**: unknown-`kid` refreshes at most every 10 s; failed fetches back off up to 60 s
 - Edge rate limiting per IP / per service is **not implemented** (see
   [api-reference.md](api-reference.md#rate-limiting)); enforce at an edge
   proxy if needed.
@@ -522,6 +503,7 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, external routes); must be non-empty |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms; `HS*` and `none` rejected |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
+| `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` (maximum 60000) |
 | `PRODUCTION` *(global)* | unset | `true` rejects the localhost default `BARBICAN_KEYCLOAK_URL` and requires `BARBICAN_CITADEL_CLIENT_ID`/`_CLIENT_SECRET` |
 | `BARBICAN_CITADEL_CLIENT_ID` / `BARBICAN_CITADEL_CLIENT_SECRET` | *(unset)* | Barbican → Citadel service-account credentials (read by `ServiceTokenSource::from_env`, not `AuthConfig`); required when `PRODUCTION=true` |

@@ -67,7 +67,8 @@ Barbican validates JWT tokens with the following checks:
 
 - JWKS fetched from Keycloak and cached
 - Refresh interval: `BARBICAN_JWKS_REFRESH_SECS` (default and minimum 60 seconds)
-- Immediate refresh on unknown key ID (rate-limited)
+- Immediate refresh on unknown key ID (at most every 10 s)
+- While Keycloak is unreachable, the last good keys are used for up to `BARBICAN_JWKS_MAX_STALE_SECS` (default 24 h); after that, authenticated requests get `503`
 
 ---
 

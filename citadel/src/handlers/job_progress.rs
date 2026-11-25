@@ -218,6 +218,7 @@ mod forwarding_tests {
                         required_roles: vec!["read".to_string()],
                         allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
                         jwks_refresh_secs: 60,
+                        jwks_max_stale_secs: 86_400,
                         leeway_ms: 5000,
                     },
                 )),

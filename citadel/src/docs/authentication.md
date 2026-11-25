@@ -208,17 +208,12 @@ Derived by `AuthConfig::jwks_url()` in [`common/src/auth/config.rs`](../../../co
 
 ### Caching Strategy (`JwksCache`)
 
-To reduce load on Keycloak:
-
-- **Cache Duration**: JWKS cached for `CITADEL_JWKS_REFRESH_SECS` (default 60s)
-- **Rate Limit**: at most one refresh per minute regardless
-- **Behavior on rate-limit hit**: returns the stale cached JWKS with a warning
+See [common: JWKS Cache](../../../common/src/docs/auth.md#jwks-cache). In short: keys are served from memory for `CITADEL_JWKS_REFRESH_SECS` (default 60 s), then refreshed once (concurrent requests share the fetch); an unknown `kid` forces an immediate refresh (at most every 10 s); while Keycloak is unreachable the last good keys are used for up to `CITADEL_JWKS_MAX_STALE_SECS` (default 24 h), with retries backing off up to 60 s; fetches time out after 10 s.
 
 ```bash
 CITADEL_JWKS_REFRESH_SECS=60
+CITADEL_JWKS_MAX_STALE_SECS=86400
 ```
-
-> **Planned**: immediate refresh when a new/unknown `kid` is seen (rate-limited to 1/min). The current code refreshes on cache expiry only.
 
 ---
 
@@ -493,6 +488,7 @@ impl JwksCache {
 | `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, non-empty) |
 | `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms; `HS*`/`none` rejected at startup |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
+| `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` | `exp`/`nbf` clock-skew leeway (maximum 60000) |
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to shared callback secret |
 | `CITADEL_BARBICAN_CLIENT_ID` | (none) | Client ID for the Citadel → Barbican service token |
