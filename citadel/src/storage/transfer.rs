@@ -47,6 +47,13 @@ pub enum TransferError {
     #[error("Storage error: {0}")]
     StorageError(String),
 
+    /// The file at a source path is no longer the one the scan approved: it
+    /// was replaced (e.g. by a symlink to a file outside the inbox) between
+    /// the scan and the copy. Always fails the transfer (REVIEW.md rev. 2,
+    /// B20).
+    #[error("Source changed during transfer: {0} is no longer the file that was checked")]
+    SourceChangedDuringTransfer(PathBuf),
+
     #[error("File transfer failed: {0}")]
     FileTransferFailed(String),
 
@@ -151,6 +158,8 @@ pub enum SecurityEventType {
     MaxSymlinkReferencesExceeded,
     MaxTotalFilesExceeded,
     MaxTotalSymlinksExceeded,
+    /// A source was replaced between the scan and the copy (B20).
+    SourceChangedDuringTransfer,
 }
 
 /// Audit event emitted for security-relevant transfer incidents.
@@ -279,6 +288,13 @@ impl TransferContext {
         }
     }
 
+    /// Fail the transfer at once, whatever the error threshold (used for
+    /// security failures such as a source swapped during the transfer).
+    pub fn abort(&self) {
+        self.error_count.fetch_add(1, Ordering::SeqCst);
+        self.cancel_token.cancel();
+    }
+
     pub fn error_count(&self) -> u32 {
         self.error_count.load(Ordering::SeqCst)
     }
@@ -294,14 +310,14 @@ impl TransferContext {
 
 /// Shared counters for resource limits.
 #[derive(Debug)]
-struct TransferCounters {
+pub(crate) struct TransferCounters {
     file_count: AtomicU64,
     symlink_count: AtomicU32,
     byte_count: AtomicU64,
 }
 
 impl TransferCounters {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             file_count: AtomicU64::new(0),
             symlink_count: AtomicU32::new(0),
@@ -561,7 +577,7 @@ pub(crate) fn count_symlink_reference(
 /// failure. `None` means the error was collected non-fatally and forwarded
 /// through the channel; the caller should `continue`.
 async fn emit_error(
-    tx: &mpsc::Sender<Result<(PathBuf, PathBuf)>>,
+    tx: &mpsc::Sender<Result<(CopySource, PathBuf)>>,
     err: TransferError,
     context: &TransferContext,
 ) -> Option<TransferError> {
@@ -570,6 +586,57 @@ async fn emit_error(
     }
     let _ = tx.send(Err(err)).await;
     None
+}
+
+/// A file the scan approved for copying (REVIEW.md rev. 2, B20).
+#[derive(Debug, Clone)]
+pub(crate) struct CopySource {
+    /// Path in the inbox (a symlink path when `follow_symlinks`).
+    pub path: PathBuf,
+    /// `(device, inode)` of the file the scan approved: the entry itself, or
+    /// for a symlink the resolved target.
+    pub expected: (u64, u64),
+    /// The entry is an approved symlink; open through it.
+    pub follow_symlinks: bool,
+}
+
+/// Open a source for copying and prove it is the file the scan approved.
+///
+/// Users keep write access to inbox subdirectories during a transfer, so a
+/// path checked by the scan can point elsewhere by the time it is opened (a
+/// file swapped for a symlink, or a directory along the path swapped). So:
+/// - a regular entry is opened with `O_NOFOLLOW` (a symlink in its place
+///   fails at once);
+/// - the opened file is checked with `fstat`: it must be a regular file
+///   with the approved `(device, inode)`. This covers swapped directories
+///   along the path and retargeted symlinks too, since they lead to a
+///   different inode.
+///
+/// Any mismatch is [`TransferError::SourceChangedDuringTransfer`].
+pub(crate) async fn open_verified_source(source: &CopySource) -> Result<File> {
+    let changed = || TransferError::SourceChangedDuringTransfer(source.path.clone());
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    if !source.follow_symlinks {
+        options.custom_flags(nix::libc::O_NOFOLLOW);
+    }
+    let file = match options.open(&source.path).await {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(nix::libc::ELOOP) => return Err(changed()),
+        Err(e) => {
+            return Err(TransferError::StorageError(format!(
+                "Failed to open source file {:?}: {}",
+                source.path, e
+            )));
+        }
+    };
+    let meta = file.metadata().await?;
+    if !meta.is_file() || dev_ino(&meta) != source.expected {
+        return Err(changed());
+    }
+    Ok(file)
 }
 
 /// Worker task: copy a single file and verify its checksum.
@@ -581,8 +648,8 @@ async fn emit_error(
 /// temp transfer dir (atomic mode) or rolls back the manifest (non-atomic
 /// mode). On checksum mismatch the partial target file is removed before the
 /// error is returned.
-async fn copy_file_worker(
-    source: PathBuf,
+pub(crate) async fn copy_file_worker(
+    source: CopySource,
     target: PathBuf,
     chunk_size: usize,
     context: Arc<TransferContext>,
@@ -596,10 +663,16 @@ async fn copy_file_worker(
         ));
     }
 
-    // Open source file.
-    let mut source_file = File::open(&source).await.map_err(|e| {
-        TransferError::StorageError(format!("Failed to open source file {:?}: {}", source, e))
-    })?;
+    // Open the source and prove it is the file the scan approved (B20).
+    let mut source_file = match open_verified_source(&source).await {
+        Ok(f) => f,
+        Err(e @ TransferError::SourceChangedDuringTransfer(_)) => {
+            context.abort();
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
+    let source = source.path;
 
     // Open the final target directly (truncate any prior partial content).
     let mut target_file = OpenOptions::new()
@@ -679,7 +752,7 @@ struct Collector<'a> {
     inbox_root: &'a Path,
     inbox_root_id: (u64, u64),
     config: &'a InboxConfig,
-    tx: &'a mpsc::Sender<Result<(PathBuf, PathBuf)>>,
+    tx: &'a mpsc::Sender<Result<(CopySource, PathBuf)>>,
     context: &'a TransferContext,
     counters: &'a TransferCounters,
     metrics: Option<&'a CitadelMetrics>,
@@ -1000,8 +1073,13 @@ impl<'a> Collector<'a> {
                     // reference the symlink itself (inside the inbox) rather
                     // than the resolved target — which may live outside the
                     // inbox when `allow_external_symlinks` is enabled.
+                    let source = CopySource {
+                        path: entry_path,
+                        expected: resolved_id,
+                        follow_symlinks: true,
+                    };
                     self.tx
-                        .send(Ok((entry_path, target_path)))
+                        .send(Ok((source, target_path)))
                         .await
                         .map_err(|_| TransferError::Cancelled("channel closed".to_string()))?;
                 } else {
@@ -1040,8 +1118,13 @@ impl<'a> Collector<'a> {
                     return Err(err);
                 }
 
+                let source = CopySource {
+                    path: entry_path,
+                    expected: dev_ino(&meta),
+                    follow_symlinks: false,
+                };
                 self.tx
-                    .send(Ok((entry_path, target_path)))
+                    .send(Ok((source, target_path)))
                     .await
                     .map_err(|_| TransferError::Cancelled("channel closed".to_string()))?;
             } else {
@@ -1628,7 +1711,7 @@ pub async fn transfer_files_with_metrics(
 
     // Step 7: Set up the producer-consumer pipeline.
     let channel_capacity = (parallelism * 2).max(1);
-    let (sender, mut receiver) = mpsc::channel::<Result<(PathBuf, PathBuf)>>(channel_capacity);
+    let (sender, mut receiver) = mpsc::channel::<Result<(CopySource, PathBuf)>>(channel_capacity);
 
     let context = Arc::new(TransferContext::with_external_token(
         config.inbox.max_errors_before_fail.max(1),
@@ -1791,6 +1874,19 @@ pub async fn transfer_files_with_metrics(
             }
             Ok(Err(e)) => {
                 error!("File transfer failed: {}", e);
+                if let TransferError::SourceChangedDuringTransfer(path) = &e {
+                    audit_events.push(SecurityAuditEvent::new(
+                        SecurityEventType::SourceChangedDuringTransfer,
+                        AuditSeverity::Error,
+                        &audit_context,
+                        serde_json::json!({ "path": path.to_string_lossy() }),
+                    ));
+                    if let Some(m) = metrics.as_ref() {
+                        m.security_events_total
+                            .with_label_values(&["source_changed_during_transfer"])
+                            .inc();
+                    }
+                }
                 collected_errors.push(e);
                 if let Some(m) = metrics.as_ref() {
                     m.transfer_errors_total

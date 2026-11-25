@@ -203,18 +203,18 @@ Why manual walking instead of `canonicalize()` alone:
   at every hop.
 - The visited set distinguishes *cycles* (`SymlinkLoop`) from *merely long*
   chains (`MaxSymlinkDepthExceeded`), and bounds the work per link.
-- Rust's `symlink_metadata`/`read_link` are the idiomatic non-following
-  (`lstat`-based) operations; no raw `O_NOFOLLOW` syscalls are needed.
+- Rust's `symlink_metadata`/`read_link` are the non-following
+  (`lstat`-based) operations used by the scan. The copy opens regular
+  entries with `O_NOFOLLOW` and checks the opened file's `(dev, ino)`
+  against the scan's (`open_verified_source`, B20).
 
-**TOCTOU note:** the check-then-use window (link replaced between
-`symlink_metadata` and the copy) is mitigated by the *ordering* of the
-transfer: the inbox is locked (chmod 555) before any walk begins, the
-integrity scan re-validates immediately before copying, and the copied
-content is checksum-verified against the on-disk target. A swap *during*
-copy would at worst produce content that is verified end-to-end, never
-partial/unverified data in the warehouse. A hostile actor who can replace
-links under a 555-owned directory must already have root — an accepted risk
-documented in [Security Considerations](security-considerations.md).
+**TOCTOU note:** the scan records the `(dev, ino)` of every file it
+approves (for an approved symlink, its resolved target), and the copy
+worker verifies the file it actually opened against it (`O_NOFOLLOW` for
+regular entries, then `fstat`). A file swapped after the scan, through any
+path component, fails the transfer with `SourceChangedDuringTransfer`
+instead of being copied (REVIEW.md rev. 2, B20). See
+[Symlink Limitations → TOCTOU](symlink-limitations.md#toctou-vulnerabilities).
 
 ---
 

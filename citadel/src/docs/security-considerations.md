@@ -77,13 +77,26 @@ plus the pre-transfer size sum + disk-space check. See
 
 ### 4. TOCTOU (race conditions)
 
-Swap a validated link for a different target between check and use.
+Swap a checked file (or a directory on its path, or an approved link's
+target) between the scan and the copy, e.g. replace `sub/a.txt` with a
+symlink to a file outside the inbox. Submitters write directly on the
+filesystem and own their files, so they can do this while a transfer runs:
+the chmod-555 lock only covers the top-level directory, and an owner can
+change permissions back.
 
-**Mitigation:** non-following check syscalls (`lstat`, `read_link`),
-chmod-555 inbox lock before the walk, optional pre-transfer integrity scan
-immediately before copy, per-file checksum verification of the on-disk
-target, atomic temp-file + rename writes. Residual window is documented as
-an **accepted risk** (requires defeating the lock first). See
+**Mitigation (REVIEW.md rev. 2, B20):** the copy opens only the file the
+scan approved (`open_verified_source`). The scan records each file's
+`(device, inode)` (for an approved symlink, its resolved target's); the
+copy opens regular entries with `O_NOFOLLOW` and checks the opened file
+with `fstat` (regular file, same `(device, inode)`). A mismatch is
+`SourceChangedDuringTransfer`: the whole transfer fails at once (not one of
+the tolerated per-file errors), nothing is copied from it, and an audit
+event (`SourceChangedDuringTransfer`) and metric
+(`citadel_security_events_total{type="source_changed_during_transfer"}`)
+are recorded. The check is on the opened file descriptor, so it also covers
+directories swapped along the path, which `O_NOFOLLOW` alone does not.
+Supporting controls: non-following scan syscalls, checksum verification of
+the on-disk target, atomic commit. See
 [TOCTOU](symlink-limitations.md#toctou-vulnerabilities).
 
 ### 5. Invalid symlink targets (injection / traversal)
@@ -148,7 +161,8 @@ untouched); an existing *empty* directory is removed and replaced.
 | Symlink-farm inode reference counting | `count_symlink_reference` |
 | Pre-transfer integrity scan (fail fast) | `pre_transfer_integrity_scan` |
 | Disk space check with 10% buffer (`statvfs`) | `check_disk_space` |
-| Inbox lock (chmod 555, RAII restore) | `InboxLock` |
+| Inbox lock (chmod 555 on the top-level directory, RAII restore; does not stop file owners) | `InboxLock` |
+| Copy only the scanned file (`O_NOFOLLOW` + `fstat` `(dev, ino)` check) | `open_verified_source` (B20) |
 | Warehouse containment validation | `validate_warehouse_path` |
 | Chunked copy + SHA-512 verify of on-disk target + atomic rename | `copy_file_worker` |
 | Temp-dir + rename atomic commit / rollback | `transfer_files` |
@@ -178,9 +192,11 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
    bypassable) and `inotify` (monitoring, not prevention) were explicitly
    rejected; the compensating controls are the atomic pattern, the scan,
    and audit logging. A root-level actor is out of scope.
-2. **TOCTOU window after lock defeat** (see vector 4). Worst case is
-   disclosure of one swapped file's content into the warehouse; no
-   deletion or path escape is possible.
+2. **Hard links** (see vector 4). A file hard-linked into the inbox before
+   the scan *is* the approved inode, so it is copied. Creating the link
+   needs read access to the file (Linux `protected_hardlinks`), so it does
+   not expose data the submitter could not already read. Files with more
+   than one link are not blocked, since that is also legitimate.
 3. **Same-filesystem bind mounts** are not distinguishable from ordinary
    directories by `(dev, ino)`/`st_dev` (see
    [Bind Mount Detection](symlink-limitations.md#bind-mount-detection)).

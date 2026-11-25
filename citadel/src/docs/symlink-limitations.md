@@ -86,37 +86,43 @@ nesting.
 
 ## TOCTOU Vulnerabilities
 
-Time-of-check-to-time-of-use gaps exist by nature (check metadata, later
-open the path). What the design guarantees, and what it does not:
+Time-of-check-to-time-of-use gaps exist by nature: the scan checks a path,
+and a worker later opens it. Submitters write directly on the filesystem and
+own their files, so they can change the inbox while a transfer runs (the
+chmod-555 lock covers only the top-level directory, and an owner can undo
+it).
 
-**Mitigated:**
+**Closed (REVIEW.md rev. 2, B20):** the copy reads only the file the scan
+approved. The scan records each file's `(device, inode)`; the worker opens
+regular entries with `O_NOFOLLOW` and verifies the opened descriptor with
+`fstat` (`open_verified_source`). A file swapped for a symlink, replaced by
+another file, reached through a swapped directory, or an approved link
+retargeted, all yield a different inode (or `ELOOP`) and fail the transfer
+with `SourceChangedDuringTransfer`. Because the check is on the opened
+descriptor, there is no window between check and read.
 
-- *Check phase* uses only non-following syscalls (`lstat` via
-  `symlink_metadata`, `read_link`) so a swapped-in target cannot redirect
-  the *check* itself.
-- The inbox is locked (`chmod 555`) before the walk; the optional
-  pre-transfer integrity scan re-validates the tree immediately before
-  copying, shrinking the window.
-- Each copy is checksum-verified against the on-disk target and only then
-  renamed into place: a swap *during* copy yields either the pre-swap or
-  post-swap full content — never torn data in the warehouse.
-- External symlink sources are never deleted, so a swap that redirects a
-  link to a file outside the inbox cannot cause deletion of that file
-  (cleanup is scoped to the canonical inbox).
+**Also in place:**
 
-**Accepted (documented risk):**
+- The scan uses only non-following syscalls (`lstat` via
+  `symlink_metadata`, `read_link`), so a swapped-in target cannot redirect
+  the *check*.
+- Each copy is checksum-verified against the on-disk target, and the
+  atomic commit means no partial data appears at the warehouse path.
+- External symlink sources are never deleted (cleanup is scoped to the
+  canonical inbox).
 
-- An actor who can modify the inbox *while* the transfer runs must already
-  bypass the chmod lock (i.e. be root/owner with elevated privilege) or
-  have write access granted by configuration. Such an actor can point a
-  link at arbitrary readable files; with `allow_external_symlinks = false`
-  the read is refused *at check time*, but a swap *after* the check could
-  expose that file's content in the warehouse (no deletion, no path
-  traversal — targets are still validated for `..`/control chars and the
-  warehouse path is derived from the *inbox-relative* link position).
-- `flock()` and `inotify` were explicitly rejected for locking/monitoring
-  (see plan "Design Decisions" #10/#17); the atomic transfer pattern plus
-  scan is the compensating control.
+**Not covered:**
+
+- **Hard links:** a file hard-linked into the inbox before the scan is the
+  approved inode. Creating such a link needs read access to the file
+  (Linux `protected_hardlinks`), so it exposes nothing the submitter could
+  not already read.
+- **Content changes:** a submitter who rewrites an approved file *in
+  place* during the copy changes what is published (same inode). The
+  checksum verifies the copy against what was read, not against the file's
+  content at scan time. Uploads should stop once a publish starts.
+- `flock()` and `inotify` were rejected for locking/monitoring (advisory /
+  monitoring only).
 
 ## Symlink Farm Attacks
 

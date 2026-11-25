@@ -18,6 +18,8 @@ mod metadata_poll_tests;
 mod rerun_tests;
 #[cfg(test)]
 mod secret_reloader_tests;
+#[cfg(all(test, unix))]
+mod source_race_tests;
 
 /// Test the transfer module end-to-end
 #[cfg(test)]

@@ -549,6 +549,16 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Rationale** (REVIEW.md rev. 2, B19): production checks were opt-in through `PRODUCTION=true` (exact string), so forgetting or mistyping it disabled them silently. The localhost check matched only the exact default URL; requiring the URL in production replaces it without guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel accepted values its job pods reject, so every job failed; the job callback host was hard-coded to `citadel.citadel.svc`.
 
+### 22. Copy Only the File the Scan Approved
+
+**Decision**: the transfer's scan records the `(device, inode)` of every file it approves (for an approved symlink, the resolved target's) and sends it with the path (`CopySource`). The copy worker opens regular entries with `O_NOFOLLOW` and checks the opened descriptor with `fstat`: a regular file with the same `(device, inode)`. Otherwise `SourceChangedDuringTransfer` fails the whole transfer at once (`TransferContext::abort`), with an audit event and a metric.
+
+**Rationale** (REVIEW.md rev. 2, B20): submitters write directly on the filesystem (possibly NFS) and own their files, so they can change an inbox during a transfer; the chmod lock covers only the top-level directory and owners can undo it. Swapping `sub/a.txt` for a symlink to a file outside the inbox after the scan copied that file into the warehouse. Checking the opened descriptor closes the window whatever changed along the path; `O_NOFOLLOW` alone would only cover the last component.
+
+**Alternatives considered**: stopping writes at the upload layer, freezing the whole tree (owners can undo it), moving the inbox out of reach (open NFS handles survive a rename), filesystem snapshots (Ceph possible, NFS not, and much more work), mounting only this inbox in the job pod (approved external symlinks may point elsewhere on the mount). All depend on infrastructure or are partial; the descriptor check works regardless of how uploads happen.
+
+**Not covered**: hard links made before the scan (the submitter can already read those files) and in-place content changes of an approved file during the copy (same inode).
+
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
 ---
