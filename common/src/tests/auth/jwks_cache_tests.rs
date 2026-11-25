@@ -189,11 +189,13 @@ mod tests {
         let lookup = |name: &str| match name {
             "SVC_JWKS_REFRESH_SECS" => Some("120".to_string()),
             "SVC_JWKS_MAX_STALE_SECS" => Some("60".to_string()),
+            "CI_TESTING" => Some("1".to_string()),
             _ => None,
         };
         let err = AuthConfig::from_lookup("SVC", lookup).unwrap_err();
         assert!(err.to_string().contains("SVC_JWKS_MAX_STALE_SECS"), "{err}");
-        let ok = AuthConfig::from_lookup("SVC", |_| None).unwrap();
+        let ok =
+            AuthConfig::from_lookup("SVC", |n| (n == "CI_TESTING").then(|| "1".into())).unwrap();
         assert_eq!(ok.jwks_max_stale_secs, 86_400);
     }
 }

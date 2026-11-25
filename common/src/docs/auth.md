@@ -72,7 +72,7 @@ let auth_config = common::AuthConfig::from_lookup("CITADEL", |name| map.get(name
 | `{P}_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60`. |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak's JWKS endpoint is unreachable; must be ≥ `{P}_JWKS_REFRESH_SECS`. See [JWKS Cache](#jwks-cache). |
 | `{P}_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`; maximum `60000`. Converted to whole seconds, rounding up; see [Leeway Units](#leeway-units-fixed). |
-| `PRODUCTION` (global, unprefixed) | unset | When `true`, the default localhost Keycloak URL is rejected. |
+| `CI_TESTING` (global, unprefixed) | unset | **Testing mode** when set to any non-empty value; otherwise production mode. See [Run Mode](#run-mode-production-by-default). |
 
 List values are split on `,`, trimmed, and empty entries dropped. Numeric values that fail to parse produce a `ConfigError::InvalidValue` naming the full variable, e.g. `CITADEL_JWKS_REFRESH_SECS must be a non-negative integer, got 'abc'`.
 
@@ -99,13 +99,29 @@ The issuer must match the token's `iss` claim exactly, so this value must be the
 
 ---
 
+## Run Mode (production by default)
+
+Services run in **production mode** unless `CI_TESTING` is set to a non-empty value (any value: `1`, `yes`, ...), which selects **testing mode** (`common::config::is_testing_mode`; REVIEW.md rev. 2, B19). Each service logs its mode at startup, as a warning in testing mode.
+
+Testing mode relaxes exactly two things a CI runner or developer machine cannot provide:
+
+| | Production mode | Testing mode |
+|---|---|---|
+| `{P}_KEYCLOAK_URL` | Required | Defaults to `http://localhost:8080` |
+| Service tokens (`{P}_{Q}_*`) | Client credentials required | May be missing, or a static token file |
+
+Every other check applies in both modes. CI sets `CI_TESTING=1` (`.github/workflows/ci.yaml`); set it for local development too. Never set it in a deployment.
+
+> **Changed:** the mode used to be `PRODUCTION=true` (exact string), which is no longer read. Production checks were off by default and a typo such as `PRODUCTION=TRUE` turned them off silently. The localhost check compared only the exact default URL; it was replaced by requiring the URL in production.
+
 ## Validation Rules
 
 `from_lookup` always validates; `validate()` / `validate_with(production, prefix)` can be called on a hand-built config. A config is rejected when:
 
 1. `{P}_REQUIRED_ROLES` is empty (checked in `from_lookup` only — see [D10](#design-decision-d10));
-2. `PRODUCTION=true` and the URL is the default `http://localhost:8080`;
-3. the algorithm list is empty, or contains `none` or any `HS*` algorithm;
+2. `{P}_KEYCLOAK_URL` is unset or empty in production mode (testing mode defaults it to `http://localhost:8080`), or is not an `http(s)` URL with a host (both modes);
+2a. `{P}_KEYCLOAK_REALM` or `{P}_KEYCLOAK_CLIENT_ID` is empty;
+3. the algorithm list is empty, contains `none` or any `HS*` algorithm, or names an algorithm other than `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA` (`SUPPORTED_ALGORITHMS`);
 4. `jwks_refresh_secs < 60`;
 5. `jwks_max_stale_secs < jwks_refresh_secs`;
 6. `leeway_ms > 60000`.
@@ -182,10 +198,10 @@ The token URL is `AuthConfig::token_url()` of the caller's own auth config. Empt
 | Configured | Result |
 |------------|--------|
 | ID + secret | `Some(ClientCredentials { token_url, client_id, client_secret })` |
-| Token file | `Some(StaticFile(path))`; **error** if `PRODUCTION=true` |
+| Token file | `Some(StaticFile(path))`; **error** in production mode |
 | ID without secret, or secret without ID | error |
 | Credentials **and** token file | error |
-| Nothing | `None` (no `Authorization` header is sent); **error** if `PRODUCTION=true` |
+| Nothing | `None` (no `Authorization` header is sent); **error** in production mode |
 
 Errors are `ConfigError::InvalidValue` naming the variables; services treat them as fatal at startup.
 

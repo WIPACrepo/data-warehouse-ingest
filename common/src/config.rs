@@ -1,4 +1,51 @@
 use std::str::FromStr;
+
+/// Environment variable that switches a service into **testing mode**
+/// (REVIEW.md rev. 2, B19).
+///
+/// Services run in production mode by default. Testing mode is on when this
+/// variable exists with any non-empty value (`CI_TESTING=1`, `=yes`, ...).
+/// It relaxes only what a CI or developer machine cannot provide:
+/// - `{P}_KEYCLOAK_URL` may be unset (defaults to `http://localhost:8080`);
+/// - service tokens may be missing, or a static token file.
+///
+/// Every other check applies in both modes.
+pub const TESTING_MODE_VAR: &str = "CI_TESTING";
+
+/// True when `CI_TESTING` is set to a non-empty value (see
+/// [`TESTING_MODE_VAR`]). Unset or empty means production mode.
+pub fn is_testing_mode<F>(lookup: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup(TESTING_MODE_VAR).is_some_and(|v| !v.trim().is_empty())
+}
+
+/// [`is_testing_mode`] on the process environment.
+pub fn testing_mode_from_env() -> bool {
+    is_testing_mode(|name| std::env::var(name).ok())
+}
+
+/// True when `value` is an absolute `http`/`https` URL with a host (B19).
+pub fn is_http_url(value: &str) -> bool {
+    reqwest::Url::parse(value.trim()).ok().is_some_and(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
+    })
+}
+
+/// Log the mode a service starts in; testing mode is a warning, since its
+/// relaxations must never reach a real deployment.
+pub fn log_run_mode(service: &str) {
+    if testing_mode_from_env() {
+        tracing::warn!(
+            "{service} is running in TESTING mode ({TESTING_MODE_VAR} is set): a missing \
+             Keycloak URL and missing/static service tokens are allowed. Never set \
+             {TESTING_MODE_VAR} in production."
+        );
+    } else {
+        info!("{service} is running in production mode");
+    }
+}
 use tokio::signal;
 use tracing::{Level, error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};

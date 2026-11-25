@@ -51,7 +51,9 @@ mod tests {
     #[tokio::test]
     async fn test_auth_middleware_state_creation() {
         let jwks_cache = Arc::new(JwksCache::new(
-            "http://localhost:8080/auth/realms/test/protocol/openid-connect/certs".to_string(),
+            // Nothing listens on port 1: fetches fail at once, whatever runs on
+            // the developer machine (a busy :8080 made these wait for the timeout).
+            "http://127.0.0.1:1/realms/test/protocol/openid-connect/certs".to_string(),
             60,
         ));
 

@@ -98,6 +98,11 @@ pub struct CitadelConfig {
     /// `callback-secret` key (`CITADEL_KUBE_CALLBACK_SECRET`, default
     /// `citadel-callback-secret`, REVIEW.md rev. 2 B8).
     pub kube_callback_secret: String,
+    /// Base URL job pods use to reach Citadel's job routes, e.g.
+    /// `http://citadel.data-warehouse.svc.cluster.local:8081`
+    /// (`CITADEL_KUBE_CALLBACK_BASE_URL`). Required with the Kubernetes
+    /// executor; it replaced a hard-coded `citadel.citadel.svc` host (B19).
+    pub kube_callback_base_url: Option<String>,
     pub job_image: String,
     pub job_binary: String,
     pub job_max_duration_secs: u64,
@@ -168,6 +173,7 @@ impl Default for CitadelConfig {
             kube_inbox_pvc: None,
             kube_protected_pvc: None,
             kube_callback_secret: "citadel-callback-secret".to_string(),
+            kube_callback_base_url: None,
             job_image: "citadel:latest".to_string(),
             job_binary: "citadel-job".to_string(),
             job_max_duration_secs: 86400,
@@ -234,10 +240,7 @@ impl CitadelConfig {
             config.mongodb_inbox_collection = parse_inbox_collection(&val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_EXECUTOR") {
-            config.job_executor = match val.to_lowercase().as_str() {
-                "mock" => JobExecutorType::Mock,
-                _ => JobExecutorType::Kubernetes,
-            };
+            config.job_executor = parse_job_executor(&val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_KUBE_CONFIG_PATH") {
             config.kube_config_path = Some(PathBuf::from(val));
@@ -260,6 +263,9 @@ impl CitadelConfig {
             }
             config.kube_callback_secret = val;
         }
+        if let Ok(val) = std::env::var("CITADEL_KUBE_CALLBACK_BASE_URL") {
+            config.kube_callback_base_url = Some(val);
+        }
         if let Ok(val) = std::env::var("CITADEL_JOB_IMAGE") {
             config.job_image = val;
         }
@@ -272,20 +278,32 @@ impl CitadelConfig {
             })?;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_PARALLELISM") {
-            config.transfer_parallelism = val.parse().map_err(|_| {
-                ConfigError::InvalidValue("CITADEL_TRANSFER_PARALLELISM".to_string(), val)
-            })?;
+            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Citadel and then fail every job at startup.
+            config.transfer_parallelism =
+                parse_positive_secs("CITADEL_TRANSFER_PARALLELISM", &val)? as usize;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_CHUNK_SIZE_MB") {
-            config.transfer_chunk_size_mb = val.parse().map_err(|_| {
-                ConfigError::InvalidValue("CITADEL_TRANSFER_CHUNK_SIZE_MB".to_string(), val)
-            })?;
+            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Citadel and then fail every job at startup.
+            config.transfer_chunk_size_mb =
+                parse_positive_secs("CITADEL_TRANSFER_CHUNK_SIZE_MB", &val)? as usize;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_CALLBACK_SECRET_FILE") {
             config.job_callback_secret_file = PathBuf::from(val);
         }
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_URL") {
             config.barbican_api_url = val;
+        }
+        // A typo used to surface only as failed Barbican calls (B19).
+        if !common::config::is_http_url(&config.barbican_api_url) {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_BARBICAN_API_URL".to_string(),
+                format!(
+                    "'{}' is not an http(s) URL with a host",
+                    config.barbican_api_url
+                ),
+            ));
         }
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_RETRY_MAX") {
             config.barbican_api_retry_max = val.parse().map_err(|_| {
@@ -303,12 +321,10 @@ impl CitadelConfig {
             })?;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS") {
-            config.job_metadata_poll_interval_secs = val.parse().map_err(|_| {
-                ConfigError::InvalidValue(
-                    "CITADEL_JOB_METADATA_POLL_INTERVAL_SECS".to_string(),
-                    val,
-                )
-            })?;
+            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Citadel and then fail every job at startup.
+            config.job_metadata_poll_interval_secs =
+                parse_positive_secs("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_STATUS_POLL_INTERVAL_SECS") {
             config.job_status_poll_interval_secs = parse_job_status_poll_interval(&val)?;
@@ -318,9 +334,10 @@ impl CitadelConfig {
                 parse_positive_secs("CITADEL_JOB_CANCEL_GRACE_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS") {
-            config.progress_update_interval_secs = val.parse().map_err(|_| {
-                ConfigError::InvalidValue("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS".to_string(), val)
-            })?;
+            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Citadel and then fail every job at startup.
+            config.progress_update_interval_secs =
+                parse_positive_secs("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_QUEUE_PUBLISH_RATE_LIMIT") {
             config.queue_publish_rate_limit = val.parse().map_err(|_| {
@@ -458,6 +475,19 @@ impl CitadelConfig {
                 ));
             }
         }
+        match self.kube_callback_base_url.as_deref() {
+            Some(url) if common::config::is_http_url(url) => {}
+            other => {
+                return Err(ConfigError::InvalidValue(
+                    "CITADEL_KUBE_CALLBACK_BASE_URL".to_string(),
+                    format!(
+                        "must be the http(s) URL job pods use to reach Citadel when \
+                         CITADEL_JOB_EXECUTOR=kubernetes, got {:?}",
+                        other.unwrap_or("")
+                    ),
+                ));
+            }
+        }
         // Kubernetes reruns pods the cluster stopped (B16); only the atomic
         // transfer (temp dir + commit marker + rename) is safe to rerun.
         if !self.inbox.atomic_transfer {
@@ -578,6 +608,19 @@ pub(crate) fn parse_inbox_collection(val: &str) -> Result<String, ConfigError> {
         ));
     }
     Ok(val.to_string())
+}
+
+/// Parse `CITADEL_JOB_EXECUTOR`: `kubernetes` or `mock` (any case). Anything
+/// else used to mean Kubernetes silently (B19).
+pub(crate) fn parse_job_executor(val: &str) -> Result<JobExecutorType, ConfigError> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "kubernetes" => Ok(JobExecutorType::Kubernetes),
+        "mock" => Ok(JobExecutorType::Mock),
+        _ => Err(ConfigError::InvalidValue(
+            "CITADEL_JOB_EXECUTOR".to_string(),
+            format!("'{val}' (expected 'kubernetes' or 'mock')"),
+        )),
+    }
 }
 
 /// Parse a duration in whole seconds that must be at least 1.

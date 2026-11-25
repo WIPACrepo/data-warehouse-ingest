@@ -411,7 +411,8 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
   (audience mapper on the `barbican` client) and the `barbican` service
   account needs the `write` role.
 - `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` is a development-only alternative,
-  re-read on every refresh; it is rejected when `PRODUCTION=true`. See
+  re-read on every refresh; it is rejected in production mode (unless
+  `CI_TESTING` is set). See
   [Configuration → Citadel service token](configuration.md#citadel-service-token).
 
 > **Changed (REVIEW.md rev. 2, B3):** these 12 action endpoints used to

@@ -144,7 +144,9 @@ pub fn app_state(
     executor: std::sync::Arc<dyn citadel::jobs::executor::JobExecutor>,
 ) -> citadel::AppState {
     use std::sync::Arc;
-    let auth_cfg = common::AuthConfig::from_lookup("CITADEL", |_| None).unwrap();
+    let auth_cfg =
+        common::AuthConfig::from_lookup("CITADEL", common::test_utils::testing_mode_lookup)
+            .unwrap();
     citadel::AppState {
         config: Arc::new(config.clone()),
         auth_state: common::build_auth_state(&auth_cfg, "citadel"),

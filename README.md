@@ -248,7 +248,7 @@ prefix `{P}` = `BARBICAN` or `CITADEL`:
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `{P}_KEYCLOAK_URL` | `http://localhost:8080` | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed |
+| `{P}_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed |
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | |
 | `{P}_KEYCLOAK_CLIENT_ID` | `barbican` / `citadel` | Expected `aud`; requires a Keycloak audience mapper |
 | `{P}_REQUIRED_ROLES` | `read,write` | Must be non-empty |
@@ -256,7 +256,7 @@ prefix `{P}` = `BARBICAN` or `CITADEL`:
 | `{P}_JWKS_REFRESH_SECS` | `60` | Minimum 60 |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | Last good keys usable this long while Keycloak is unreachable; ≥ refresh interval |
 | `{P}_TOKEN_LEEWAY_MS` | `5000` | Maximum 60000 |
-| `PRODUCTION` | unset | `true` rejects the localhost Keycloak URL |
+| `CI_TESTING` | unset | Any non-empty value = testing mode (localhost Keycloak default, optional/static service tokens). Unset = production mode |
 
 Issuer is `{URL}/realms/{realm}`; JWKS is
 `{URL}/realms/{realm}/protocol/openid-connect/certs`. Malformed numbers fail
@@ -270,9 +270,9 @@ peer `{Q}`; Citadel uses `CITADEL_BARBICAN_*`, Barbican `BARBICAN_CITADEL_*`):
 |----------|-------|
 | `{P}_{Q}_CLIENT_ID` | Caller's Keycloak client; client-credentials grant at the caller's realm |
 | `{P}_{Q}_CLIENT_SECRET` | From the environment (Kubernetes: `env.valueFrom.secretKeyRef`); never logged |
-| `{P}_{Q}_SERVICE_TOKEN_FILE` | Development only; rejected with `PRODUCTION=true` |
+| `{P}_{Q}_SERVICE_TOKEN_FILE` | Testing mode only; rejected in production mode |
 
-Set ID and secret together, or the file, not both. With `PRODUCTION=true`
+Set ID and secret together, or the file, not both. In production mode
 client credentials are required. See
 [Service-to-service tokens](common/src/docs/auth.md#service-to-service-tokens).
 
@@ -303,10 +303,10 @@ Breaking configuration changes in this release:
   `CITADEL_BARBICAN_CLIENT_SECRET` (Citadel → Barbican) and
   `BARBICAN_CITADEL_CLIENT_ID` / `BARBICAN_CITADEL_CLIENT_SECRET`
   (Barbican → Citadel). Secrets are read from environment variables; in
-  Kubernetes, inject them from Secrets. With `PRODUCTION=true` they are
+  Kubernetes, inject them from Secrets. In production mode they are
   required, and both services fail startup if they are missing.
 - **`BARBICAN_CITADEL_SERVICE_TOKEN_FILE` is now development-only** and is
-  rejected at startup when `PRODUCTION=true`.
+  rejected at startup in production mode.
 - **Keycloak setup.** Add audience mappers so each caller's token contains the
   peer's client ID in `aud` (`citadel` client → `barbican`, `barbican` client
   → `citadel`), and grant the `barbican` service account a Citadel client role
@@ -334,6 +334,15 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Production mode by default; `PRODUCTION` removed.** Services run in
+  production mode unless `CI_TESTING` is set (any non-empty value), which
+  allows a missing Keycloak URL (localhost default) and missing/static
+  service tokens. `*_KEYCLOAK_URL` is therefore required in deployments. Also
+  new startup errors: empty realm/client ID, unknown `*_ALLOWED_ALGORITHMS`,
+  malformed service URLs, `0` for Citadel's transfer/interval settings, an
+  unknown `CITADEL_JOB_EXECUTOR`, and (Kubernetes executor) a missing
+  `CITADEL_KUBE_CALLBACK_BASE_URL` (replaces the hard-coded
+  `citadel.citadel.svc` callback host).
 - **Kubernetes >= 1.26; no retry of failed runs.** Jobs use
   `backoffLimit: 0` with a `podFailurePolicy`: a pod stopped by the cluster
   (drain, eviction, preemption, node loss) is replaced and the job continues

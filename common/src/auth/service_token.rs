@@ -83,7 +83,7 @@ impl ServiceTokenSource {
     }
 
     /// Parse `{prefix}_{peer}_CLIENT_ID` / `_CLIENT_SECRET` /
-    /// `_SERVICE_TOKEN_FILE` (and the global `PRODUCTION` flag).
+    /// `_SERVICE_TOKEN_FILE` (and the global `CI_TESTING` flag).
     ///
     /// - client ID + secret → [`ServiceTokenSource::ClientCredentials`]
     ///   (token URL from `auth`, i.e. the caller's own Keycloak realm);
@@ -92,7 +92,8 @@ impl ServiceTokenSource {
     ///   production, where it is an error.
     ///
     /// Errors: both modes set; an ID without a secret or vice versa; empty
-    /// values; static-file mode or nothing configured when `PRODUCTION=true`.
+    /// values; static-file mode or nothing configured, unless `CI_TESTING` is set
+    /// (testing mode).
     pub fn from_lookup<F>(
         prefix: &str,
         peer: &str,
@@ -104,7 +105,8 @@ impl ServiceTokenSource {
     {
         let var = |suffix: &str| format!("{prefix}_{peer}_{suffix}");
         let get = |suffix: &str| lookup(&var(suffix)).filter(|v| !v.trim().is_empty());
-        let production = lookup("PRODUCTION").is_some_and(|v| v == "true");
+        // Production unless CI_TESTING is set (B19).
+        let production = !crate::config::is_testing_mode(&lookup);
 
         let client_id = get("CLIENT_ID");
         let client_secret = get("CLIENT_SECRET");
@@ -142,14 +144,14 @@ impl ServiceTokenSource {
                 client_secret,
             })),
             (None, Some(_)) if production => Err(ConfigError::InvalidValue(format!(
-                "{} (static token) is for development only; use {}/{} when PRODUCTION=true",
+                "{} (static token) is for development only; use {}/{} (or set CI_TESTING outside production)",
                 var("SERVICE_TOKEN_FILE"),
                 var("CLIENT_ID"),
                 var("CLIENT_SECRET")
             ))),
             (None, Some(path)) => Ok(Some(Self::StaticFile(PathBuf::from(path)))),
             (None, None) if production => Err(ConfigError::InvalidValue(format!(
-                "{}/{} must be set when PRODUCTION=true",
+                "{}/{} must be set (optional only when CI_TESTING is set)",
                 var("CLIENT_ID"),
                 var("CLIENT_SECRET")
             ))),

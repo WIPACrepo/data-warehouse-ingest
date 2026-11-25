@@ -86,6 +86,12 @@ impl KubernetesExecutor {
         };
         let inbox_pvc = pvc(&config.kube_inbox_pvc, "CITADEL_KUBE_INBOX_PVC")?;
         let protected_pvc = pvc(&config.kube_protected_pvc, "CITADEL_KUBE_PROTECTED_PVC")?;
+        // Where job pods reach Citadel (B19; was a hard-coded
+        // `citadel.citadel.svc` host). Required at startup too.
+        let callback_base = pvc(
+            &config.kube_callback_base_url,
+            "CITADEL_KUBE_CALLBACK_BASE_URL",
+        )?;
 
         let job_type_str = match &job.job_type {
             crate::jobs::types::JobType::PublishInbox { .. } => "publish_inbox",
@@ -135,8 +141,8 @@ impl KubernetesExecutor {
             EnvVar {
                 name: "CITADEL_CALLBACK_URL".to_string(),
                 value: Some(format!(
-                    "http://citadel.citadel.svc.cluster.local:{}/api/v1/job/callback",
-                    config.bind_address.split(':').nth(1).unwrap_or("8081")
+                    "{}/api/v1/job/callback",
+                    callback_base.trim_end_matches('/')
                 )),
                 value_from: None,
             },
@@ -673,6 +679,7 @@ pub(crate) mod storage_tests {
     /// A Kubernetes-ready config: PVCs set, absolute base paths.
     pub(crate) fn storage_config() -> CitadelConfig {
         CitadelConfig {
+            kube_callback_base_url: Some("http://citadel.dw.svc.cluster.local:8081/".into()),
             inbox_base_path: "/srv/inboxes".into(),
             protected_base_path: "/srv/warehouse".into(),
             kube_inbox_pvc: Some("inbox-pvc".to_string()),
@@ -858,6 +865,17 @@ pub(crate) mod storage_tests {
         assert_eq!(
             (codes.operator.as_str(), codes.values.clone()),
             ("NotIn", vec![0])
+        );
+    }
+
+    /// B19: the job callback URL comes from CITADEL_KUBE_CALLBACK_BASE_URL.
+    #[test]
+    fn test_callback_url_uses_configured_base() {
+        let id = ObjectId::new();
+        let env = env(&pod(&storage_config(), publish(id, "/a"), id));
+        assert_eq!(
+            env["CITADEL_CALLBACK_URL"],
+            "http://citadel.dw.svc.cluster.local:8081/api/v1/job/callback"
         );
     }
 

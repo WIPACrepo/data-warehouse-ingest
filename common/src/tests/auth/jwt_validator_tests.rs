@@ -16,7 +16,9 @@ mod tests {
         // We can't easily test this without a real token, but we can verify
         // the validator structure exists
         let jwks_cache = Arc::new(JwksCache::new(
-            "http://localhost:8080/auth/realms/test/protocol/openid-connect/certs".to_string(),
+            // Nothing listens on port 1: fetches fail at once, whatever runs on
+            // the developer machine (a busy :8080 made these wait for the timeout).
+            "http://127.0.0.1:1/realms/test/protocol/openid-connect/certs".to_string(),
             60,
         ));
 
@@ -38,7 +40,9 @@ mod tests {
     #[test]
     fn test_validator_structure() {
         let jwks_cache = Arc::new(JwksCache::new(
-            "http://localhost:8080/auth/realms/test/protocol/openid-connect/certs".to_string(),
+            // Nothing listens on port 1: fetches fail at once, whatever runs on
+            // the developer machine (a busy :8080 made these wait for the timeout).
+            "http://127.0.0.1:1/realms/test/protocol/openid-connect/certs".to_string(),
             60,
         ));
 
@@ -61,7 +65,9 @@ mod tests {
     #[tokio::test]
     async fn test_jwks_cache_initialization() {
         let jwks_cache = JwksCache::new(
-            "http://localhost:8080/auth/realms/test/protocol/openid-connect/certs".to_string(),
+            // Nothing listens on port 1: fetches fail at once, whatever runs on
+            // the developer machine (a busy :8080 made these wait for the timeout).
+            "http://127.0.0.1:1/realms/test/protocol/openid-connect/certs".to_string(),
             60,
         );
 
@@ -74,7 +80,9 @@ mod tests {
     #[tokio::test]
     async fn test_jwks_cache_handles_fetch_failure() {
         let jwks_cache = JwksCache::new(
-            "http://invalid-hostname-that-does-not-exist/auth/realms/test".to_string(),
+            // A closed local port: fails at once (an unknown host name can wait
+            // for DNS until the fetch timeout in some environments).
+            "http://127.0.0.1:1/realms/test/protocol/openid-connect/certs".to_string(),
             60,
         );
 

@@ -83,12 +83,11 @@ with status 1 before MongoDB is contacted.
 
 ## Required Configuration
 
-No variable is strictly required for local development: every setting has a
-default, and without a Citadel service token Barbican starts with a warning
-(its calls to Citadel are then rejected). In production (`PRODUCTION=true`):
+Barbican runs in **production mode** unless `CI_TESTING` is set to a
+non-empty value ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)). In production mode:
 
-- `BARBICAN_KEYCLOAK_URL` **must** be set to a non-default value — the
-  `http://localhost:8080` default is rejected at startup;
+- `BARBICAN_KEYCLOAK_URL` **must** be set (it has no default; testing mode
+  uses `http://localhost:8080`);
 - `BARBICAN_CITADEL_CLIENT_ID` and `BARBICAN_CITADEL_CLIENT_SECRET` **must**
   be set (static-file mode and no token are both rejected).
 
@@ -175,7 +174,7 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BARBICAN_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak base URL **including any path prefix** (legacy Keycloak < 17 needs `.../auth`). A trailing `/` is trimmed. Rejected when `PRODUCTION=true` and left at the default |
+| `BARBICAN_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17 needs `.../auth`). Must be an `http(s)` URL; a trailing `/` is trimmed |
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` claim. Keycloak only puts the client ID in `aud` when an **audience mapper** is configured on the client |
 | `BARBICAN_REQUIRED_ROLES` | `read,write` | Comma-separated roles accepted on external routes (any one grants access; `admin` always passes). Must name at least one role |
@@ -183,7 +182,7 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval in seconds (minimum `60`) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` in milliseconds (maximum `60000`) |
-| `PRODUCTION` *(global, unprefixed)* | unset | When `true`, the localhost default `BARBICAN_KEYCLOAK_URL` is rejected, and Citadel client credentials become mandatory (see [Citadel service token](#citadel-service-token)) |
+| `CI_TESTING` *(global, unprefixed)* | unset | Any non-empty value selects testing mode: `BARBICAN_KEYCLOAK_URL` may be unset and the Citadel service token may be missing or a static file. Unset = production mode ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
 
 > **Removed variables.** `BARBICAN_KEYCLOAK_CLIENT_SECRET` no longer exists
 > (it was required at startup but never used — validation is JWKS-based).
@@ -208,7 +207,9 @@ status 1) when:
 - `BARBICAN_REQUIRED_ROLES` is empty;
 - `BARBICAN_ALLOWED_ALGORITHMS` is empty or contains `HS*` / `none`;
 - `BARBICAN_JWKS_REFRESH_SECS` < 60, `BARBICAN_JWKS_MAX_STALE_SECS` < `BARBICAN_JWKS_REFRESH_SECS`, or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
-- `PRODUCTION=true` and `BARBICAN_KEYCLOAK_URL` is the localhost default.
+- `BARBICAN_KEYCLOAK_URL` is unset in production mode, or is not an `http(s)` URL;
+- `BARBICAN_KEYCLOAK_REALM` / `BARBICAN_KEYCLOAK_CLIENT_ID` is empty, or `BARBICAN_ALLOWED_ALGORITHMS` names an unsupported algorithm;
+- `BARBICAN_CITADEL_API_URL` is not an `http(s)` URL.
 
 > There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints
 > require the Barbican client role `citadel` (or `admin`), fixed in code as
@@ -245,9 +246,8 @@ BARBICAN_JWKS_REFRESH_SECS=60
 BARBICAN_TOKEN_LEEWAY_MS=5000
 ```
 
-**Production:**
+**Production** (`CI_TESTING` unset):
 ```bash
-PRODUCTION=true
 BARBICAN_KEYCLOAK_URL=https://auth.example.com
 BARBICAN_KEYCLOAK_REALM=data-warehouse-prod
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-service
@@ -316,9 +316,9 @@ Startup errors (exit 1):
 
 - client ID without secret, or secret without ID (empty values count as unset);
 - both client credentials and `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` set;
-- `PRODUCTION=true` with static-file mode, or with nothing configured.
+- production mode (`CI_TESTING` unset) with static-file mode, or with nothing configured.
 
-With nothing configured and `PRODUCTION` not `true`, Barbican logs a warning
+With nothing configured in testing mode, Barbican logs a warning
 and sends no `Authorization` header (Citadel rejects those calls).
 
 ```yaml
@@ -350,9 +350,8 @@ BARBICAN_CITADEL_API_RETRY_MAX=5
 BARBICAN_CITADEL_SERVICE_TOKEN_FILE=./dev/citadel.jwt   # dev-only static token
 ```
 
-**Production:**
+**Production** (`CI_TESTING` unset):
 ```bash
-PRODUCTION=true
 BARBICAN_CITADEL_API_URL=http://citadel.data-warehouse.svc.cluster.local:8081
 BARBICAN_CITADEL_API_TIMEOUT_SECS=30
 BARBICAN_CITADEL_API_RETRY_MAX=3
@@ -539,8 +538,7 @@ BARBICAN_MONGODB_URI=mongodb://mongo1:27017,mongo2:27017,mongo3:27017/?replicaSe
 BARBICAN_MONGODB_DATABASE=data_warehouse
 BARBICAN_MONGODB_INBOX_COLLECTION=inboxes
 
-# Keycloak (PRODUCTION=true rejects the localhost default URL)
-PRODUCTION=true
+# Keycloak (required in production mode; CI_TESTING must not be set)
 BARBICAN_KEYCLOAK_URL=https://auth.example.com
 BARBICAN_KEYCLOAK_REALM=data-warehouse-prod
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-service

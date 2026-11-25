@@ -10,13 +10,21 @@ mod tests {
     use crate::auth::error::ConfigError;
     use std::collections::{HashMap, HashSet};
 
-    /// Build a lookup closure over a fixed set of variables.
-    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    /// Lookup over a fixed set of variables, in **production** mode.
+    fn prod_lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
         let map: HashMap<String, String> = vars
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    /// Lookup over a fixed set of variables, in **testing** mode
+    /// (`CI_TESTING=1`), so the Keycloak URL may be left unset.
+    fn lookup(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let mut all = vars.to_vec();
+        all.push(("CI_TESTING", "1"));
+        prod_lookup(&all)
     }
 
     fn base_config() -> AuthConfig {
@@ -112,18 +120,72 @@ mod tests {
         assert!(err.to_string().contains("BARBICAN_REQUIRED_ROLES"), "{err}");
     }
 
+    /// B19: production is the default; there the Keycloak URL is required
+    /// (the localhost default used to apply everywhere).
     #[test]
-    fn test_from_lookup_rejects_localhost_in_production() {
-        let err =
-            AuthConfig::from_lookup("BARBICAN", lookup(&[("PRODUCTION", "true")])).unwrap_err();
-        assert!(err.to_string().contains("BARBICAN_KEYCLOAK_URL"), "{err}");
+    fn test_production_requires_keycloak_url() {
+        for vars in [
+            &[][..],
+            &[("BARBICAN_KEYCLOAK_URL", " ")][..],
+            &[("CI_TESTING", "")][..],
+        ] {
+            let err = AuthConfig::from_lookup("BARBICAN", prod_lookup(vars)).unwrap_err();
+            assert!(
+                err.to_string().contains("BARBICAN_KEYCLOAK_URL"),
+                "{vars:?}: {err}"
+            );
+        }
+        // An explicit URL is accepted, localhost included (sidecar, port-forward).
+        let config = AuthConfig::from_lookup(
+            "BARBICAN",
+            prod_lookup(&[("BARBICAN_KEYCLOAK_URL", "http://localhost:8080")]),
+        )
+        .unwrap();
+        assert_eq!(config.keycloak_url, "http://localhost:8080");
     }
 
+    /// B19: `PRODUCTION` is no longer read; only `CI_TESTING` changes the mode.
     #[test]
-    fn test_validate_accepts_localhost_in_non_production() {
-        let mut config = base_config();
-        config.keycloak_url = "http://localhost:8080".to_string();
-        assert!(config.validate_with(false, "X").is_ok());
+    fn test_production_variable_is_ignored() {
+        assert!(AuthConfig::from_lookup("X", prod_lookup(&[("PRODUCTION", "false")])).is_err());
+    }
+
+    /// B19: the URL must parse as http(s) with a host, in both modes.
+    #[test]
+    fn test_keycloak_url_must_be_http_url() {
+        for bad in [
+            "keycloak:8080",
+            "ftp://kc.example.com",
+            "http://",
+            "not a url",
+        ] {
+            let err = AuthConfig::from_lookup("X", lookup(&[("X_KEYCLOAK_URL", bad)])).unwrap_err();
+            assert!(err.to_string().contains("X_KEYCLOAK_URL"), "{bad}: {err}");
+        }
+    }
+
+    /// B19: empty realm or client id is a startup error.
+    #[test]
+    fn test_empty_realm_or_client_id_rejected() {
+        for var in ["X_KEYCLOAK_REALM", "X_KEYCLOAK_CLIENT_ID"] {
+            let err = AuthConfig::from_lookup("X", lookup(&[(var, " ")])).unwrap_err();
+            assert!(err.to_string().contains(var), "{var}: {err}");
+        }
+    }
+
+    /// B19: unknown algorithm names are rejected at startup.
+    #[test]
+    fn test_unknown_algorithm_rejected() {
+        let err = AuthConfig::from_lookup("X", lookup(&[("X_ALLOWED_ALGORITHMS", "RS256,RS265")]))
+            .unwrap_err();
+        assert!(err.to_string().contains("RS265"), "{err}");
+        assert!(
+            AuthConfig::from_lookup(
+                "X",
+                lookup(&[("X_ALLOWED_ALGORITHMS", "RS512,ES256,EdDSA")])
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -131,7 +193,7 @@ mod tests {
         let mut config = base_config();
         config.allowed_algorithms = HashSet::new();
         assert!(matches!(
-            config.validate_with(false, "X"),
+            config.validate_with("X"),
             Err(ConfigError::InvalidValue(_))
         ));
     }
@@ -141,7 +203,7 @@ mod tests {
         let mut config = base_config();
         config.allowed_algorithms = ["HS256".to_string()].into_iter().collect();
         assert!(matches!(
-            config.validate_with(false, "X"),
+            config.validate_with("X"),
             Err(ConfigError::InvalidValue(_))
         ));
     }
@@ -151,7 +213,7 @@ mod tests {
         let mut config = base_config();
         config.allowed_algorithms = ["none".to_string()].into_iter().collect();
         assert!(matches!(
-            config.validate_with(false, "X"),
+            config.validate_with("X"),
             Err(ConfigError::InvalidValue(_))
         ));
     }
@@ -161,7 +223,7 @@ mod tests {
         let mut config = base_config();
         config.jwks_refresh_secs = 30;
         assert!(matches!(
-            config.validate_with(false, "X"),
+            config.validate_with("X"),
             Err(ConfigError::InvalidValue(_))
         ));
     }
@@ -171,7 +233,7 @@ mod tests {
         let mut config = base_config();
         config.leeway_ms = 70000;
         assert!(matches!(
-            config.validate_with(false, "X"),
+            config.validate_with("X"),
             Err(ConfigError::InvalidValue(_))
         ));
     }

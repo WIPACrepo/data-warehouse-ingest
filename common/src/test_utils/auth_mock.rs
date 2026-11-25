@@ -287,3 +287,10 @@ pub async fn start_test_keycloak(realm: &str) -> TestKeycloak {
         handle,
     }
 }
+
+/// A variable lookup with only `CI_TESTING=1` set: testing mode, where the
+/// Keycloak URL may be left at its localhost default (B19). For tests that
+/// build an `AuthConfig` from an otherwise empty environment.
+pub fn testing_mode_lookup(name: &str) -> Option<String> {
+    (name == crate::config::TESTING_MODE_VAR).then(|| "1".to_string())
+}

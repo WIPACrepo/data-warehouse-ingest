@@ -340,7 +340,7 @@ BARBICAN_CITADEL_CLIENT_SECRET=...  # env var; in Kubernetes via env.valueFrom.s
 - Rotating the secret requires a pod restart.
 - `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` (a pre-issued JWT, re-read on every
   refresh) is a development-only alternative; it is rejected when
-  `PRODUCTION=true`, as is configuring neither mode. Setting both modes, or
+  production mode (i.e. unless `CI_TESTING` is set), as is configuring neither mode. Setting both modes, or
   an ID without a secret (or vice versa), is a startup error.
 
 > **Changed:** previously `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` was read once
@@ -505,8 +505,8 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` (maximum 60000) |
-| `PRODUCTION` *(global)* | unset | `true` rejects the localhost default `BARBICAN_KEYCLOAK_URL` and requires `BARBICAN_CITADEL_CLIENT_ID`/`_CLIENT_SECRET` |
-| `BARBICAN_CITADEL_CLIENT_ID` / `BARBICAN_CITADEL_CLIENT_SECRET` | *(unset)* | Barbican → Citadel service-account credentials (read by `ServiceTokenSource::from_env`, not `AuthConfig`); required when `PRODUCTION=true` |
+| `CI_TESTING` *(global)* | unset | Any non-empty value selects testing mode: `BARBICAN_KEYCLOAK_URL` may be unset (localhost default) and the Citadel service token may be missing or a static file. Unset = production mode ([details](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
+| `BARBICAN_CITADEL_CLIENT_ID` / `BARBICAN_CITADEL_CLIENT_SECRET` | *(unset)* | Barbican → Citadel service-account credentials (read by `ServiceTokenSource::from_env`, not `AuthConfig`); required in production mode |
 | `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` | *(unset)* | Development-only static Citadel token, re-read on every refresh |
 
 Malformed numbers are a startup error naming the variable. Derived values:
@@ -529,7 +529,6 @@ issuer `{URL}/realms/{realm}`, JWKS `{URL}/realms/{realm}/protocol/openid-connec
 export BARBICAN_KEYCLOAK_URL="https://auth.example.com"
 export BARBICAN_KEYCLOAK_REALM="data-warehouse"
 export BARBICAN_KEYCLOAK_CLIENT_ID="barbican-service"
-export PRODUCTION="true"
 
 # JWT Validation
 export BARBICAN_ALLOWED_ALGORITHMS="RS256,RS384"

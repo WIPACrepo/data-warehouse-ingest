@@ -543,6 +543,12 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Limits**: the mock executor does not rerun (an interrupted mock job is settled by the poller); a pod stopped without the `DisruptionTarget` condition (e.g. a plain `kubectl delete pod`) fails the Job (rule 2) and the poller settles it.
 
+### 21. Production Mode by Default; Strict Configuration
+
+**Decision**: services run in production mode unless `CI_TESTING` is set to a non-empty value (`common::config::is_testing_mode`). Testing mode only allows a missing Keycloak URL (localhost default) and missing/static service tokens; every other check applies in both modes. Startup also rejects: an unparseable Keycloak or peer-service URL, empty realm/client ID, unsupported algorithm names, `0` for transfer and interval settings, an unknown executor name, and (Kubernetes) a missing `CITADEL_KUBE_CALLBACK_BASE_URL`.
+
+**Rationale** (REVIEW.md rev. 2, B19): production checks were opt-in through `PRODUCTION=true` (exact string), so forgetting or mistyping it disabled them silently. The localhost check matched only the exact default URL; requiring the URL in production replaces it without guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel accepted values its job pods reject, so every job failed; the job callback host was hard-coded to `citadel.citadel.svc`.
+
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
 ---

@@ -12,8 +12,25 @@ use std::sync::Arc;
 use crate::auth::error::ConfigError;
 use crate::auth::{AuthMiddlewareState, JwksCache, JwtValidator};
 
-/// Default Keycloak base URL (development only; rejected when `PRODUCTION=true`).
+/// Keycloak URL used when `{P}_KEYCLOAK_URL` is unset — **testing mode only**
+/// (`CI_TESTING`); in production the variable is required (B19).
 pub const DEFAULT_KEYCLOAK_URL: &str = "http://localhost:8080";
+
+/// Token signing algorithms `JwksCache::get_decoding_key` supports.
+pub const SUPPORTED_ALGORITHMS: [&str; 6] = ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"];
+
+/// Check that `value` is an absolute `http`/`https` URL with a host; the
+/// error names `var` (B19).
+pub fn check_http_url(var: &str, value: &str) -> Result<(), ConfigError> {
+    if crate::config::is_http_url(value) {
+        Ok(())
+    } else {
+        Err(ConfigError::InvalidValue(format!(
+            "{var} must be an http(s) URL with a host, got '{value}'"
+        )))
+    }
+}
+
 /// Default Keycloak realm.
 pub const DEFAULT_KEYCLOAK_REALM: &str = "data-warehouse";
 /// Default required roles (any one grants access; `admin` always passes).
@@ -59,7 +76,8 @@ impl AuthConfig {
     /// Reads `{prefix}_KEYCLOAK_URL`, `{prefix}_KEYCLOAK_REALM`,
     /// `{prefix}_KEYCLOAK_CLIENT_ID`, `{prefix}_REQUIRED_ROLES`,
     /// `{prefix}_ALLOWED_ALGORITHMS`, `{prefix}_JWKS_REFRESH_SECS`,
-    /// `{prefix}_TOKEN_LEEWAY_MS`, plus the global `PRODUCTION` flag.
+    /// `{prefix}_TOKEN_LEEWAY_MS`, plus the global `CI_TESTING` flag
+    /// (`crate::config::is_testing_mode`).
     pub fn from_lookup<F>(prefix: &str, lookup: F) -> Result<Self, ConfigError>
     where
         F: Fn(&str) -> Option<String>,
@@ -79,10 +97,25 @@ impl AuthConfig {
             }
         };
 
-        let keycloak_url = get("KEYCLOAK_URL")
-            .unwrap_or_else(|| DEFAULT_KEYCLOAK_URL.to_string())
-            .trim_end_matches('/')
-            .to_string();
+        let testing = crate::config::is_testing_mode(&lookup);
+        // Production requires an explicit Keycloak URL; the localhost default
+        // is for testing mode only (B19). An unset URL used to fall back to
+        // localhost everywhere, which fails at the first token instead of at
+        // startup.
+        let keycloak_url = match get("KEYCLOAK_URL").filter(|v| !v.trim().is_empty()) {
+            Some(url) => url,
+            None if testing => DEFAULT_KEYCLOAK_URL.to_string(),
+            None => {
+                return Err(ConfigError::InvalidValue(format!(
+                    "{} must be set (the localhost default applies only when {} is set)",
+                    var("KEYCLOAK_URL"),
+                    crate::config::TESTING_MODE_VAR
+                )));
+            }
+        }
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
         let keycloak_realm =
             get("KEYCLOAK_REALM").unwrap_or_else(|| DEFAULT_KEYCLOAK_REALM.to_string());
         // Default audience is the service's own name (e.g. "barbican").
@@ -122,24 +155,28 @@ impl AuthConfig {
             leeway_ms,
         };
 
-        let production = lookup("PRODUCTION").is_some_and(|v| v == "true");
-        config.validate_with(production, prefix)?;
+        config.validate_with(prefix)?;
         Ok(config)
     }
 
-    /// Validate using the process-wide `PRODUCTION` flag.
+    /// Validate a config (also one built in code).
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let production = std::env::var("PRODUCTION").is_ok_and(|v| v == "true");
-        self.validate_with(production, "<SERVICE>")
+        self.validate_with("<SERVICE>")
     }
 
     /// Validate; `prefix` is only used to name variables in error messages.
-    pub fn validate_with(&self, production: bool, prefix: &str) -> Result<(), ConfigError> {
-        if production && self.keycloak_url == DEFAULT_KEYCLOAK_URL {
-            return Err(ConfigError::InvalidValue(format!(
-                "{}_KEYCLOAK_URL must not use localhost in production",
-                prefix
-            )));
+    /// These rules apply in production and testing mode alike (B19).
+    pub fn validate_with(&self, prefix: &str) -> Result<(), ConfigError> {
+        check_http_url(&format!("{prefix}_KEYCLOAK_URL"), &self.keycloak_url)?;
+        for (name, value) in [
+            ("KEYCLOAK_REALM", &self.keycloak_realm),
+            ("KEYCLOAK_CLIENT_ID", &self.keycloak_client_id),
+        ] {
+            if value.trim().is_empty() {
+                return Err(ConfigError::InvalidValue(format!(
+                    "{prefix}_{name} must not be empty"
+                )));
+            }
         }
 
         if self.allowed_algorithms.is_empty() {
@@ -155,6 +192,16 @@ impl AuthConfig {
                 return Err(ConfigError::InvalidValue(format!(
                     "{}_ALLOWED_ALGORITHMS: symmetric algorithm '{}' not allowed",
                     prefix, alg
+                )));
+            }
+            // Only algorithms the JWKS cache can build keys for (B19); a typo
+            // such as `RS265` used to surface only when tokens arrived.
+            if !SUPPORTED_ALGORITHMS.contains(&alg.as_str()) {
+                return Err(ConfigError::InvalidValue(format!(
+                    "{}_ALLOWED_ALGORITHMS: unknown algorithm '{}' (supported: {})",
+                    prefix,
+                    alg,
+                    SUPPORTED_ALGORITHMS.join(", ")
                 )));
             }
         }

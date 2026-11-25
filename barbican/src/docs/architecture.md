@@ -315,7 +315,7 @@ wraps it in an `Arc<ServiceTokenProvider>` passed to `CitadelClient::new`.
 - A secret in an environment variable maps directly to a Kubernetes Secret
   (`env.valueFrom.secretKeyRef`); rotation is a pod restart.
 - The static token file remains for development only (re-read on every
-  refresh) and is rejected when `PRODUCTION=true`.
+  refresh) and is rejected in production mode (unless `CI_TESTING` is set).
 
 See [Configuration](configuration.md#citadel-service-token).
 

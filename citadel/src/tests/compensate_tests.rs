@@ -11,7 +11,8 @@ use crate::handlers::compensate::{Operation, codes, compensate};
 use crate::integrations::barbican::MockInboxTransitioner;
 
 fn auth_state() -> Arc<common::AuthMiddlewareState> {
-    let cfg = common::AuthConfig::from_lookup("CITADEL", |_| None).unwrap();
+    let cfg = common::AuthConfig::from_lookup("CITADEL", common::test_utils::testing_mode_lookup)
+        .unwrap();
     common::build_auth_state(&cfg, "citadel")
 }
 

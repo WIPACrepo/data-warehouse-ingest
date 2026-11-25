@@ -91,6 +91,16 @@ impl Config {
         if let Some(v) = lookup("BARBICAN_PROMETHEUS_PORT") {
             config.prometheus_port = parse("BARBICAN_PROMETHEUS_PORT", v)?;
         }
+        // A typo used to surface only as failed Citadel calls (B19).
+        if !common::config::is_http_url(&config.citadel_api_url) {
+            return Err(ConfigError::InvalidValue(
+                "BARBICAN_CITADEL_API_URL".to_string(),
+                format!(
+                    "'{}' is not an http(s) URL with a host",
+                    config.citadel_api_url
+                ),
+            ));
+        }
         Ok(config)
     }
 }

@@ -57,3 +57,16 @@ fn test_default_ignores_environment() {
     assert_eq!(d.bind_address, "127.0.0.1:8080");
     assert_eq!(d.mongodb_database, "data_warehouse");
 }
+
+/// B19: the Citadel URL must parse; a typo used to surface only as failed
+/// Citadel calls.
+#[test]
+fn test_citadel_api_url_must_be_http_url() {
+    for bad in ["citadel:8081", "ftp://citadel", ""] {
+        let err = load(&[("BARBICAN_CITADEL_API_URL", bad)]).unwrap_err();
+        assert!(
+            err.to_string().contains("BARBICAN_CITADEL_API_URL"),
+            "{bad}: {err}"
+        );
+    }
+}

@@ -27,6 +27,7 @@ use citadel::{AppState, AuthConfig, build_auth_state};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // P1.2: Initialize logging via common
     common::logging_setup(env!("CARGO_CRATE_NAME"));
+    common::config::log_run_mode("Citadel");
 
     // Create shutdown signal early so Ctrl+C works during startup
     let shutdown_fut = common::shutdown_signal();

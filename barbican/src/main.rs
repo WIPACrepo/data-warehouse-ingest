@@ -7,6 +7,7 @@ use tracing::error;
 #[tokio::main]
 async fn main() {
     logging_setup(env!("CARGO_CRATE_NAME"));
+    common::config::log_run_mode("Barbican");
 
     // Create shutdown signal early so Ctrl+C works during startup
     let shutdown_fut = shutdown_signal();

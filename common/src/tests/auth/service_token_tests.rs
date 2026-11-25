@@ -15,13 +15,21 @@ mod config_tests {
         .unwrap()
     }
 
-    fn parse(vars: &[(&str, &str)]) -> Result<Option<ServiceTokenSource>, String> {
+    /// Parse in **production** mode (the default).
+    fn parse_prod(vars: &[(&str, &str)]) -> Result<Option<ServiceTokenSource>, String> {
         let map: HashMap<String, String> = vars
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         ServiceTokenSource::from_lookup("CITADEL", "BARBICAN", &auth(), |n| map.get(n).cloned())
             .map_err(|e| e.to_string())
+    }
+
+    /// Parse in **testing** mode (`CI_TESTING=1`).
+    fn parse(vars: &[(&str, &str)]) -> Result<Option<ServiceTokenSource>, String> {
+        let mut all = vars.to_vec();
+        all.push(("CI_TESTING", "1"));
+        parse_prod(&all)
     }
 
     #[test]
@@ -43,13 +51,13 @@ mod config_tests {
     }
 
     #[test]
-    fn test_nothing_configured_is_none_outside_production() {
+    fn test_nothing_configured_is_none_in_testing_mode() {
         assert_eq!(parse(&[]).unwrap(), None);
     }
 
     #[test]
     fn test_nothing_configured_is_error_in_production() {
-        let err = parse(&[("PRODUCTION", "true")]).unwrap_err();
+        let err = parse_prod(&[]).unwrap_err();
         assert!(err.contains("CITADEL_BARBICAN_CLIENT_ID"), "{err}");
     }
 
@@ -77,15 +85,13 @@ mod config_tests {
     }
 
     #[test]
-    fn test_static_file_allowed_in_dev_rejected_in_production() {
+    fn test_static_file_allowed_in_testing_rejected_in_production() {
         let file = [("CITADEL_BARBICAN_SERVICE_TOKEN_FILE", "/tmp/t")];
         assert!(matches!(
             parse(&file).unwrap(),
             Some(ServiceTokenSource::StaticFile(_))
         ));
-        let mut prod = file.to_vec();
-        prod.push(("PRODUCTION", "true"));
-        assert!(parse(&prod).unwrap_err().contains("development only"));
+        assert!(parse_prod(&file).unwrap_err().contains("development only"));
     }
 
     #[test]

@@ -1717,7 +1717,8 @@ mod progress_wiring_tests {
 #[cfg(test)]
 mod config_tests {
     use crate::config::{
-        CitadelConfig, parse_inbox_collection, parse_job_status_poll_interval, parse_positive_secs,
+        CitadelConfig, JobExecutorType, parse_inbox_collection, parse_job_executor,
+        parse_job_status_poll_interval, parse_positive_secs,
     };
 
     #[test]
@@ -1758,20 +1759,34 @@ mod config_tests {
     /// paths; the mock executor needs neither.
     #[test]
     fn test_validate_job_storage() {
-        use crate::config::JobExecutorType;
         let ready = CitadelConfig {
             job_executor: JobExecutorType::Kubernetes,
             inbox_base_path: "/srv/inboxes".into(),
             protected_base_path: "/srv/warehouse".into(),
             kube_inbox_pvc: Some("inbox-pvc".into()),
             kube_protected_pvc: Some("warehouse-pvc".into()),
+            kube_callback_base_url: Some("http://citadel.dw.svc:8081".into()),
             ..CitadelConfig::default()
         };
         assert!(ready.validate_job_storage().is_ok());
 
         let mut non_atomic = ready.clone();
         non_atomic.inbox.atomic_transfer = false;
-        let cases: [(&str, CitadelConfig); 5] = [
+        let cases: [(&str, CitadelConfig); 7] = [
+            (
+                "CITADEL_KUBE_CALLBACK_BASE_URL",
+                CitadelConfig {
+                    kube_callback_base_url: None,
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_KUBE_CALLBACK_BASE_URL",
+                CitadelConfig {
+                    kube_callback_base_url: Some("citadel:8081".into()),
+                    ..ready.clone()
+                },
+            ),
             ("CITADEL_INBOX_ATOMIC_TRANSFER", non_atomic),
             (
                 "CITADEL_KUBE_INBOX_PVC",
@@ -1813,6 +1828,24 @@ mod config_tests {
             ..CitadelConfig::default()
         };
         assert!(mock.validate_job_storage().is_ok());
+    }
+
+    /// B19: the executor name is checked; anything else used to mean
+    /// Kubernetes silently.
+    #[test]
+    fn test_job_executor_parse() {
+        assert_eq!(
+            parse_job_executor("kubernetes").unwrap(),
+            JobExecutorType::Kubernetes
+        );
+        assert_eq!(parse_job_executor(" Mock ").unwrap(), JobExecutorType::Mock);
+        for bad in ["", "k8s", "local"] {
+            let err = parse_job_executor(bad).unwrap_err();
+            assert!(
+                err.to_string().contains("CITADEL_JOB_EXECUTOR"),
+                "{bad}: {err}"
+            );
+        }
     }
 
     /// B11: the cancel grace period defaults to 60 s and must be >= 1.

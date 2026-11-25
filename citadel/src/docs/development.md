@@ -112,9 +112,12 @@ target/
 
 ### Environment Setup
 
-Set `CITADEL_JOB_EXECUTOR=mock` so no Kubernetes cluster is required:
+Set `CITADEL_JOB_EXECUTOR=mock` so no Kubernetes cluster is required, and
+`CI_TESTING=1` for testing mode (Citadel runs in production mode otherwise,
+which requires a Keycloak URL and Barbican client credentials):
 
 ```bash
+export CI_TESTING=1
 export CITADEL_BIND_ADDRESS=127.0.0.1:8081
 export CITADEL_PROMETHEUS_PORT=9090
 export CITADEL_INBOX_BASE_PATH=./data/inboxes

@@ -35,7 +35,7 @@ pub fn from_env() -> Result<Self, ConfigError> {
 }
 ```
 
-> **Note**: `CitadelConfig::from_env` holds only non-auth settings; a malformed numeric value (e.g. `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS=0`) is a startup error naming the variable. Authentication settings are parsed separately by `common::AuthConfig::from_env_prefixed("CITADEL")` in `main.rs` (decision D10) — see [Keycloak Authentication](#keycloak-authentication).
+> **Note**: `CitadelConfig::from_env` holds only non-auth settings. A malformed value is a startup error naming the variable: non-numeric numbers, `0` for `CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`, `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`, `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`, `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`, `CITADEL_JOB_CANCEL_GRACE_SECS` (the job pod rejects 0 too), a `CITADEL_JOB_EXECUTOR` other than `kubernetes`/`mock`, and a `CITADEL_BARBICAN_API_URL` that is not an `http(s)` URL (B19). Authentication settings are parsed separately by `common::AuthConfig::from_env_prefixed("CITADEL")` in `main.rs` (decision D10) — see [Keycloak Authentication](#keycloak-authentication).
 
 ---
 
@@ -106,15 +106,15 @@ Auth parsing lives in `common` ([`common/src/auth/config.rs`](../../../common/sr
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak base URL **including any path prefix** (legacy Keycloak < 17: `https://host/auth`). Trailing `/` is trimmed. Rejected when `PRODUCTION=true` and left at the default |
+| `CITADEL_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17: `https://host/auth`). Must be an `http(s)` URL; trailing `/` is trimmed |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` claim. Keycloak only includes it when the client has an **audience mapper** |
 | `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated; any one passes). Must be non-empty |
-| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms (comma-separated). `HS*` and `none` are rejected at startup |
+| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms (comma-separated): any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`) is a startup error |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60` |
 | `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf`; maximum `60000` |
-| `PRODUCTION` | *(unset)* | Global (unprefixed) flag; `true` enables the production checks above |
+| `CI_TESTING` | *(unset)* | Global (unprefixed). Any non-empty value selects testing mode (Keycloak URL may be unset; Barbican service token may be missing or a static file). Unset = production mode ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
 
 Any validation failure, or a non-integer numeric value, aborts startup with an error naming the variable.
 
@@ -145,7 +145,7 @@ CITADEL_TOKEN_LEEWAY_MS=5000
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_JOB_EXECUTOR` | `kubernetes` | `kubernetes` or `mock` |
+| `CITADEL_JOB_EXECUTOR` | `kubernetes` | `kubernetes` or `mock` (any case); anything else is a startup error |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* | Path to Kubernetes config file; **effective** — when set, `KubernetesExecutor` loads it via `kube::Config::from_path` (else in-cluster/default resolution) |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` | Namespace for K8s jobs; **effective** — passed into every job spec |
 | `CITADEL_KUBE_INBOX_PVC` | *(unset)* | PVC **in `CITADEL_KUBE_NAMESPACE`** with the inbox tree; mounted in job pods at `CITADEL_INBOX_BASE_PATH`. **Required** with the Kubernetes executor (startup error otherwise) |
@@ -199,7 +199,7 @@ Deployment requirements:
 - **Ownership.** Job pods run as UID/GID 1000 with `fsGroup: 1000`.
 
 Startup check (`CitadelConfig::validate_job_storage`, service only): with
-`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names must be set, both base
+`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, both base
 paths absolute, and `CITADEL_INBOX_ATOMIC_TRANSFER=true` (only the atomic
 transfer is safe to rerun, see below), or Citadel exits. The mock executor
 needs none of these.
@@ -289,6 +289,7 @@ CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the shared callback secret file. **Required**: Citadel exits at startup if it is missing, unreadable or blank |
+| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host (B19) |
 | `CITADEL_KUBE_CALLBACK_SECRET` | `citadel-callback-secret` | Kubernetes Secret mounted into job pods at `/etc/citadel/secrets` (key `callback-secret`). Must exist **in `CITADEL_KUBE_NAMESPACE`**, with the same value as Citadel's file |
 
 The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`). If no secret is loaded, which `main` prevents, the worker path is closed (`503`) rather than open (B8). The configured secret is hot-reloaded from this file via the `notify` watcher.
@@ -334,7 +335,7 @@ Barbican's internal routes require a Bearer JWT with `barbican` in `aud` and the
 | `CITADEL_BARBICAN_CLIENT_SECRET` | *(unset)* | Its secret, read from this **environment variable** (Kubernetes: `env.valueFrom.secretKeyRef`). Rotation requires a pod restart |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | *(unset)* | **Development only**: pre-issued token file, re-read on each refresh |
 
-Tokens come from `{CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}/protocol/openid-connect/token` and are cached, refreshed 30 s before expiry (capped at half the lifetime). Startup fails if only one of ID/secret is set, if client credentials and the token file are both set, or — with `PRODUCTION=true` — if the token file is used or nothing is configured. With nothing configured outside production, Citadel logs a warning and sends no `Authorization` header, so Barbican rejects its calls. The Keycloak client needs an **audience mapper** adding `barbican` to `aud`. Behaviour on `401` and errors: [Authentication](authentication.md#outbound-citadel--barbican-service-token).
+Tokens come from `{CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}/protocol/openid-connect/token` and are cached, refreshed 30 s before expiry (capped at half the lifetime). Startup fails if only one of ID/secret is set, if client credentials and the token file are both set, or — in production mode (`CI_TESTING` unset) — if the token file is used or nothing is configured. With nothing configured in testing mode, Citadel logs a warning and sends no `Authorization` header, so Barbican rejects its calls. The Keycloak client needs an **audience mapper** adding `barbican` to `aud`. Behaviour on `401` and errors: [Authentication](authentication.md#outbound-citadel--barbican-service-token).
 
 ```bash
 CITADEL_BARBICAN_CLIENT_ID=citadel
@@ -475,7 +476,6 @@ CITADEL_MONGODB_URI=mongodb://mongo-0:27017,mongo-1:27017,mongo-2:27017/?replica
 CITADEL_MONGODB_DATABASE=data_warehouse
 
 # Keycloak
-PRODUCTION=true                     # rejects the localhost Keycloak default
 CITADEL_KEYCLOAK_URL=https://auth.example.com
 CITADEL_KEYCLOAK_REALM=data-warehouse-prod
 CITADEL_KEYCLOAK_CLIENT_ID=citadel-service
@@ -487,6 +487,7 @@ CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_NAMESPACE=citadel-jobs
 CITADEL_KUBE_INBOX_PVC=citadel-inboxes        # PVCs in citadel-jobs
 CITADEL_KUBE_PROTECTED_PVC=citadel-warehouse
+CITADEL_KUBE_CALLBACK_BASE_URL=http://citadel.data-warehouse.svc.cluster.local:8081
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_MAX_DURATION_SECS=86400
 
@@ -494,7 +495,7 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 CITADEL_BARBICAN_API_URL=http://barbican.data-warehouse.svc.cluster.local:8080
 CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_TIMEOUT_SECS=5
-CITADEL_BARBICAN_CLIENT_ID=citadel-service   # required when PRODUCTION=true
+CITADEL_BARBICAN_CLIENT_ID=citadel-service   # required in production mode
 # CITADEL_BARBICAN_CLIENT_SECRET injected via env.valueFrom.secretKeyRef
 
 # Transfer
@@ -536,6 +537,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_JWKS_REFRESH_SECS` | `60` |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` |
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` |
+| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` |
 | `CITADEL_KUBE_INBOX_PVC` | *(unset; required for `kubernetes`)* |

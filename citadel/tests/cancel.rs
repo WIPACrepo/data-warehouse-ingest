@@ -113,7 +113,9 @@ impl Fixture {
             fail_cancel,
             ..Default::default()
         });
-        let auth_cfg = common::AuthConfig::from_lookup("CITADEL", |_| None).unwrap();
+        let auth_cfg =
+            common::AuthConfig::from_lookup("CITADEL", common::test_utils::testing_mode_lookup)
+                .unwrap();
         let state = AppState {
             config: Arc::new(config.clone()),
             auth_state: common::build_auth_state(&auth_cfg, "citadel"),

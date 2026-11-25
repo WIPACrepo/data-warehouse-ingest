@@ -125,6 +125,9 @@ BARBICAN_REQUIRED_ROLES=read,write
 BARBICAN_CITADEL_API_URL=http://localhost:8081
 BARBICAN_PROMETHEUS_PORT=9091
 RUST_LOG=debug
+# Testing mode: allows a localhost Keycloak default and a static/missing
+# Citadel service token. Services are in production mode without it.
+CI_TESTING=1
 ```
 
 Auth variables (`BARBICAN_KEYCLOAK_*`, `BARBICAN_REQUIRED_ROLES`, ...) are

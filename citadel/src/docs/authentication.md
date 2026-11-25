@@ -393,7 +393,7 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
 | None | — | Outside production: startup warning, requests carry no `Authorization` header (a JWT-protected Barbican rejects them) |
 
 - **Caching**: the token is cached and refreshed before expiry (30 s margin, capped at half the token lifetime); concurrent callers share one fetch.
-- **Startup errors**: ID without secret (or vice versa); client credentials and token file both set; with `PRODUCTION=true`, the static-file mode or nothing configured.
+- **Startup errors**: ID without secret (or vice versa); client credentials and token file both set; in production mode (unless `CI_TESTING` is set), the static-file mode or nothing configured.
 - **401 handling**: on a `401` from Barbican the client invalidates the cached token and retries **once** with a fresh one. This inner retry does not count toward `post_action` retries or the circuit breaker. A persistent `401` becomes `502 bad_gateway` naming `CITADEL_BARBICAN_CLIENT_ID/SECRET` and the audience mapper. Failure to obtain a token → `503 service_unavailable`.
 - **Keycloak setup**: the `citadel` client needs service accounts enabled and an **audience mapper** adding `barbican` to its access tokens' `aud`.
 
@@ -482,7 +482,7 @@ impl JwksCache {
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak base URL incl. any path prefix (`/auth` for Keycloak < 17); trailing `/` trimmed; default rejected when `PRODUCTION=true` |
+| `CITADEL_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL incl. any path prefix (`/auth` for Keycloak < 17); trailing `/` trimmed; **required** in production mode (the localhost default applies only with `CI_TESTING` set) |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` (needs a Keycloak audience mapper) |
 | `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, non-empty) |
@@ -493,7 +493,7 @@ impl JwksCache {
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to shared callback secret |
 | `CITADEL_BARBICAN_CLIENT_ID` | (none) | Client ID for the Citadel → Barbican service token |
 | `CITADEL_BARBICAN_CLIENT_SECRET` | (none) | Client secret (env var; from a Kubernetes Secret) |
-| `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | (none) | Dev-only static token file (rejected with `PRODUCTION=true`) |
+| `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | (none) | Static token file, testing mode only (rejected in production mode) |
 
 Auth variables are parsed by `common::AuthConfig::from_env_prefixed("CITADEL")` (D10); malformed numbers abort startup naming the variable. `CITADEL_KEYCLOAK_CLIENT_SECRET` and the unprefixed `KEYCLOAK_*` names are no longer read. See [Configuration](configuration.md#keycloak-authentication).
 
