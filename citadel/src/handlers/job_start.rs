@@ -39,7 +39,7 @@ use crate::AppState;
 use crate::error::{AppError, Result};
 use crate::handlers::compensate::{Operation, codes, compensate};
 use crate::handlers::publish_inbox::{count_in_flight_jobs, quota_exceeded, rollback_job};
-use crate::jobs::types::{JobStatus, JobType};
+use crate::jobs::types::JobType;
 use crate::models::JobDB;
 use common::api::JobStartedResponse;
 
@@ -95,6 +95,49 @@ pub(crate) fn is_definite_rejection(e: &AppError) -> bool {
             | AppError::InvalidStateTransition(_)
             | AppError::ServiceUnavailable(_)
     )
+}
+
+/// Step 5: record that the executor accepted the job (REVIEW.md rev. 2,
+/// B14).
+///
+/// 1. `queued` → `running` + executor id, only if the job is still exactly
+///    as inserted (`{job_id, version, status: queued}`), bumping `version`.
+/// 2. Otherwise the job already moved on (a fast job's callback finished it,
+///    or it was cancelled), and its status must not change. Only the
+///    executor id is filled in, and only if still unset, which cannot undo
+///    anyone's write.
+///
+/// This replaced a whole-document `replace_one` keyed by `job_id` alone,
+/// which could put a `completed` job back to `running` and drop its result.
+pub async fn record_running(
+    jobs_coll: &mongodb::Collection<JobDB>,
+    job: &JobDB,
+    executor_id: &str,
+) -> std::result::Result<(), mongodb::error::Error> {
+    use mongodb::bson::doc;
+    let now = chrono::Utc::now().to_rfc3339();
+    let promoted = jobs_coll
+        .update_one(
+            doc! { "job_id": &job.job_id, "version": job.version, "status": "queued" },
+            doc! {
+                "$set": {
+                    "status": "running",
+                    "executor.executor_id": executor_id,
+                    "updated_at": &now,
+                },
+                "$inc": { "version": 1 },
+            },
+        )
+        .await?;
+    if promoted.matched_count == 0 {
+        jobs_coll
+            .update_one(
+                doc! { "job_id": &job.job_id, "executor.executor_id": null },
+                doc! { "$set": { "executor.executor_id": executor_id } },
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Which job-backed operation to start.
@@ -169,7 +212,7 @@ async fn start_job_inner(
 ) -> Result<(StatusCode, JobStartedResponse)> {
     let job_id = Uuid::new_v4().to_string();
     let executor_type = state.config.job_executor.to_string();
-    let mut job = JobDB::new(
+    let job = JobDB::new(
         job_id.clone(),
         inbox_id,
         op.job_type(inbox_id),
@@ -274,13 +317,8 @@ async fn start_job_inner(
     // 5. Record the executor info. The job is already running, so a failure
     // here must NOT compensate (that would mark a live transfer failed). Log
     // it and still report the job as accepted; its callback updates the job
-    // by `job_id` and the status poller reconciles the rest.
-    job.executor.executor_id = Some(executor_id);
-    job.status = JobStatus::Running;
-    if let Err(e) = jobs_coll
-        .replace_one(mongodb::bson::doc! { "job_id": &job_id }, &job)
-        .await
-    {
+    // by `job_id`, and the poller cancels it if it stays `queued` (B11).
+    if let Err(e) = record_running(&jobs_coll, &job, &executor_id).await {
         error!(
             "Job {} was submitted but recording its executor info failed: {}",
             job_id, e

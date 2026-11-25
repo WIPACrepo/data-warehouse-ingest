@@ -93,17 +93,30 @@ pub async fn compensate(
 }
 
 /// Set the job document to `failed` with an error entry (best-effort).
+/// Mark the job `failed` (REVIEW.md rev. 2, B14): only while it is still
+/// `queued`/`running`, so a final state is never overwritten, and with
+/// `$inc version` so a writer holding the old version cannot overwrite
+/// `failed` afterwards.
 async fn mark_job_failed(state: &AppState, job_id: &str, code: &str, message: &str) {
     let jobs = crate::db::jobs_collection(&state.db_client, &state.config);
     let now = Utc::now();
+    let filter = doc! { "job_id": job_id, "status": { "$in": ["queued", "running"] } };
     let update = doc! {
         "$set": { "status": "failed", "updated_at": now.to_rfc3339() },
+        "$inc": { "version": 1 },
         "$push": { "errors": { "code": code, "message": message, "timestamp": now.to_rfc3339() } },
     };
-    if let Err(e) = jobs.update_one(doc! { "job_id": job_id }, update).await {
-        error!(
+    match jobs.update_one(filter, update).await {
+        Ok(r) if r.matched_count == 0 => {
+            warn!(
+                job_id,
+                "Compensation: job already left queued/running; not marked failed"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => error!(
             job_id,
             "Compensation: failed to mark job failed (it may count toward the quota): {}", e
-        );
+        ),
     }
 }

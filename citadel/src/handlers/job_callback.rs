@@ -188,6 +188,12 @@ async fn validate_callback_secret(
 }
 
 /// Push an error onto a job's `errors` array (used for notification failures).
+///
+/// Deliberately **not** version-checked (REVIEW.md rev. 2, B14): it only
+/// appends to `errors`, which cannot undo another writer's change, and no
+/// job write replaces the whole document any more, so nothing erases the
+/// entry. Bumping `version` here would only make concurrent versioned
+/// writers fail for no reason.
 async fn push_job_error(app_state: &AppState, job_id: &str, code: &str, message: &str) {
     let jobs_coll = jobs_collection(&app_state.db_client, &app_state.config);
     let now = Utc::now();

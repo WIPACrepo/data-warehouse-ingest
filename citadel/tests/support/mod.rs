@@ -127,3 +127,39 @@ pub fn citadel_claims(roles: &[&str]) -> Claims {
         resource_access: Some(ra),
     }
 }
+
+/// An `AppState` on `client`/`config` with the given Barbican client and
+/// executor (no-op notifiers, a callback secret loaded).
+pub fn app_state(
+    config: &citadel::config::CitadelConfig,
+    client: &mongodb::Client,
+    barbican: std::sync::Arc<dyn InboxTransitioner>,
+    executor: std::sync::Arc<dyn citadel::jobs::executor::JobExecutor>,
+) -> citadel::AppState {
+    use std::sync::Arc;
+    let auth_cfg = common::AuthConfig::from_lookup("CITADEL", |_| None).unwrap();
+    citadel::AppState {
+        config: Arc::new(config.clone()),
+        auth_state: common::build_auth_state(&auth_cfg, "citadel"),
+        storage_manager: Arc::new(citadel::storage::manager::StorageManager::new(config)),
+        barbican_client: barbican,
+        executor,
+        catalog_notifier: Arc::new(citadel::integrations::catalog::NoOpCatalogNotifier),
+        lta_notifier: Arc::new(citadel::integrations::lta::NoOpLtaNotifier),
+        metrics: Arc::new(citadel::metrics::CitadelMetrics::new().unwrap()),
+        db_client: Arc::new(client.clone()),
+        callback_secret: Arc::new(tokio::sync::RwLock::new(Some("s".into()))),
+    }
+}
+
+/// A fresh, uniquely named database for one test.
+pub async fn fresh_db(prefix: &str) -> (mongodb::Client, citadel::config::CitadelConfig) {
+    let config = citadel::config::CitadelConfig {
+        mongodb_database: format!("{prefix}_{}", ObjectId::new()),
+        ..citadel::config::CitadelConfig::from_env().unwrap_or_default()
+    };
+    let client = common::db_setup(&config.mongodb_uri, &config.mongodb_database)
+        .await
+        .expect("Failed to connect to MongoDB");
+    (client, config)
+}

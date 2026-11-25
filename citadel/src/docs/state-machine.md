@@ -107,10 +107,25 @@ Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers
 3. Quota check: `count_documents` over `[queued, running, cancelling]` jobs of the same type; at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` (10) / `CITADEL_QUEUE_DELETE_RATE_LIMIT` (20) → roll back the JobDB and return `429 Too Many Requests` (D8)
 4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens, D-B1.1). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
 5. `app_state.executor.submit(&job)` returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures))
-6. `job.executor.executor_id = Some(executor_id)`; `job.status = Running`
-7. `jobs_collection.replace_one(...)` — a failure here is only logged; the request still returns `202` because the job is already running
+6. `record_running`: `Queued → Running` + `executor.executor_id`, only if the job is still as inserted (`{job_id, version, status: queued}`), with `$inc version`. If a fast job's callback (or a cancel) already moved it on, its status is kept and only a missing executor id is filled in (B14; this used to be a whole-document `replace_one` that could put a `completed` job back to `running`)
+7. A failure in step 6 is only logged; the request still returns `202` because the job is already running (a job left `queued` is cancelled by the poller after 5 minutes, B11)
 
 > **Note**: Queue admission is enforced by a **MongoDB-backed in-flight count** (no semaphore): the `JobQueue`/`JobProcessor` modules were removed (they had no callers). The counter is the source of truth for both submit paths.
+
+### Job writes and their guards (B14)
+
+Every write to a job document, and what stops it from undoing a concurrent write:
+
+| Write | Where | Guard |
+|-------|-------|-------|
+| Insert | `job_start::start_job` | new document |
+| Roll back a rejected start | `publish_inbox::rollback_job` | deletes by the request's fresh UUID `job_id`, before the job was ever submitted (no other writer acts on it yet) |
+| `queued → running` | `job_start::record_running` | `{job_id, version, status: queued}` + `$inc version`; otherwise only sets a missing executor id |
+| Terminal result from a callback | `job_callback::persist_terminal_job_update` | `{job_id, version}` + `$inc version` |
+| Notification error | `job_callback::push_job_error` | none: `$push` to `errors` only, which cannot undo another write and is never erased (no whole-document writes remain) |
+| Compensation `→ failed` | `compensate::mark_job_failed` | `status ∈ {queued, running}` + `$inc version` |
+| `→ cancelling` | `cancel_job`, poller `cancel_stale_queued_jobs` | `{job_id, version}` + `$inc version` |
+| `→ cancelled` / `timed_out` / reconciled `failed` | poller | `{job_id, version}` + `$inc version` |
 
 ### Running → Completed
 

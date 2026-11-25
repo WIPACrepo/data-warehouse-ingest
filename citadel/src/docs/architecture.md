@@ -512,6 +512,12 @@ Update job: Completed / Failed / TimedOut
 
 **Known limit**: a pod killed hard after committing but before reporting ends `cancelled`. Telling that apart needs the poller to know whether the job succeeded (B15).
 
+### 18. No Job Write May Undo Another
+
+**Decision**: every job write is version-checked (`{job_id, version}` + `$inc version`) or guarded by the states it may leave, and none replaces the whole document. The one exception, `push_job_error`, only appends to `errors`. The full list is in [State Machine → Job writes and their guards](state-machine.md#job-writes-and-their-guards-b14).
+
+**Rationale** (REVIEW.md rev. 2, B14): after submit, the start sequence replaced the whole job document keyed by `job_id` alone. A fast job's callback could finish first (`completed`, version 1, with its result); the replace then put it back to `running` at version 0 and dropped the result. `record_running` now promotes only a job still as inserted, and otherwise just fills in a missing executor id. Compensation's `→ failed` had no guard and no version bump, so it could overwrite a final state, or be overwritten by a writer holding the old version.
+
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
 ---
