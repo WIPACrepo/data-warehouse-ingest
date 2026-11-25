@@ -18,6 +18,8 @@ use common::{Claims, InboxDB};
 pub struct RecordingTransitioner {
     pub calls: Mutex<Vec<(String, String)>>,
     pub start_error: Option<fn() -> AppError>,
+    /// When set, every non-`*_start` call returns this error.
+    pub transition_error: Option<fn() -> AppError>,
 }
 
 impl RecordingTransitioner {
@@ -28,6 +30,11 @@ impl RecordingTransitioner {
             .push((method.to_string(), code.to_string()));
         if let Some(make_err) = self.start_error
             && method.ends_with("_start")
+        {
+            return Err(make_err());
+        }
+        if let Some(make_err) = self.transition_error
+            && !method.ends_with("_start")
         {
             return Err(make_err());
         }

@@ -56,13 +56,20 @@ pub struct JobExecutorInfo {
     pub executor_id: Option<String>,
 }
 
-/// Job status detail for API responses
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JobStatusDetail {
-    pub job_id: String,
-    pub status: JobStatus,
-    pub progress: Option<JobProgress>,
-    pub executor: JobExecutorInfo,
+/// What the executor knows about a job (REVIEW.md rev. 2, B15).
+///
+/// `citadel-job` exits 0 only when its transfer/delete succeeded, so
+/// `Succeeded` means the work was committed. `NotFound` means the executor
+/// has no record (Kubernetes removed the finished Job after its TTL, a
+/// cancel deleted it, or the mock executor restarted): the outcome must then
+/// come from other evidence. It used to be reported as `Completed` (K8s) or
+/// `Running` (mock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutorJobState {
+    Running,
+    Succeeded,
+    Failed,
+    NotFound,
 }
 
 /// Job record for queue management

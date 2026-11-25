@@ -125,7 +125,8 @@ Every write to a job document, and what stops it from undoing a concurrent write
 | Notification error | `job_callback::push_job_error` | none: `$push` to `errors` only, which cannot undo another write and is never erased (no whole-document writes remain) |
 | Compensation `→ failed` | `compensate::mark_job_failed` | `status ∈ {queued, running}` + `$inc version` |
 | `→ cancelling` | `cancel_job`, poller `cancel_stale_queued_jobs` | `{job_id, version}` + `$inc version` |
-| `→ cancelled` / `timed_out` / reconciled `failed` | poller | `{job_id, version}` + `$inc version` |
+| `→ cancelled` / `timed_out` / settled `completed`/`failed` | poller (`finish_job`) | `{job_id, version}` + `$inc version` |
+| `barbican_synced_at` | `finish_job`, self-heal | none: sets only this marker, which no other write touches |
 
 ### Running → Completed
 
@@ -148,10 +149,33 @@ Where: [`handlers/job_callback.rs`](../handlers/job_callback.rs).
   - **Security failure**: external symlink rejected, integrity scan failure, insufficient disk space, warehouse path outside the protected base — fail before or during copy
   - In all failure cases the warehouse is left clean (atomic rollback) and the **inbox is untouched**; sub-threshold errors do *not* fail the job but are reported in the transfer result
 
+### Running → Completed | Failed without a callback (B15)
+
+Where: [`polling/job_status.rs`](../polling/job_status.rs) `settle_finished_jobs`; the outcome is recorded through [`jobs/finish.rs`](../jobs/finish.rs) `finish_job`, the same path as the callback (version-checked write, metrics, catalog/LTA for a completed publish, Barbican transition).
+
+Each tick, for every `running` job the poller asks the executor (`ExecutorJobState`):
+
+| Executor says | Outcome | Error code |
+|---------------|---------|------------|
+| `Running` | none (wait) | |
+| `Succeeded` (the pod exited 0, which `citadel-job` does only after success) | `Completed`; counts from the last progress report | |
+| `Failed` | `Failed` | `job_failed_no_callback` |
+| `NotFound` (K8s removed the Job after its 1 h TTL, or Citadel restarted with the mock executor) | from storage: committed → `Completed`, otherwise `Failed` | `job_lost` |
+
+**Storage evidence** (`storage_shows_success`; Citadel mounts the same storage as the job pods, B5):
+- publish: `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}` exists. With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
+- delete: the inbox directory is gone.
+
+Before B15 every finished job without a callback was marked `Failed`, and Kubernetes reported a missing Job as `Completed`, so a committed publish whose callback was lost ended with `publish_failure`.
+
+### Barbican self-heal (`barbican_synced_at`, B15)
+
+A finished job is marked `barbican_synced_at` once Barbican needs nothing more for it: it accepted the final transition, definitely rejected it (404/409/422), or the inbox is no longer in progress under this job. The self-heal step reads only finished jobs **without** that marker (index `status_barbican_synced_at`) and re-sends the matching transition; transport errors, 5xx and an open breaker are retried next tick. It used to re-read every finished job on every tick.
+
 ### Running → TimedOut
 
 - Callback with `status = "timed_out"` → `job.status = TimedOut`
-- The `JobStatusPoller` also detects K8s jobs exceeding `CITADEL_JOB_MAX_DURATION_SECS`, marks them `timed_out` (with the same optimistic-locked terminal write), and re-issues the matching Barbican failure transition so the inbox is never left mid-publish/delete (P1.2 self-healing).
+- The `JobStatusPoller` also detects jobs exceeding `CITADEL_JOB_MAX_DURATION_SECS`, asks the executor to stop them, and marks them `timed_out` (version-checked); the self-heal step then sends Barbican `*_failure` with code `{op}_timed_out`.
 
 ### Running → Cancelling → Cancelled | Completed | Failed
 
@@ -165,12 +189,12 @@ REVIEW.md rev. 2, B11; [architecture decision 17](architecture.md#17-cancel-is-a
 3. `citadel-job` gets SIGTERM, stops its transfer, and reports:
    - `cancelled` → job `Cancelled`, Barbican `*_failure` code `cancelled` (inbox `failed`, can then be deleted)
    - `completed` (it had committed first) → job `Completed`, `*_complete` as usual
-4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick), marks it `Cancelled` and sends `*_failure(cancelled)`
+4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick) and reads the outcome from storage (B15): committed → `Completed` + `*_complete`; otherwise `Cancelled` + `*_failure(cancelled)`
 5. A `cancelled` callback for a job that was **not** `cancelling` (e.g. a node drain killed the pod) → `Failed` with code `job_terminated`
 
 `Cancelling` jobs keep counting toward the queue limit until they end, because the work may still be running.
 
-**Known limit:** a pod killed hard after committing but before reporting is marked `Cancelled`, and the inbox `failed`, although the data was published. Telling those cases apart needs the poller to know whether the job succeeded (REVIEW.md B15).
+A pod killed hard after committing but before reporting now ends `Completed`: the poller sees the committed destination (B15).
 
 ---
 

@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use citadel::error::{AppError, Result as CitadelResult};
 use citadel::jobs::executor::JobExecutor;
-use citadel::jobs::types::JobStatusDetail;
+use citadel::jobs::types::ExecutorJobState;
 use citadel::models::JobDB;
 
 const TOKEN_TTL_SECS: i64 = 3600;
@@ -45,7 +45,7 @@ impl JobExecutor for ScriptedExecutor {
     async fn cancel(&self, _: &str) -> CitadelResult<()> {
         Ok(())
     }
-    async fn status(&self, _: &str) -> CitadelResult<JobStatusDetail> {
+    async fn status(&self, _: &str) -> CitadelResult<ExecutorJobState> {
         Err(AppError::K8sApiError(
             "scripted executor has no status".into(),
         ))

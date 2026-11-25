@@ -2,7 +2,7 @@
 
 use crate::config::CitadelConfig;
 use crate::error::{AppError, Result};
-use crate::jobs::types::{JobStatusDetail, JobType};
+use crate::jobs::types::{ExecutorJobState, JobType};
 use crate::models::JobDB;
 
 /// Job executor trait
@@ -10,7 +10,7 @@ use crate::models::JobDB;
 pub trait JobExecutor: Send + Sync {
     async fn submit(&self, job: &JobDB) -> Result<String>;
     async fn cancel(&self, job_id: &str) -> Result<()>;
-    async fn status(&self, job_id: &str) -> Result<JobStatusDetail>;
+    async fn status(&self, job_id: &str) -> Result<ExecutorJobState>;
 }
 
 /// `INBOX_PATH` and (publish only) `WAREHOUSE_PATH` for a job, shared by

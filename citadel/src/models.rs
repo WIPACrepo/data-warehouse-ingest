@@ -46,6 +46,12 @@ pub struct JobDB {
     /// if the job has not reported (REVIEW.md rev. 2, B11).
     #[serde(default)]
     pub cancel_requested_at: Option<DateTime<Utc>>,
+    /// Set once Barbican needs nothing more for this finished job (it
+    /// accepted the final transition, or the inbox already left this job).
+    /// The poller's self-heal step reads only finished jobs without it
+    /// (REVIEW.md rev. 2, B15).
+    #[serde(default)]
+    pub barbican_synced_at: Option<DateTime<Utc>>,
 }
 
 impl JobDB {
@@ -70,6 +76,7 @@ impl JobDB {
             result: None,
             timeout_at: None,
             cancel_requested_at: None,
+            barbican_synced_at: None,
         }
     }
 }

@@ -7,6 +7,8 @@ mod barbican_client_tests;
 #[cfg(test)]
 mod compensate_tests;
 #[cfg(test)]
+mod finish_tests;
+#[cfg(test)]
 mod job_auth_tests;
 #[cfg(test)]
 mod job_start_tests;

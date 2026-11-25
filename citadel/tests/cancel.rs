@@ -24,7 +24,7 @@ use citadel::handlers::cancel_job::cancel_job;
 use citadel::handlers::job_callback::{JobCallbackRequest, job_callback};
 use citadel::handlers::publish_inbox::count_in_flight_jobs;
 use citadel::jobs::executor::JobExecutor;
-use citadel::jobs::types::{JobStatus, JobStatusDetail, JobType};
+use citadel::jobs::types::{ExecutorJobState, JobStatus, JobType};
 use citadel::middleware::job_auth::JobCaller;
 use citadel::models::JobDB;
 use citadel::polling::job_status::JobStatusPoller;
@@ -49,7 +49,7 @@ impl JobExecutor for RecordingExecutor {
         }
         Ok(())
     }
-    async fn status(&self, _: &str) -> Result<JobStatusDetail> {
+    async fn status(&self, _: &str) -> Result<ExecutorJobState> {
         Err(AppError::KubernetesError("unused".into()))
     }
 }
@@ -199,16 +199,10 @@ impl Fixture {
     }
 
     async fn poll_once(&self) {
-        JobStatusPoller::new(
-            (*self.state.config).clone(),
-            self.executor.clone(),
-            self.state.db_client.clone(),
-            self.barbican.clone(),
-            self.state.metrics.clone(),
-        )
-        .poll_once()
-        .await
-        .unwrap();
+        JobStatusPoller::new(self.state.clone())
+            .poll_once()
+            .await
+            .unwrap();
     }
 
     async fn drop_db(self) {

@@ -6,7 +6,7 @@
 use crate::config::CitadelConfig;
 use crate::error::Result;
 use crate::jobs::executor::JobExecutor;
-use crate::jobs::types::{JobExecutorInfo, JobStatus, JobStatusDetail};
+use crate::jobs::types::{ExecutorJobState, JobStatus};
 use crate::models::JobDB;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -246,45 +246,20 @@ impl JobExecutor for MockExecutor {
         Ok(())
     }
 
-    async fn status(&self, job_id: &str) -> Result<JobStatusDetail> {
-        // Check completed jobs first
-        let completed = self.completed_jobs.read().await;
-        if let Some(status) = completed.get(job_id) {
-            return Ok(JobStatusDetail {
-                job_id: job_id.to_string(),
-                status: status.clone(),
-                progress: None,
-                executor: JobExecutorInfo {
-                    executor_type: "mock".to_string(),
-                    executor_id: Some(job_id.to_string()),
-                },
+    async fn status(&self, job_id: &str) -> Result<ExecutorJobState> {
+        if let Some(status) = self.completed_jobs.read().await.get(job_id) {
+            return Ok(match status {
+                JobStatus::Completed => ExecutorJobState::Succeeded,
+                // Non-zero exit, or cancelled without a process.
+                _ => ExecutorJobState::Failed,
             });
         }
-
-        // Check running jobs
-        let running = self.running_jobs.read().await;
-        if running.contains_key(job_id) {
-            return Ok(JobStatusDetail {
-                job_id: job_id.to_string(),
-                status: JobStatus::Running,
-                progress: None,
-                executor: JobExecutorInfo {
-                    executor_type: "mock".to_string(),
-                    executor_id: Some(job_id.to_string()),
-                },
-            });
+        if self.running_jobs.read().await.contains_key(job_id) {
+            return Ok(ExecutorJobState::Running);
         }
-
-        // Default: assume running if not found
-        Ok(JobStatusDetail {
-            job_id: job_id.to_string(),
-            status: JobStatus::Running,
-            progress: None,
-            executor: JobExecutorInfo {
-                executor_type: "mock".to_string(),
-                executor_id: Some(job_id.to_string()),
-            },
-        })
+        // Unknown here (e.g. Citadel restarted): it used to read as `Running`
+        // forever (B15).
+        Ok(ExecutorJobState::NotFound)
     }
 }
 
@@ -314,10 +289,9 @@ mod tests {
         let config = CitadelConfig::default();
         let executor = MockExecutor::new(config);
 
+        // B15: an unknown job is NotFound (it used to read as Running).
         let result = executor.status("test-job-123").await;
-        assert!(result.is_ok());
-        // Default status when job not found
-        assert_eq!(result.unwrap().status, JobStatus::Running);
+        assert_eq!(result.unwrap(), ExecutorJobState::NotFound);
     }
 
     #[tokio::test]
@@ -332,8 +306,7 @@ mod tests {
         } // drop write lock before acquiring read lock
 
         let result = executor.status("test-job-123").await;
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().status, JobStatus::Completed);
+        assert_eq!(result.unwrap(), ExecutorJobState::Succeeded);
     }
 
     #[test]
@@ -466,9 +439,9 @@ mod tests {
         // The process exits on SIGTERM (non-zero), well before `sleep 30`.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let status = executor.status("cancel-me").await.unwrap().status;
-            if status != JobStatus::Running {
-                assert_eq!(status, JobStatus::Failed);
+            let status = executor.status("cancel-me").await.unwrap();
+            if status != ExecutorJobState::Running {
+                assert_eq!(status, ExecutorJobState::Failed);
                 break;
             }
             assert!(

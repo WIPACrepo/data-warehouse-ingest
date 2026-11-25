@@ -207,7 +207,8 @@ citadel/src/
 │   └── ready.rs         # GET /ready
 ├── jobs/                # Job model and execution
 │   ├── mod.rs           # Module exports
-│   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, JobStatusDetail, Job
+│   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, ExecutorJobState, Job
+│   ├── finish.rs        # finish_job: the one path that ends a job (callback, poller); storage evidence
 │   ├── metadata_poll.rs # citadel-job bail-out poll: observe inbox status, decide continue/warn/cancel
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait (submit/cancel/status); job_path_env (INBOX_PATH/WAREHOUSE_PATH, decision 14)
@@ -226,7 +227,7 @@ citadel/src/
 │   ├── catalog.rs       # CatalogNotifier trait + NoOp/HTTP implementations
 │   └── lta.rs           # LtaNotifier trait + NoOp/HTTP implementations
 ├── polling/             # Background reconciliation
-│   └── job_status.rs    # JobStatusPoller: active; K8s status, timeouts, terminal-state self-healing
+│   └── job_status.rs    # JobStatusPoller: settle missed callbacks, timeouts, stale queued/cancelling jobs, Barbican self-heal (decision 19)
 └── docs/                # This documentation directory
 ```
 
@@ -498,7 +499,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 17. Cancel Is a Request; the Job Reports the Outcome
 
-**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `cancelled`, or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, mark `cancelled`, Barbican `*_failure` with code `cancelled`. The self-heal step covers `cancelled` jobs too.
+**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `cancelled`, or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
 
 **Rationale** (REVIEW.md rev. 2, B11): the old handler marked the job `cancelled` straight away and stopped there:
 - Barbican was never told, so the inbox stayed `publishing`/`deleting` for good.
@@ -506,17 +507,31 @@ Update job: Completed / Failed / TimedOut
 - A transfer that then committed had its callback dropped (`cancelled` was terminal).
 - An executor error left the job in `cancelling`, counting toward the queue limit forever.
 
-**Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Before, only the 24 h max-duration timeout released it, holding a queue slot and leaving the inbox `publishing`/`deleting` meanwhile. The executor's status is not used to repair such a job to `running`, because Kubernetes reports a missing Job as `Completed` (B15). The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
+**Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Before, only the 24 h max-duration timeout released it, holding a queue slot and leaving the inbox `publishing`/`deleting` meanwhile. The executor's status is not used to repair such a job to `running`: the job may never have been submitted, and a missing Job proves nothing about the outcome. The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
 
 **Rules**: `running` jobs, and `queued` jobs once stale (a fresh `queued` job is still inside the start sequence → `409`, retry); a `cancelled` callback without a cancel request (e.g. node drain) is a failure (`job_terminated`); if stopping the job keeps failing, the poller does not finish the cancel, because the work may still be running.
 
-**Known limit**: a pod killed hard after committing but before reporting ends `cancelled`. Telling that apart needs the poller to know whether the job succeeded (B15).
+A pod killed hard after committing but before reporting ends `completed`: the poller reads the outcome from storage (decision 19).
 
 ### 18. No Job Write May Undo Another
 
 **Decision**: every job write is version-checked (`{job_id, version}` + `$inc version`) or guarded by the states it may leave, and none replaces the whole document. The one exception, `push_job_error`, only appends to `errors`. The full list is in [State Machine → Job writes and their guards](state-machine.md#job-writes-and-their-guards-b14).
 
 **Rationale** (REVIEW.md rev. 2, B14): after submit, the start sequence replaced the whole job document keyed by `job_id` alone. A fast job's callback could finish first (`completed`, version 1, with its result); the replace then put it back to `running` at version 0 and dropped the result. `record_running` now promotes only a job still as inserted, and otherwise just fills in a missing executor id. Compensation's `→ failed` had no guard and no version bump, so it could overwrite a final state, or be overwritten by a writer holding the old version.
+
+### 19. Missed Callbacks Are Settled from Evidence, Through the Callback's Path
+
+**Decision**: the executor reports `ExecutorJobState` (`Running`, `Succeeded`, `Failed`, `NotFound`). For a `running` job that has finished without a callback, the poller records `Completed` for `Succeeded`, `Failed` for `Failed`, and for `NotFound` reads the shared storage (`storage_shows_success`: the publish destination exists, or the deleted inbox is gone). Every terminal outcome, from the callback or the poller, goes through `jobs::finish::finish_job`. Finished jobs get `barbican_synced_at` once Barbican needs nothing more; the self-heal step reads only jobs without it.
+
+**Rationale** (REVIEW.md rev. 2, B15):
+- The poller marked every finished job without a callback `failed`, and the self-heal step then sent `publish_failure` for data that was committed.
+- Kubernetes reported a missing Job (removed 1 h after it finished, or deleted by a cancel) as `Completed`, and the mock executor reported unknown jobs as `Running`, so the executor state could not be trusted.
+- The self-heal step re-read every finished job on every tick, which grows without bound.
+- One finishing path means a recovered success also notifies catalog/LTA and reaches Barbican exactly like a reported one.
+
+**Evidence rules**: `citadel-job` exits 0 only after a successful transfer/delete, so `Succeeded` is reliable. With `atomic_transfer` the publish destination appears only at the commit rename and the path is unique per inbox, so its existence proves the commit; without it, the inbox must also be empty. Citadel sees the same storage at the same paths (decision 14).
+
+**Remaining gap**: if the transfer commits but then fails to remove the inbox files, it reports `failed` although the data is published. That is a transfer bug, tracked separately.
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
@@ -563,8 +578,9 @@ today.
 - **Mock executor**: spawns local `citadel-job` processes for end-to-end tests
 - **Catalog / LTA notifiers**: `NoOp` + `Http` implementations (wired as
   `NoOp` in `main.rs` by default)
-- **Background job poller** (`polling/job_status.rs`): K8s status polling,
-  timeout detection, missed-callback reconciliation, job cleanup
+- **Background job poller** (`polling/job_status.rs`): settles jobs whose
+  callback was missed from executor state and storage evidence, timeouts,
+  stale `queued`/`cancelling` jobs, and Barbican self-heal (decision 19)
 - **Callback secret hot-reload** via the `notify` file watcher
 - Sanitized error responses with mapping to generic HTTP error codes
 - Prometheus metrics (jobs, transfer files/bytes/errors/duration/rollbacks,

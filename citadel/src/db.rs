@@ -76,7 +76,24 @@ pub fn nonce_unique_index_spec() -> IndexModel {
         .build()
 }
 
-/// Create the callback-nonce indexes (TTL on `expires_at`, unique `nonce`).
+/// Name of the index serving the poller's self-heal query.
+pub const JOB_SYNC_INDEX: &str = "status_barbican_synced_at";
+
+/// Index on `jobs.{status, barbican_synced_at}` (pure helper): the self-heal
+/// step reads only finished jobs Barbican has not accepted yet (B15).
+pub fn job_sync_index_spec() -> IndexModel {
+    IndexModel::builder()
+        .keys(mongodb::bson::doc! { "status": 1, "barbican_synced_at": 1 })
+        .options(
+            IndexOptions::builder()
+                .name(JOB_SYNC_INDEX.to_string())
+                .build(),
+        )
+        .build()
+}
+
+/// Create the callback-nonce indexes (TTL on `expires_at`, unique `nonce`)
+/// and the jobs self-heal index.
 ///
 /// Idempotent. An error is returned, and Citadel does not start: without the
 /// unique index two requests with the same nonce could both be accepted.
@@ -87,10 +104,14 @@ pub async fn ensure_citadel_indexes(
     let coll = callback_nonces_collection(client, config);
     coll.create_index(ensure_citadel_indexes_spec()).await?;
     coll.create_index(nonce_unique_index_spec()).await?;
+    jobs_collection(client, config)
+        .create_index(job_sync_index_spec())
+        .await?;
     tracing::info!(
-        "Ensured callback_nonces indexes {} and {}",
+        "Ensured indexes {}, {} (callback_nonces) and {} (jobs)",
         TTL_EXPIRES_AT_INDEX,
-        NONCE_UNIQUE_INDEX
+        NONCE_UNIQUE_INDEX,
+        JOB_SYNC_INDEX
     );
     Ok(())
 }

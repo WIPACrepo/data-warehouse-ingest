@@ -24,7 +24,7 @@ use citadel::handlers::compensate::codes;
 use citadel::handlers::delete_inbox::delete_inbox;
 use citadel::handlers::publish_inbox::{count_in_flight_jobs, publish_inbox};
 use citadel::jobs::executor::JobExecutor;
-use citadel::jobs::types::JobStatusDetail;
+use citadel::jobs::types::ExecutorJobState;
 use citadel::models::JobDB;
 use common::Claims;
 use support::RecordingTransitioner;
@@ -40,7 +40,7 @@ impl JobExecutor for FailingExecutor {
     async fn cancel(&self, _: &str) -> Result<()> {
         Ok(())
     }
-    async fn status(&self, _: &str) -> Result<JobStatusDetail> {
+    async fn status(&self, _: &str) -> Result<ExecutorJobState> {
         Err(AppError::K8sApiError("unused".into()))
     }
 }

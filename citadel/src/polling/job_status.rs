@@ -1,57 +1,50 @@
-//! Job status polling for Kubernetes jobs
+//! Background job-status poller.
 //!
-//! Background poller that:
-//! - Polls K8s API every 30 seconds for job status changes
-//! - Detects jobs that failed to callback (network issues, crashes)
-//! - Updates job records in MongoDB accordingly
-//! - Cleans up completed K8s jobs after TTL expires
-//! - Timeout detection (jobs exceeding CITADEL_JOB_MAX_DURATION_SECS)
-//! - Reconciliation (detect missed callbacks during Citadel restart)
+//! Each tick (`CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`):
+//! 1. **Settle finished jobs whose callback was missed** (B15): ask the
+//!    executor; `Succeeded` → completed, `Failed` → failed, `NotFound` → read
+//!    the outcome from the shared storage.
+//! 2. **Time out** jobs older than `CITADEL_JOB_MAX_DURATION_SECS`.
+//! 3. **Cancel stuck `queued` jobs**, then **finish cancels** that never
+//!    reported (B11), using the same storage evidence (a job that committed
+//!    ends `completed`).
+//! 4. **Self-heal** Barbican for finished jobs it has not yet accepted
+//!    (`barbican_synced_at` unset), so a lost transition is retried without
+//!    re-reading every finished job forever (B15).
+//!
+//! Every terminal outcome goes through [`crate::jobs::finish::finish_job`],
+//! the same path as the callback.
 
-use crate::config::CitadelConfig;
+use crate::AppState;
 use crate::error::Result;
-use crate::integrations::barbican::InboxTransitioner;
-use crate::jobs::executor::JobExecutor;
-use crate::jobs::types::JobStatus;
-use crate::metrics::CitadelMetrics;
+use crate::jobs::finish::{
+    BarbicanSync, CANCELLED_CODE, Outcome, finish_job, forward_terminal_transition,
+    mark_barbican_synced, storage_shows_success,
+};
+use crate::jobs::types::{ExecutorJobState, JobStatus, JobType};
 use crate::models::JobDB;
 use futures::StreamExt;
 use mongodb::bson::doc;
-use std::sync::Arc;
 use tokio::time::{Duration, interval};
 use tracing::{error, info, warn};
 
-/// Background poller for K8s job status
+/// Background poller for job status.
 pub struct JobStatusPoller {
-    config: CitadelConfig,
-    executor: Arc<dyn JobExecutor>,
-    db_client: Arc<mongodb::Client>,
-    barbican_client: Arc<dyn InboxTransitioner>,
-    metrics: Arc<CitadelMetrics>,
+    state: AppState,
 }
 
 impl JobStatusPoller {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        config: CitadelConfig,
-        executor: Arc<dyn JobExecutor>,
-        db_client: Arc<mongodb::Client>,
-        barbican_client: Arc<dyn InboxTransitioner>,
-        metrics: Arc<CitadelMetrics>,
-    ) -> Self {
-        Self {
-            config,
-            executor,
-            db_client,
-            barbican_client,
-            metrics,
-        }
+    /// A poller acting with the service's state (executor, Barbican client,
+    /// notifiers, metrics, database).
+    pub fn new(state: AppState) -> Self {
+        Self { state }
     }
 
     /// Start background polling loop
     pub async fn run(self) -> Result<()> {
         // CITADEL_JOB_STATUS_POLL_INTERVAL_SECS (default 30; validated >= 1).
-        let poll_interval = Duration::from_secs(self.config.job_status_poll_interval_secs.max(1));
+        let poll_interval =
+            Duration::from_secs(self.state.config.job_status_poll_interval_secs.max(1));
         let mut ticker = interval(poll_interval);
 
         info!(
@@ -61,108 +54,110 @@ impl JobStatusPoller {
 
         loop {
             ticker.tick().await;
-
-            match self.poll_once().await {
-                Ok(()) => {}
-                Err(e) => {
-                    warn!("Job status poller tick failed: {}", e);
-                }
+            if let Err(e) = self.poll_once().await {
+                warn!("Job status poller tick failed: {}", e);
             }
-
-            info!("Job status poller tick completed");
         }
     }
 
     /// Serialize JobStatus to a string for MongoDB queries
     fn status_to_string(status: JobStatus) -> String {
-        // JobStatus uses serde rename_all = "snake_case"
-        match status {
-            JobStatus::Queued => "queued".to_string(),
-            JobStatus::Running => "running".to_string(),
-            JobStatus::Completed => "completed".to_string(),
-            JobStatus::Failed => "failed".to_string(),
-            JobStatus::Cancelling => "cancelling".to_string(),
-            JobStatus::Cancelled => "cancelled".to_string(),
-            JobStatus::TimedOut => "timed_out".to_string(),
-        }
+        crate::jobs::finish::status_str(&status).to_string()
     }
 
-    /// Execute a single polling cycle
     /// One poller tick. Public so integration tests can drive the poller
     /// without waiting for its interval.
     pub async fn poll_once(&self) -> Result<()> {
-        let jobs_coll = crate::db::jobs_collection(&self.db_client, &self.config);
-
-        // 1. Poll for running jobs that may have changed status in K8s
-        self.poll_running_jobs(&jobs_coll).await?;
-
-        // 2. Detect timed out jobs
+        let jobs_coll = crate::db::jobs_collection(&self.state.db_client, &self.state.config);
+        self.settle_finished_jobs(&jobs_coll).await?;
         self.detect_timed_out_jobs(&jobs_coll).await?;
-
-        // 3. Reconciliation: detect jobs where Citadel missed the callback
-        self.reconcile_orphaned_jobs(&jobs_coll).await?;
-
-        // 4. Cancel jobs stuck in `queued` (start sequence never finished),
-        //    then finish cancels whose job never reported (B11).
         self.cancel_stale_queued_jobs(&jobs_coll).await?;
         self.finalize_cancelling_jobs(&jobs_coll).await?;
-
-        // 5. Self-heal inbox state: terminal JobDB status but inbox still
-        //    mid-transition (lost callback / Barbican outage during callback).
         self.reconcile_inbox_transition(&jobs_coll).await?;
-
         Ok(())
     }
 
-    /// Poll running jobs for status changes in the executor
-    async fn poll_running_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
-        let filter = doc! {
-            "status": Self::status_to_string(JobStatus::Running),
-        };
-
+    async fn find_jobs(
+        jobs_coll: &mongodb::Collection<JobDB>,
+        filter: mongodb::bson::Document,
+    ) -> Result<Vec<JobDB>> {
         let mut cursor = jobs_coll.find(filter).await.map_err(|e| {
-            crate::error::AppError::DatabaseError(format!("Failed to query running jobs: {}", e))
+            crate::error::AppError::DatabaseError(format!("Failed to query jobs: {}", e))
         })?;
-
+        let mut jobs = Vec::new();
         while let Some(job) = cursor.next().await.transpose().map_err(|e| {
             crate::error::AppError::DatabaseError(format!("Failed to iterate jobs: {}", e))
         })? {
-            self.check_job_status(&job).await;
+            jobs.push(job);
         }
-
-        Ok(())
+        Ok(jobs)
     }
 
-    /// Check a single job's status against the executor
-    async fn check_job_status(&self, job: &JobDB) {
-        match self.executor.status(&job.job_id).await {
-            Ok(detail) => {
-                if matches!(
-                    detail.status,
-                    JobStatus::Completed
-                        | JobStatus::Failed
-                        | JobStatus::TimedOut
-                        | JobStatus::Cancelled
-                ) {
-                    warn!(
-                        "Job {} executor reports status {:?} but no callback received yet",
-                        job.job_id, detail.status
-                    );
+    /// Settle `running` jobs that finished without a callback (REVIEW.md
+    /// rev. 2, B15). This used to mark every finished job `failed`, so a
+    /// successful publish whose callback was lost ended with Barbican
+    /// `publish_failure` for data that had been committed.
+    async fn settle_finished_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
+        let running = Self::find_jobs(
+            jobs_coll,
+            doc! { "status": Self::status_to_string(JobStatus::Running) },
+        )
+        .await?;
+        for job in running {
+            let state = match self.state.executor.status(&job.job_id).await {
+                Ok(state) => state,
+                Err(e) => {
+                    warn!("Executor status of job {} unavailable: {}", job.job_id, e);
+                    continue;
                 }
-            }
-            Err(e) => {
-                error!(
-                    "Failed to get executor status for job {}: {}",
-                    job.job_id, e
-                );
+            };
+            let outcome = match state {
+                ExecutorJobState::Running => continue,
+                ExecutorJobState::Succeeded => {
+                    warn!("Job {} succeeded but its callback was missed", job.job_id);
+                    recovered_success(&job)
+                }
+                ExecutorJobState::Failed => {
+                    warn!("Job {} failed and its callback was missed", job.job_id);
+                    Outcome::ended(
+                        JobStatus::Failed,
+                        "job_failed_no_callback",
+                        "The executor reports the job failed; its callback was missed",
+                    )
+                }
+                ExecutorJobState::NotFound => {
+                    if storage_shows_success(&self.state.config, &job).await {
+                        warn!(
+                            "Job {} is gone from the executor; storage shows it succeeded",
+                            job.job_id
+                        );
+                        recovered_success(&job)
+                    } else {
+                        warn!(
+                            "Job {} is gone from the executor; storage shows no result",
+                            job.job_id
+                        );
+                        Outcome::ended(
+                            JobStatus::Failed,
+                            "job_lost",
+                            "The executor no longer knows the job and storage shows no \
+                             committed result",
+                        )
+                    }
+                }
+            };
+            if let Err(e) = finish_job(&self.state, &job, outcome).await {
+                error!("Failed to settle job {}: {}", job.job_id, e);
             }
         }
+        Ok(())
     }
 
     /// Detect jobs that have exceeded their maximum duration
     async fn detect_timed_out_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
         let now = chrono::Utc::now();
-        let cutoff = now - chrono::Duration::seconds(self.config.job_max_duration_secs as i64);
+        let cutoff =
+            now - chrono::Duration::seconds(self.state.config.job_max_duration_secs as i64);
 
         let filter = doc! {
             "status": {
@@ -192,11 +187,11 @@ impl JobStatusPoller {
         })? {
             warn!(
                 "Job {} has exceeded max duration ({}s), marking as timed out",
-                job.job_id, self.config.job_max_duration_secs
+                job.job_id, self.state.config.job_max_duration_secs
             );
 
             // Cancel the job in the executor
-            if let Err(e) = self.executor.cancel(&job.job_id).await {
+            if let Err(e) = self.state.executor.cancel(&job.job_id).await {
                 error!("Failed to cancel timed out job {}: {}", job.job_id, e);
             }
 
@@ -215,7 +210,7 @@ impl JobStatusPoller {
                 "$push": {
                     "errors": {
                         "code": "job_timeout",
-                        "message": format!("Job exceeded max duration of {} seconds", self.config.job_max_duration_secs),
+                        "message": format!("Job exceeded max duration of {} seconds", self.state.config.job_max_duration_secs),
                         "timestamp": now.to_rfc3339(),
                     }
                 }
@@ -241,83 +236,6 @@ impl JobStatusPoller {
 
         if timed_out_count > 0 {
             info!("Timed out {} jobs", timed_out_count);
-        }
-
-        Ok(())
-    }
-
-    /// Reconcile orphaned jobs (Citadel missed the callback)
-    async fn reconcile_orphaned_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
-        let filter = doc! {
-            "status": Self::status_to_string(JobStatus::Running),
-        };
-
-        let mut cursor = jobs_coll.find(filter).await.map_err(|e| {
-            crate::error::AppError::DatabaseError(format!(
-                "Failed to query running jobs for reconciliation: {}",
-                e
-            ))
-        })?;
-
-        while let Some(job) = cursor.next().await.transpose().map_err(|e| {
-            crate::error::AppError::DatabaseError(format!(
-                "Failed to iterate jobs for reconciliation: {}",
-                e
-            ))
-        })? {
-            // Check if job has an executor ID (was submitted)
-            let executor_id = job.executor.executor_id.clone();
-
-            if let Some(_eid) = executor_id {
-                // Check executor status
-                match self.executor.status(&job.job_id).await {
-                    Ok(detail) => {
-                        if matches!(
-                            detail.status,
-                            JobStatus::Completed | JobStatus::Failed | JobStatus::Cancelled
-                        ) {
-                            warn!(
-                                "Reconciliation: Job {} executor reports {:?} but callback was missed",
-                                job.job_id, detail.status
-                            );
-
-                            let now = chrono::Utc::now();
-                            // Treat missed callback as failure for safety
-                            let new_status = JobStatus::Failed;
-
-                            let update = doc! {
-                                "$set": {
-                                    "status": Self::status_to_string(new_status.clone()),
-                                    "updated_at": now.to_rfc3339(),
-                                },
-                                "$inc": {
-                                    "version": 1,
-                                },
-                                "$push": {
-                                    "errors": {
-                                        "code": "reconciliation_status_update",
-                                        "message": format!(
-                                            "Callback missed, executor reports status: {:?}, job marked as {:?}",
-                                            detail.status, new_status
-                                        ),
-                                        "timestamp": now.to_rfc3339(),
-                                    }
-                                }
-                            };
-
-                            let query = doc! { "job_id": &job.job_id, "version": job.version };
-                            if let Err(e) = jobs_coll.update_one(query, update).await {
-                                error!("Failed to update reconciled job {}: {}", job.job_id, e);
-                            } else {
-                                info!("Reconciled job {} to {:?}", job.job_id, new_status);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to reconcile job {}: {}", job.job_id, e);
-                    }
-                }
-            }
         }
 
         Ok(())
@@ -381,7 +299,7 @@ impl JobStatusPoller {
             }
             warn!("Job {} was stuck in queued; cancelling it", job.job_id);
             // Errors are retried by `finalize_cancelling_jobs`.
-            if let Err(e) = self.executor.cancel(&job.job_id).await {
+            if let Err(e) = self.state.executor.cancel(&job.job_id).await {
                 warn!("Stopping stale queued job {} failed: {}", job.job_id, e);
             }
         }
@@ -390,236 +308,137 @@ impl JobStatusPoller {
 
     /// Finish cancels that the job never reported (REVIEW.md rev. 2, B11).
     ///
-    /// A `cancelling` job normally ends through its own callback
-    /// (`cancelled`, or `completed` if it had already committed). If none
+    /// A `cancelling` job normally ends through its own callback. If none
     /// arrives within `CITADEL_JOB_CANCEL_GRACE_SECS` of the request (pod
     /// killed hard, callback lost), the poller:
     /// 1. asks the executor to stop the job again (idempotent); on error the
     ///    job is left for the next tick, since the work may still be running;
-    /// 2. marks the job `cancelled` (version-conditional: a late callback
-    ///    wins);
-    /// 3. sends Barbican `*_failure` with code `cancelled`, so the inbox
-    ///    becomes `failed`. A lost call is retried by the self-heal step.
+    /// 2. reads the outcome from storage (B15): a job that committed before
+    ///    it was stopped ends `completed`, otherwise `cancelled`;
+    /// 3. finishes it through `finish_job` (Barbican `*_complete`, or
+    ///    `*_failure` with code `cancelled`).
     async fn finalize_cancelling_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
-        let mut cursor = jobs_coll
-            .find(doc! { "status": Self::status_to_string(JobStatus::Cancelling) })
-            .await
-            .map_err(|e| {
-                crate::error::AppError::DatabaseError(format!(
-                    "Failed to query cancelling jobs: {}",
-                    e
-                ))
-            })?;
-
+        let cancelling = Self::find_jobs(
+            jobs_coll,
+            doc! { "status": Self::status_to_string(JobStatus::Cancelling) },
+        )
+        .await?;
         let now = chrono::Utc::now();
-        let grace = chrono::Duration::seconds(self.config.job_cancel_grace_secs as i64);
-        while let Some(job) = cursor.next().await.transpose().map_err(|e| {
-            crate::error::AppError::DatabaseError(format!("Failed to iterate jobs: {}", e))
-        })? {
+        let grace = chrono::Duration::seconds(self.state.config.job_cancel_grace_secs as i64);
+        for job in cancelling {
             let requested = job.cancel_requested_at.unwrap_or(job.updated_at);
             if now - requested < grace {
                 continue;
             }
-
-            if let Err(e) = self.executor.cancel(&job.job_id).await {
+            if let Err(e) = self.state.executor.cancel(&job.job_id).await {
                 warn!(
                     "Cancel of job {}: stopping it failed again ({}); retrying next tick",
                     job.job_id, e
                 );
                 continue;
             }
-
-            let update = doc! {
-                "$set": {
-                    "status": Self::status_to_string(JobStatus::Cancelled),
-                    "updated_at": now.to_rfc3339(),
-                },
-                "$inc": { "version": 1 },
-                "$push": { "errors": {
-                    "code": crate::handlers::job_callback::CANCELLED_CODE,
-                    "message": "Cancelled; the job did not report within the grace period",
-                    "timestamp": now.to_rfc3339(),
-                } },
-            };
-            match jobs_coll
-                .update_one(
-                    doc! { "job_id": &job.job_id, "version": job.version },
-                    update,
+            let outcome = if storage_shows_success(&self.state.config, &job).await {
+                warn!(
+                    "Job {} committed before its cancel took effect; finishing it as completed",
+                    job.job_id
+                );
+                recovered_success(&job)
+            } else {
+                Outcome::ended(
+                    JobStatus::Cancelled,
+                    CANCELLED_CODE,
+                    "Cancelled; the job did not report within the grace period",
                 )
-                .await
-            {
-                Ok(r) if r.matched_count == 1 => {}
-                Ok(_) => continue, // a callback finished the job first
-                Err(e) => {
-                    error!("Failed to finalize cancel of job {}: {}", job.job_id, e);
-                    continue;
-                }
+            };
+            match finish_job(&self.state, &job, outcome).await {
+                Ok(true) => info!("Finalized cancel of job {}", job.job_id),
+                Ok(false) => {} // its callback finished it first
+                Err(e) => error!("Failed to finalize cancel of job {}: {}", job.job_id, e),
             }
-            info!("Finalized cancel of job {}", job.job_id);
-            self.metrics
-                .jobs_total
-                .with_label_values(&["cancelled"])
-                .inc();
-            self.send_failure(&job, &JobStatus::Cancelled).await;
         }
         Ok(())
     }
 
-    /// Send Barbican the `*_failure` matching a failed/cancelled/timed-out
-    /// job. Errors are logged and metered; the self-heal step retries.
-    async fn send_failure(&self, job: &JobDB, status: &JobStatus) {
-        use crate::handlers::job_callback::failure_reason;
-        let result = match &job.job_type {
-            crate::jobs::types::JobType::PublishInbox { inbox_id, .. } => {
-                let (code, message) = failure_reason(status, "publish");
-                self.barbican_client
-                    .publish_failure(inbox_id, &job.job_id, &code, &message)
-                    .await
-            }
-            crate::jobs::types::JobType::DeleteInbox { inbox_id } => {
-                let (code, message) = failure_reason(status, "delete");
-                self.barbican_client
-                    .delete_failure(inbox_id, &job.job_id, &code, &message)
-                    .await
-            }
-        };
-        if let Err(e) = result {
-            error!(
-                "Barbican failure for job {} not delivered: {}",
-                job.job_id, e
-            );
-            self.metrics.barbican_api_errors_total.inc();
-        }
-    }
-
-    /// Self-heal inbox state that is stuck mid-transition.
+    /// Self-heal Barbican for finished jobs it has not accepted yet.
     ///
-    /// For jobs whose `JobDB` is in a terminal status (`completed`/`failed`/
-    /// `timed_out`) but whose inbox is still `Publishing`/`Deleting` (or
-    /// `Creating`), re-issue the appropriate complete/failure transition so a
-    /// lost callback or a Barbican outage during the callback does not leave
-    /// the inbox permanently stuck (P1.2, D1).
-    ///
-    /// `Creating` is only re-issued when the job's own terminal status proves
-    /// the create finished (completed => create_complete; failed => create_failure)
-    /// and the inbox `current_job_id` matches this job. Bounded to one attempt
-    /// per tick (the next tick retries if Barbican was down); reconciled
-    /// transitions are logged and metered but never fail the tick.
+    /// Reads only terminal jobs without `barbican_synced_at` (B15; this used
+    /// to re-read every finished job on every tick). For each:
+    /// - inbox gone, or no longer `publishing`/`deleting` under this job →
+    ///   nothing to heal: mark synced;
+    /// - otherwise re-send the matching transition (same codes as the
+    ///   callback) and mark synced once Barbican accepts or definitely
+    ///   rejects it. Transport errors leave it for the next tick.
     async fn reconcile_inbox_transition(
         &self,
         jobs_coll: &mongodb::Collection<JobDB>,
     ) -> Result<()> {
-        let terminal_statuses = vec![
-            Self::status_to_string(JobStatus::Completed),
-            Self::status_to_string(JobStatus::Failed),
-            Self::status_to_string(JobStatus::TimedOut),
-            Self::status_to_string(JobStatus::Cancelled),
-        ];
+        let terminal: Vec<String> = [
+            JobStatus::Completed,
+            JobStatus::Failed,
+            JobStatus::TimedOut,
+            JobStatus::Cancelled,
+        ]
+        .into_iter()
+        .map(Self::status_to_string)
+        .collect();
+        let unsynced = Self::find_jobs(
+            jobs_coll,
+            doc! { "status": { "$in": terminal }, "barbican_synced_at": null },
+        )
+        .await?;
 
-        let filter = doc! {
-            "status": { "$in": terminal_statuses },
-        };
-
-        let mut cursor = jobs_coll.find(filter).await.map_err(|e| {
-            crate::error::AppError::DatabaseError(format!("Failed to query terminal jobs: {}", e))
-        })?;
-
-        let inboxes_coll = crate::db::inboxes_collection(&self.db_client, &self.config);
-
-        while let Some(job) = cursor.next().await.transpose().map_err(|e| {
-            crate::error::AppError::DatabaseError(format!("Failed to iterate terminal jobs: {}", e))
-        })? {
-            // Skip jobs that haven't finished (recently submitted etc.).
-            let terminal_ok = matches!(
-                job.status,
-                JobStatus::Completed
-                    | JobStatus::Failed
-                    | JobStatus::TimedOut
-                    | JobStatus::Cancelled
-            );
-            if !terminal_ok {
+        let inboxes_coll = crate::db::inboxes_collection(&self.state.db_client, &self.state.config);
+        for job in unsynced {
+            let inbox = match inboxes_coll.find_one(doc! { "_id": job.inbox_id }).await {
+                Ok(inbox) => inbox,
+                Err(e) => {
+                    warn!("Self-heal: inbox {} lookup failed: {}", job.inbox_id, e);
+                    continue;
+                }
+            };
+            let in_progress = match (&job.job_type, &inbox) {
+                (JobType::PublishInbox { .. }, Some(i)) => {
+                    i.status == common::InboxStatus::Publishing
+                }
+                (JobType::DeleteInbox { .. }, Some(i)) => i.status == common::InboxStatus::Deleting,
+                (_, None) => false,
+            };
+            let ours = inbox
+                .as_ref()
+                .is_some_and(|i| i.current_job_id.as_deref() == Some(job.job_id.as_str()));
+            if !(in_progress && ours) {
+                mark_barbican_synced(&self.state, &job.job_id).await;
                 continue;
             }
 
-            // Fetch the inbox to see whether it is still stuck mid-transition.
-            let inbox = match inboxes_coll.find_one(doc! { "_id": job.inbox_id }).await {
-                Ok(Some(inbox)) => inbox,
-                Ok(None) | Err(_) => continue, // nothing to heal
-            };
-
-            let inbox_id = job.inbox_id;
-
-            match &job.job_type {
-                crate::jobs::types::JobType::PublishInbox { .. } => {
-                    if !matches!(inbox.status, common::InboxStatus::Publishing) {
-                        continue;
-                    }
-                    // Only heal when this job is the one currently driving the
-                    // inbox (guards against stale jobs overtaking newer ones).
-                    if inbox.current_job_id.as_deref() != Some(job.job_id.as_str()) {
-                        continue;
-                    }
-                    if job.status == JobStatus::Completed {
-                        warn!(
-                            "Self-heal: inbox {} stuck in Publishing; re-issuing publish_complete for job {}",
-                            inbox_id, job.job_id
-                        );
-                        let protected_path = inbox.warehouse_path.clone();
-                        if let Err(e) = self
-                            .barbican_client
-                            .publish_complete(&inbox_id, &job.job_id, 0, 0, &protected_path)
-                            .await
-                        {
-                            error!(
-                                "Self-heal publish_complete failed for job {}: {}",
-                                job.job_id, e
-                            );
-                            self.metrics.barbican_api_errors_total.inc();
-                        }
-                    } else {
-                        warn!(
-                            "Self-heal: inbox {} stuck in Publishing; re-issuing publish_failure for job {}",
-                            inbox_id, job.job_id
-                        );
-                        self.send_failure(&job, &job.status).await;
-                    }
-                }
-                crate::jobs::types::JobType::DeleteInbox { .. } => {
-                    if !matches!(inbox.status, common::InboxStatus::Deleting) {
-                        continue;
-                    }
-                    if inbox.current_job_id.as_deref() != Some(job.job_id.as_str()) {
-                        continue;
-                    }
-                    if job.status == JobStatus::Completed {
-                        warn!(
-                            "Self-heal: inbox {} stuck in Deleting; re-issuing delete_complete for job {}",
-                            inbox_id, job.job_id
-                        );
-                        if let Err(e) = self
-                            .barbican_client
-                            .delete_complete(&inbox_id, &job.job_id)
-                            .await
-                        {
-                            error!(
-                                "Self-heal delete_complete failed for job {}: {}",
-                                job.job_id, e
-                            );
-                            self.metrics.barbican_api_errors_total.inc();
-                        }
-                    } else {
-                        warn!(
-                            "Self-heal: inbox {} stuck in Deleting; re-issuing delete_failure for job {}",
-                            inbox_id, job.job_id
-                        );
-                        self.send_failure(&job, &job.status).await;
-                    }
-                }
+            warn!(
+                "Self-heal: inbox {} still in progress under finished job {} ({:?}); re-sending",
+                job.inbox_id, job.job_id, job.status
+            );
+            let (files, bytes) = job
+                .result
+                .as_ref()
+                .map(|r| (r.files_transferred, r.total_bytes))
+                .unwrap_or((0, 0));
+            if forward_terminal_transition(&self.state, &job, &job.status, files, bytes).await
+                == BarbicanSync::Settled
+            {
+                mark_barbican_synced(&self.state, &job.job_id).await;
             }
         }
-
         Ok(())
     }
+}
+
+/// A success recovered without a callback: counts from the last progress
+/// report, if any.
+fn recovered_success(job: &JobDB) -> Outcome {
+    let (files, bytes) = job
+        .progress
+        .as_ref()
+        .map(|p| (p.processed_files, p.processed_bytes))
+        .unwrap_or((0, 0));
+    Outcome::completed(files, bytes)
 }
 
 #[cfg(test)]

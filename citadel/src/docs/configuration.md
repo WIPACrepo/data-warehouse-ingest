@@ -346,7 +346,7 @@ CITADEL_JOB_METADATA_POLL_INTERVAL_SECS=15
 CITADEL_PROGRESS_UPDATE_INTERVAL_SECS=30
 ```
 
-> **Status**: the background job status poller (`polling/job_status.rs`) is active — it polls K8s job status, detects timeouts, reconciles missed callbacks (re-issuing terminal Barbican transitions), and cleans up completed jobs. `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` and `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` are forwarded to job executors (Kubernetes + mock) so in-cluster jobs report progress on the same cadence (P4.1).
+> **Status**: the background job status poller (`polling/job_status.rs`) is active: it settles jobs whose callback was missed (from the executor's state, or the shared storage when the executor no longer knows the job), detects timeouts, finishes stale `queued`/`cancelling` jobs, and re-sends Barbican transitions that were not accepted (decision 19). `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` and `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` are forwarded to job executors (Kubernetes + mock) so in-cluster jobs report progress on the same cadence (P4.1).
 
 ---
 

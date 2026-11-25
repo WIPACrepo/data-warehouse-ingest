@@ -93,6 +93,7 @@ impl JobBuilder {
             result: None,
             timeout_at: self.timeout_at,
             cancel_requested_at: None,
+            barbican_synced_at: None,
         }
     }
 }

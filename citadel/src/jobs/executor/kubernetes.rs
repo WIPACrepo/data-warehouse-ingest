@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::config::CitadelConfig;
 use crate::error::{AppError, Result};
 use crate::jobs::executor::JobExecutor;
-use crate::jobs::types::{JobExecutorInfo, JobStatus, JobStatusDetail};
+use crate::jobs::types::ExecutorJobState;
 use crate::models::JobDB;
 use k8s_openapi::api::batch::v1::Job as K8sJob;
 use k8s_openapi::api::core::v1::{
@@ -388,32 +388,15 @@ impl JobExecutor for KubernetesExecutor {
         }
     }
 
-    async fn status(&self, job_id: &str) -> Result<JobStatusDetail> {
+    async fn status(&self, job_id: &str) -> Result<ExecutorJobState> {
         let jobs_api = kube::api::Api::<K8sJob>::namespaced(self.client.clone(), &self.namespace);
         let job_name = format!("citadel-job-{}", job_id);
 
         match jobs_api.get(&job_name).await {
-            Ok(k8s_job) => {
-                let status = k8s_job_status_to_citadel(&k8s_job);
-                Ok(JobStatusDetail {
-                    job_id: job_id.to_string(),
-                    status,
-                    progress: None,
-                    executor: JobExecutorInfo {
-                        executor_type: "kubernetes".to_string(),
-                        executor_id: Some(job_name),
-                    },
-                })
-            }
-            Err(kube::Error::Api(e)) if e.code == 404 => Ok(JobStatusDetail {
-                job_id: job_id.to_string(),
-                status: JobStatus::Completed,
-                progress: None,
-                executor: JobExecutorInfo {
-                    executor_type: "kubernetes".to_string(),
-                    executor_id: Some(format!("citadel-job-{}", job_id)),
-                },
-            }),
+            Ok(k8s_job) => Ok(k8s_job_state(&k8s_job)),
+            // Removed after `ttlSecondsAfterFinished`, or deleted by a cancel.
+            // The outcome is unknown here (it used to read as `Completed`).
+            Err(kube::Error::Api(e)) if e.code == 404 => Ok(ExecutorJobState::NotFound),
             Err(e) => {
                 error!("Failed to get Kubernetes job status: {}", e);
                 Err(AppError::KubernetesError(format!(
@@ -434,20 +417,29 @@ fn cancel_delete_params() -> kube::api::DeleteParams {
     kube::api::DeleteParams::background()
 }
 
-fn k8s_job_status_to_citadel(k8s_job: &K8sJob) -> JobStatus {
-    if let Some(status) = &k8s_job.status {
-        if status.succeeded.unwrap_or_default() > 0 {
-            return JobStatus::Completed;
-        }
-        if status.failed.unwrap_or_default() > 0 {
-            return JobStatus::Failed;
-        }
-        if status.active.unwrap_or_default() > 0 {
-            return JobStatus::Running;
-        }
+/// Map a Kubernetes Job to [`ExecutorJobState`] using its final conditions
+/// (`Complete` / `Failed` with status `True`), which Kubernetes sets only
+/// once the Job is finished. Pod counters are not used: with retries a
+/// `failed` count can be non-zero while another pod still runs.
+fn k8s_job_state(k8s_job: &K8sJob) -> ExecutorJobState {
+    let conditions = k8s_job
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let is_true = |kind: &str| {
+        conditions
+            .iter()
+            .any(|c| c.type_ == kind && c.status == "True")
+    };
+    if is_true("Complete") {
+        ExecutorJobState::Succeeded
+    } else if is_true("Failed") {
+        ExecutorJobState::Failed
+    } else {
+        ExecutorJobState::Running
     }
-
-    JobStatus::Running
 }
 
 #[cfg(test)]
@@ -756,6 +748,44 @@ pub(crate) mod storage_tests {
             params.propagation_policy,
             Some(kube::api::PropagationPolicy::Background)
         ));
+    }
+
+    /// B15: only the Job's final conditions decide the outcome.
+    #[test]
+    fn test_k8s_job_state_uses_final_conditions() {
+        use k8s_openapi::api::batch::v1::{JobCondition, JobStatus as K8sStatus};
+        let job = |conditions: Vec<(&str, &str)>, failed: i32| K8sJob {
+            status: Some(K8sStatus {
+                failed: Some(failed),
+                conditions: Some(
+                    conditions
+                        .into_iter()
+                        .map(|(t, s)| JobCondition {
+                            type_: t.to_string(),
+                            status: s.to_string(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            k8s_job_state(&job(vec![("Complete", "True")], 0)),
+            ExecutorJobState::Succeeded
+        );
+        assert_eq!(
+            k8s_job_state(&job(vec![("Failed", "True")], 2)),
+            ExecutorJobState::Failed
+        );
+        // A failed pod with a retry still running is not finished.
+        assert_eq!(k8s_job_state(&job(vec![], 1)), ExecutorJobState::Running);
+        assert_eq!(
+            k8s_job_state(&job(vec![("Complete", "False")], 0)),
+            ExecutorJobState::Running
+        );
+        assert_eq!(k8s_job_state(&K8sJob::default()), ExecutorJobState::Running);
     }
 
     #[test]

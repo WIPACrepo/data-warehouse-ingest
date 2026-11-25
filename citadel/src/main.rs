@@ -179,18 +179,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Start background job status poller
-    let poller_config = app_state.config.clone();
-    let poller_executor = app_state.executor.clone();
-    let poller_db = app_state.db_client.clone();
-    let poller_barbican = app_state.barbican_client.clone();
-    let poller_metrics = app_state.metrics.clone();
-    let poller = JobStatusPoller::new(
-        poller_config.as_ref().clone(),
-        poller_executor,
-        poller_db,
-        poller_barbican,
-        poller_metrics,
-    );
+    let poller = JobStatusPoller::new(app_state.clone());
     tokio::spawn(async move {
         if let Err(e) = poller.run().await {
             error!("Job status poller error: {}", e);
