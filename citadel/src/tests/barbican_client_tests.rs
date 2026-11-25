@@ -110,3 +110,125 @@ async fn test_persistent_401_is_an_error_without_looping() {
     // retry_max = 0: one attempt + one token-refresh retry.
     assert_eq!(stub.seen.lock().unwrap().len(), 2);
 }
+
+// ---------------------------------------------------------------------------
+// Retry / circuit-breaker classification (REVIEW.md B6)
+// ---------------------------------------------------------------------------
+
+/// A stub Barbican whose `publish/start` always answers `status` with a
+/// `common::api::ErrorBody`, counting requests.
+async fn start_status_stub(status: StatusCode) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/api/v1/inbox/{id}/publish/start",
+            post(
+                move |State(hits): State<Arc<std::sync::atomic::AtomicUsize>>| async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        status,
+                        Json(common::api::ErrorBody {
+                            error: "some_code".into(),
+                            message: "stub detail".into(),
+                        }),
+                    )
+                },
+            ),
+        )
+        .with_state(hits.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, hits)
+}
+
+/// A client with `retry_max` retries, 1 ms backoff and no service token.
+fn plain_client(barbican_url: &str, retry_max: u32) -> BarbicanClient {
+    BarbicanClient::new(CitadelConfig {
+        barbican_api_url: barbican_url.to_string(),
+        barbican_api_retry_max: retry_max,
+        barbican_api_retry_backoff_ms: 1,
+        ..CitadelConfig::default()
+    })
+}
+
+fn hits(counter: &std::sync::atomic::AtomicUsize) -> usize {
+    counter.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 4xx rejections: one request, a typed error carrying Barbican's message,
+/// and the breaker stays closed even after many of them.
+#[tokio::test]
+async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
+    use common::AppError;
+    // (Barbican status, check on the resulting error)
+    type Case = (StatusCode, fn(&AppError) -> bool);
+    let cases: [Case; 4] = [
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            |e| matches!(e, AppError::InvalidStateTransition(m) if m == "stub detail"),
+        ),
+        (StatusCode::NOT_FOUND, |e| {
+            matches!(e, AppError::InboxNotFound(_))
+        }),
+        (StatusCode::CONFLICT, |e| matches!(e, AppError::Conflict(_))),
+        (StatusCode::BAD_REQUEST, |e| {
+            matches!(e, AppError::BadGateway(_))
+        }),
+    ];
+    for (status, is_expected) in cases {
+        let (url, counter) = start_status_stub(status).await;
+        let client = plain_client(&url, 3);
+        // More calls than the breaker threshold (retry_max = 3).
+        for _ in 0..5 {
+            let err = client
+                .publish_start(&ObjectId::new(), "job-1")
+                .await
+                .unwrap_err();
+            assert!(is_expected(&err), "{status}: unexpected {err:?}");
+        }
+        assert_eq!(
+            hits(&counter),
+            5,
+            "{status}: one request per call, no retries"
+        );
+    }
+}
+
+/// 5xx is retried `retry_max` times, then counts toward the breaker; once the
+/// breaker is open, calls fail fast without reaching Barbican.
+#[tokio::test]
+async fn test_5xx_is_retried_and_trips_breaker() {
+    let (url, counter) = start_status_stub(StatusCode::SERVICE_UNAVAILABLE).await;
+    let client = plain_client(&url, 1);
+
+    let err = client
+        .publish_start(&ObjectId::new(), "job-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, common::AppError::BadGateway(_)), "{err:?}");
+    assert_eq!(hits(&counter), 2, "1 attempt + retry_max (1) retries");
+
+    // Breaker threshold is max(retry_max, 1) = 1 failure: now open.
+    let err = client
+        .publish_start(&ObjectId::new(), "job-1")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, common::AppError::ServiceUnavailable(_)),
+        "{err:?}"
+    );
+    assert_eq!(hits(&counter), 2, "open breaker must not send");
+}
+
+/// 429 is retryable (Barbican is overloaded, not refusing).
+#[tokio::test]
+async fn test_429_is_retried() {
+    let (url, counter) = start_status_stub(StatusCode::TOO_MANY_REQUESTS).await;
+    let client = plain_client(&url, 2);
+    client
+        .publish_start(&ObjectId::new(), "job-1")
+        .await
+        .unwrap_err();
+    assert_eq!(hits(&counter), 3, "1 attempt + 2 retries");
+}

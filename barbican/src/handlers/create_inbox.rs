@@ -90,7 +90,7 @@ pub async fn create_inbox(
         let id_str = id.map(|v| v.to_hex()).unwrap_or_default();
         tokio::spawn(async move {
             match citadel_clone.trigger_create(&id_str, &warehouse_path).await {
-                Ok(resp) => tracing::info!("Citadel create triggered: job_id={}", resp.job_id),
+                Ok(resp) => tracing::info!("Citadel created inbox at {}", resp.inbox_path),
                 Err(e) => {
                     tracing::error!("Failed to trigger Citadel create: {}", e);
                     if let Some(id) = id

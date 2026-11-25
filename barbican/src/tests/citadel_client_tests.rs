@@ -36,7 +36,15 @@ async fn start_stub(reject_first: usize) -> (String, Stub) {
                 if n <= st.reject_first {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
-                Ok(Json(json!({ "job_id": "job-1", "message": "ok" })))
+                // Citadel's real response shape (common::api). The old stub
+                // returned `{job_id, message}`, which hid REVIEW.md B2.
+                Ok(Json(json!({
+                    "job_id": "job-1",
+                    "inbox_id": "abc",
+                    "status": "running",
+                    "job_type": "publish",
+                    "message": "publish job submitted"
+                })))
             }),
         )
         .with_state(stub.clone());
@@ -91,4 +99,65 @@ async fn test_persistent_401_returns_error() {
     let (client, _kc) = client(&url).await;
     assert!(client.trigger_publish("abc").await.is_err());
     assert_eq!(stub.seen.lock().unwrap().len(), 2, "one refresh retry only");
+}
+
+/// A timeout may mean Citadel already started the job, so the trigger is
+/// NOT re-sent (it would start a second job) and the error says the outcome
+/// is unknown.
+#[tokio::test]
+async fn test_timeout_is_not_retried() {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/api/v1/inbox/{id}/publish",
+            post(
+                |State(hits): State<Arc<std::sync::atomic::AtomicUsize>>| async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    StatusCode::ACCEPTED
+                },
+            ),
+        )
+        .with_state(hits.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let config = Config {
+        citadel_api_url: url,
+        citadel_api_retry_max: 3,
+        citadel_api_timeout_secs: 1,
+        ..Config::default()
+    };
+    let client = CitadelClient::new(&config, None).unwrap();
+    let err = client.trigger_publish("abc").await.unwrap_err();
+    assert!(
+        matches!(err, crate::clients::CitadelError::OutcomeUnknown(_)),
+        "{err:?}"
+    );
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "no retry"
+    );
+}
+
+/// Connection refused: the request was never delivered, so it is retried.
+#[tokio::test]
+async fn test_connect_failure_is_retried() {
+    let url = crate::test_utils::citadel_stub::unreachable_url().await;
+    let config = Config {
+        citadel_api_url: url,
+        citadel_api_retry_max: 2,
+        ..Config::default()
+    };
+    let client = CitadelClient::new(&config, None).unwrap();
+    let started = std::time::Instant::now();
+    let err = client.trigger_publish("abc").await.unwrap_err();
+    assert!(
+        matches!(err, crate::clients::CitadelError::RequestFailed(_)),
+        "{err:?}"
+    );
+    // Two attempts with one 1 s backoff between them.
+    assert!(started.elapsed() >= std::time::Duration::from_millis(900));
 }

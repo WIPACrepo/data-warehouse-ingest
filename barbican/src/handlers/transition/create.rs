@@ -4,55 +4,18 @@ use std::sync::Arc;
 
 use crate::AppState;
 use common::{AppError, AppJson, InboxDB, InboxError, InboxProgress, InboxStatus};
-use serde::{Deserialize, Serialize};
+// Request bodies are the shared wire types (D-B1.5).
+use common::api::{
+    CreateCompleteRequest, CreateFailureRequest, StartRequest, TransferProgressRequest,
+};
 
-use super::apply_versioned_update;
-
-/// Request body for create start operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct CreateStartRequest {
-    pub job_id: String,
-}
-
-/// Request body for create progress operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct CreateProgressRequest {
-    pub job_id: String,
-    pub phase: String,
-    #[serde(default)]
-    pub total_files: u64,
-    #[serde(default)]
-    pub processed_files: u64,
-    #[serde(default)]
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub transferred_bytes: u64,
-}
-
-/// Request body for create complete operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct CreateCompleteRequest {
-    pub job_id: String,
-    pub inbox_path: String,
-}
-
-/// Request body for create failure operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct CreateFailureRequest {
-    pub job_id: String,
-    pub error_code: String,
-    pub error_message: String,
-    #[serde(default)]
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub transferred_bytes: u64,
-}
+use super::{StartReplay, apply_versioned_update, check_start_replay};
 
 /// Start inbox creation - transitions from Active to Creating
 pub async fn create_start(
     State(state): State<Arc<AppState>>,
     Path(id): Path<ObjectId>,
-    Json(input): Json<CreateStartRequest>,
+    Json(input): Json<StartRequest>,
 ) -> Result<AppJson<InboxDB>, AppError> {
     let mut inbox = state
         .store
@@ -60,6 +23,14 @@ pub async fn create_start(
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?
         .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
+
+    // Same job_id replayed after its first attempt committed: return the
+    // inbox unchanged (D-B1.4).
+    if check_start_replay(&inbox, InboxStatus::Creating, &input.job_id)?
+        == StartReplay::AlreadyStarted
+    {
+        return Ok(AppJson::new(inbox));
+    }
 
     // Validate state transition
     if inbox.status != InboxStatus::Active {
@@ -78,7 +49,7 @@ pub async fn create_start(
         "$set": {
             "status": "creating",
             "current_job_id": inbox.current_job_id.clone(),
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -92,7 +63,7 @@ pub async fn create_start(
 pub async fn create_progress(
     State(state): State<Arc<AppState>>,
     Path(id): Path<ObjectId>,
-    Json(input): Json<CreateProgressRequest>,
+    Json(input): Json<TransferProgressRequest>,
 ) -> Result<AppJson<InboxDB>, AppError> {
     let mut inbox = state
         .store
@@ -133,7 +104,7 @@ pub async fn create_progress(
     let update = doc! {
         "$set": {
             "progress": mongodb::bson::to_document(&progress).unwrap(),
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -183,7 +154,7 @@ pub async fn create_complete(
             "inbox_path": inbox.inbox_path.clone(),
             "current_job_id": None::<String>,
             "progress": None::<mongodb::bson::Document>,
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -241,7 +212,7 @@ pub async fn create_failure(
             "error": mongodb::bson::to_document(&error).unwrap(),
             "current_job_id": None::<String>,
             "progress": None::<mongodb::bson::Document>,
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };

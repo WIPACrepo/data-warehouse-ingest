@@ -1,3 +1,3 @@
 pub mod citadel;
 
-pub use citadel::{CitadelClient, CitadelError, StartOperationResponse};
+pub use citadel::{CitadelClient, CitadelError};

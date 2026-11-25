@@ -12,6 +12,7 @@ mongodb = { workspace = true }
 prometheus = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -29,7 +30,6 @@ axum-test = { workspace = true }
 # the same pattern.
 common = { workspace = true, features = ["test-utils"] }
 mockall = { workspace = true }
-serde_json = { workspace = true }
 tower = { workspace = true }
 
 [features]

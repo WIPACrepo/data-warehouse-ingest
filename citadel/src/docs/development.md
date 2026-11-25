@@ -64,9 +64,12 @@ data-warehouse-ingest/
 ├── barbican/           # Barbican crate (frontend)
 │   ├── Cargo.toml
 │   └── src/
-└── common/             # Shared library
+├── common/             # Shared library (incl. `common::api` wire types)
+│   ├── Cargo.toml
+│   └── src/
+└── e2e/                # Test-only crate: Barbican + Citadel end-to-end tests
     ├── Cargo.toml
-    └── src/
+    └── tests/
 ```
 
 ### Build Commands
@@ -242,10 +245,23 @@ Related unit suites: `compensate_tests` (compensation against `MockInboxTransiti
 
 ### MongoDB Integration Tests
 
-[`citadel/tests/compensation.rs`](../../tests/compensation.rs) checks that a publish whose executor submission fails calls `publish_failure` and takes the job out of the in-flight quota. It needs MongoDB:
+[`citadel/tests/compensation.rs`](../../tests/compensation.rs) checks the start sequence's failure handling against a recording `InboxTransitioner`:
+- an executor submission failure calls `publish_failure` and takes the job out of the in-flight quota;
+- a definite `*_start` rejection (404/409/422) removes the job row and passes the status through;
+- an ambiguous `*_start` failure keeps the job, marks it `failed` and calls `*_failure` (REVIEW.md B7).
+
+It needs MongoDB:
 
 ```bash
 cargo test -p citadel --test compensation --features integration-tests
+```
+
+### Cross-Service (End-to-End) Tests
+
+Tests that drive Barbican and Citadel together live in the test-only [`e2e/`](../../../e2e/README.md) crate, so neither service has to depend on the other. They need MongoDB:
+
+```bash
+cargo test -p e2e --features integration-tests
 ```
 
 ### Transfer Test Suite
@@ -352,7 +368,7 @@ pub enum JobType {
 }
 ```
 
-**2. Enforce the in-flight quota** in the new handler: call `count_in_flight_jobs(&app_state, "<job_type>")` from [`src/handlers/publish_inbox.rs`](../handlers/publish_inbox.rs) after inserting the `JobDB` and before the Barbican `*_start` call, and reject with `quota_exceeded` + `rollback_job` + `429` (as `publish_inbox`/`delete_inbox` do — D8). Add a `CITADEL_QUEUE_<TYPE>_RATE_LIMIT` setting if it needs its own limit.
+**2. Reuse the start sequence**: add a `JobOp` variant in [`src/handlers/job_start.rs`](../handlers/job_start.rs) (job type, `job_type.type` tag, queue limit) and call `start_job(state, JobOp::MyNew, inbox_id)` from the handler. It inserts the `JobDB`, enforces the in-flight quota (D8), calls Barbican `*_start`, submits to the executor, handles start failures (rollback vs. compensation), and runs detached so a client disconnect cannot interrupt it. Add a `CITADEL_QUEUE_<TYPE>_RATE_LIMIT` setting if it needs its own limit.
 
 **3. Add a handler** in [`src/handlers/`](../handlers/) and register the route in [`src/main.rs`](../main.rs).
 

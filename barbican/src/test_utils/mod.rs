@@ -1,6 +1,9 @@
 pub use common::test_utils::*;
 
 #[cfg(test)]
+pub mod citadel_stub;
+
+#[cfg(test)]
 pub use common::MockInboxStore;
 
 use crate::{AppState, Config};

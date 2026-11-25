@@ -278,8 +278,8 @@ Configuration for communication with the Citadel backend service.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BARBICAN_CITADEL_API_URL` | `http://citadel:8081` | Citadel API base URL |
-| `BARBICAN_CITADEL_API_TIMEOUT_SECS` | `30` | HTTP request timeout |
-| `BARBICAN_CITADEL_API_RETRY_MAX` | `3` | Maximum retry attempts |
+| `BARBICAN_CITADEL_API_TIMEOUT_SECS` | `30` | HTTP request timeout. Publish/delete requests wait for Citadel's whole start sequence, so keep this above Citadel's worst case (its own Barbican retries); a timeout is reported as 502 "outcome unknown" and is not retried |
+| `BARBICAN_CITADEL_API_RETRY_MAX` | `3` | Maximum attempts for a trigger that could not be **delivered** (connection failure). Timeouts are never retried: the trigger is not idempotent |
 | `BARBICAN_CITADEL_CLIENT_ID` | *(unset)* | Keycloak client ID for the client-credentials grant (production mode) |
 | `BARBICAN_CITADEL_CLIENT_SECRET` | *(unset)* | Its client secret, read from this **environment variable** |
 | `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` | *(unset)* | **Development only**: path to a pre-issued JWT, re-read on every refresh |

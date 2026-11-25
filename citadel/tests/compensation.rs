@@ -1,7 +1,10 @@
 //! Integration tests (MongoDB) for failed publishes:
 //! - executor submission fails → Barbican `publish_failure` is called and the
 //!   job is marked failed (leaves the in-flight quota);
-//! - Barbican `publish_start` fails → the queued job row is removed.
+//! - Barbican definitely rejects `*_start` (404/409/422) → the queued job row
+//!   is removed and Barbican's error is passed through;
+//! - `*_start` fails ambiguously (5xx/transport) → the job is kept, marked
+//!   failed, and `*_failure` is called (REVIEW.md B7).
 //!
 //! Run with: `cargo test -p citadel --test compensation --features integration-tests`
 
@@ -17,6 +20,7 @@ use citadel::AppState;
 use citadel::config::CitadelConfig;
 use citadel::error::{AppError, Result};
 use citadel::handlers::compensate::codes;
+use citadel::handlers::delete_inbox::delete_inbox;
 use citadel::handlers::publish_inbox::{count_in_flight_jobs, publish_inbox};
 use citadel::integrations::barbican::InboxTransitioner;
 use citadel::jobs::executor::JobExecutor;
@@ -26,11 +30,11 @@ use common::auth::ResourceAccess;
 use common::{Claims, InboxDB};
 
 /// Records `(method, error_code)` for every call. All calls succeed except
-/// `*_start` when `fail_start` is set.
+/// `*_start`, which returns `start_error()` when set.
 #[derive(Default)]
 struct RecordingTransitioner {
     calls: Mutex<Vec<(String, String)>>,
-    fail_start: bool,
+    start_error: Option<fn() -> AppError>,
 }
 
 impl RecordingTransitioner {
@@ -39,8 +43,10 @@ impl RecordingTransitioner {
             .lock()
             .unwrap()
             .push((method.to_string(), code.to_string()));
-        if self.fail_start && method.ends_with("_start") {
-            return Err(AppError::Conflict("simulated start rejection".into()));
+        if let Some(make_err) = self.start_error
+            && method.ends_with("_start")
+        {
+            return Err(make_err());
         }
         Ok(common::test_utils::create_test_inbox_with_id(
             ObjectId::new(),
@@ -231,7 +237,7 @@ async fn test_publish_submit_failure_is_compensated() {
 #[tokio::test]
 async fn test_publish_start_failure_removes_queued_job() {
     let transitioner = Arc::new(RecordingTransitioner {
-        fail_start: true,
+        start_error: Some(|| AppError::Conflict("simulated start rejection".into())),
         ..RecordingTransitioner::default()
     });
     let (state, inbox_id, client, config) = setup(transitioner.clone()).await;
@@ -259,4 +265,124 @@ async fn test_publish_start_failure_removes_queued_job() {
     assert!(job.is_none());
 
     client.database(&config.mongodb_database).drop().await.ok();
+}
+
+/// Which handler a table-driven test drives.
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Publish,
+    Delete,
+}
+
+impl Op {
+    fn name(self) -> &'static str {
+        match self {
+            Op::Publish => "publish",
+            Op::Delete => "delete",
+        }
+    }
+    fn type_tag(self) -> &'static str {
+        match self {
+            Op::Publish => "publish_inbox",
+            Op::Delete => "delete_inbox",
+        }
+    }
+    async fn call(self, state: &AppState, inbox_id: ObjectId) -> Result<()> {
+        let claims = Extension(writer_claims());
+        let path = Path(inbox_id.to_hex());
+        match self {
+            Op::Publish => publish_inbox(State(state.clone()), claims, path)
+                .await
+                .map(|_| ()),
+            Op::Delete => delete_inbox(State(state.clone()), claims, path)
+                .await
+                .map(|_| ()),
+        }
+    }
+}
+
+/// Barbican 422/404 on `*_start` is passed through unchanged (so Barbican's
+/// own caller can see it, D-B1.2), and the job row is removed.
+#[tokio::test]
+async fn test_start_definite_rejection_passes_status_through() {
+    let rejections: [fn() -> AppError; 2] = [
+        || AppError::InvalidStateTransition("not ready".into()),
+        || AppError::InboxNotFound("gone".into()),
+    ];
+    for op in [Op::Publish, Op::Delete] {
+        for make_err in rejections {
+            let transitioner = Arc::new(RecordingTransitioner {
+                start_error: Some(make_err),
+                ..RecordingTransitioner::default()
+            });
+            let (state, inbox_id, client, config) = setup(transitioner.clone()).await;
+
+            let err = op.call(&state, inbox_id).await.unwrap_err();
+            assert_eq!(
+                std::mem::discriminant(&err),
+                std::mem::discriminant(&make_err()),
+                "{op:?}: {err:?}"
+            );
+
+            let calls = transitioner.calls.lock().unwrap().clone();
+            assert_eq!(
+                calls,
+                vec![(format!("{}_start", op.name()), String::new())],
+                "{op:?}: no failure transition after a definite rejection"
+            );
+            let job = citadel::db::jobs_collection(&client, &config)
+                .find_one(doc! { "inbox_id": inbox_id })
+                .await
+                .unwrap();
+            assert!(job.is_none(), "{op:?}: job row must be rolled back");
+
+            client.database(&config.mongodb_database).drop().await.ok();
+        }
+    }
+}
+
+/// An ambiguous `*_start` failure (5xx/transport → `BadGateway`) may have
+/// committed: keep the job, mark it failed, and call `*_failure` (B7).
+#[tokio::test]
+async fn test_start_ambiguous_failure_is_compensated_not_rolled_back() {
+    for op in [Op::Publish, Op::Delete] {
+        let transitioner = Arc::new(RecordingTransitioner {
+            start_error: Some(|| AppError::BadGateway("Request failed: timeout".into())),
+            ..RecordingTransitioner::default()
+        });
+        let (state, inbox_id, client, config) = setup(transitioner.clone()).await;
+
+        let err = op.call(&state, inbox_id).await.unwrap_err();
+        assert!(matches!(err, AppError::BadGateway(_)), "{op:?}: {err:?}");
+
+        let calls = transitioner.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (format!("{}_start", op.name()), String::new()),
+                (
+                    format!("{}_failure", op.name()),
+                    codes::BARBICAN_ERROR.to_string()
+                ),
+            ],
+            "{op:?}"
+        );
+        let job = citadel::db::jobs_collection(&client, &config)
+            .find_one(doc! { "inbox_id": inbox_id })
+            .await
+            .unwrap()
+            .expect("job row must be kept");
+        assert_eq!(
+            job.status,
+            citadel::jobs::types::JobStatus::Failed,
+            "{op:?}"
+        );
+        assert_eq!(
+            count_in_flight_jobs(&state, op.type_tag()).await.unwrap(),
+            0,
+            "{op:?}: failed job leaves the quota"
+        );
+
+        client.database(&config.mongodb_database).drop().await.ok();
+    }
 }

@@ -10,6 +10,18 @@ use common::{AppError, InboxError, InboxStatus, InboxStore};
 use mongodb::bson::{Document, doc, oid::ObjectId};
 use std::sync::Arc;
 
+/// Encode a timestamp exactly as `InboxDB`'s serde does when the whole
+/// document is written, for use in a `$set`.
+///
+/// `InboxDB`'s chrono fields use plain serde, so they are stored as RFC 3339
+/// **strings**. Writing a native BSON date (`bson::DateTime`) into one of
+/// them makes every later read of that inbox fail ("invalid type: map,
+/// expected an RFC 3339 formatted date and time string"). Going through
+/// `to_bson` keeps partial updates and full inserts in the same format.
+pub(crate) fn stored_datetime(dt: &chrono::DateTime<chrono::Utc>) -> mongodb::bson::Bson {
+    mongodb::bson::to_bson(dt).expect("a chrono DateTime always serializes")
+}
+
 /// Apply a version-conditional update; map zero matched docs to Conflict.
 ///
 /// This is the optimistic-locking primitive used by every state transition
@@ -37,14 +49,57 @@ pub(crate) async fn apply_versioned_update(
     Ok(())
 }
 
-/// Fallback applied when a fire-and-forget Citadel trigger fails (D2).
+/// Outcome of the `*/start` replay check (D-B1.4, REVIEW.md B7).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StartReplay {
+    /// The inbox is already in `target` with this `job_id`: the earlier
+    /// `*/start` committed (its response was probably lost). Return the inbox
+    /// as-is, with no write.
+    AlreadyStarted,
+    /// Not a replay: run the normal source-state check and transition.
+    Proceed,
+}
+
+/// Make `*/start` idempotent for the same `job_id`.
 ///
-/// Transitions an inbox that is stuck in a trigger-owned in-progress state
-/// (`Active`/`Creating` for create, `Publishing`/`Deleting` for
-/// publish/delete) to `Failed` with the given error code, so it never sits in
-/// that state indefinitely when Citadel is down. A benign `409`
-/// (the inbox already transitioned, e.g. a retry succeeded) is logged and
-/// swallowed.
+/// Citadel retries `*/start` after a timeout. Without this check, a retry
+/// whose first attempt had already committed gets a 422, and Citadel would
+/// abandon a job that Barbican already recorded, leaving the inbox stuck
+/// (B7).
+///
+/// - Inbox in `target` with `current_job_id == job_id` → `AlreadyStarted`.
+/// - Inbox in `target` with a different (or no) `job_id` → `409 Conflict`:
+///   another operation owns the inbox.
+/// - Anything else → `Proceed`.
+pub(crate) fn check_start_replay(
+    inbox: &common::InboxDB,
+    target: InboxStatus,
+    job_id: &str,
+) -> Result<StartReplay, AppError> {
+    if inbox.status != target {
+        return Ok(StartReplay::Proceed);
+    }
+    if inbox.current_job_id.as_deref() == Some(job_id) {
+        Ok(StartReplay::AlreadyStarted)
+    } else {
+        Err(AppError::Conflict(format!(
+            "Inbox is already {:?} under another job",
+            target
+        )))
+    }
+}
+
+/// Fallback applied when the fire-and-forget Citadel **create** trigger
+/// fails (D2).
+///
+/// Transitions an inbox stuck in `Active`/`Creating` to `Failed` with the
+/// given error code, so it never sits there indefinitely when Citadel is
+/// down. A benign `409` (the inbox already transitioned, e.g. a retry
+/// succeeded) is logged and swallowed.
+///
+/// Publish and delete no longer use this: their trigger is synchronous
+/// (D-B1.2), Barbican never moves the inbox before Citadel does, and a failed
+/// trigger leaves the inbox in its original state.
 pub(crate) async fn apply_trigger_failure(
     store: &Arc<dyn InboxStore>,
     id: &ObjectId,
@@ -57,15 +112,10 @@ pub(crate) async fn apply_trigger_failure(
         .map_err(|e| AppError::DatabaseError(e.to_string()))?
         .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
 
-    // Only the states owned by a trigger may be failed by this path. If the
-    // inbox already moved on (Ready/Published/Deleted/Failed) leave it alone.
-    let in_progress = matches!(
-        inbox.status,
-        InboxStatus::Active
-            | InboxStatus::Creating
-            | InboxStatus::Publishing
-            | InboxStatus::Deleting
-    );
+    // Only the states owned by the create trigger may be failed by this path.
+    // Anything else (including Publishing/Deleting, which Citadel owns) is
+    // left alone.
+    let in_progress = matches!(inbox.status, InboxStatus::Active | InboxStatus::Creating);
     if !in_progress {
         return Ok(());
     }
@@ -89,7 +139,7 @@ pub(crate) async fn apply_trigger_failure(
             "error": mongodb::bson::to_document(&error).unwrap(),
             "current_job_id": inbox.current_job_id.clone(),
             "progress": None::<mongodb::bson::Document>,
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };

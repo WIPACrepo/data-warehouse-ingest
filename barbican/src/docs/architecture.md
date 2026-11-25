@@ -106,12 +106,13 @@ barbican/src/
 │   ├── create_inbox.rs      # POST /api/v1/inbox (202 envelope)
 │   ├── get_inbox.rs         # GET /api/v1/inbox/{id}
 │   ├── list_inboxes.rs      # GET /api/v1/inbox (pagination envelope, offset)
-│   ├── delete_inbox.rs      # DELETE /api/v1/inbox/{id} (202 envelope)
-│   ├── publish_inbox.rs     # POST /api/v1/inbox/{id}/publish (202, no body)
+│   ├── delete_inbox.rs      # DELETE /api/v1/inbox/{id} (waits for Citadel; 202 + job_id)
+│   ├── publish_inbox.rs     # POST /api/v1/inbox/{id}/publish (waits for Citadel; 202 + job_id)
+│   ├── trigger.rs           # Synchronous publish/delete trigger, detached (D-B1.2/D-B1.3)
 │   ├── health.rs            # GET /health
 │   ├── ready.rs             # GET /ready (pings MongoDB via InboxStore::ping)
 │   └── transition/          # Internal action endpoints (called only by Citadel)
-│       ├── mod.rs           # Transition module exports + apply_versioned_update (P1.1)
+│       ├── mod.rs           # apply_versioned_update (P1.1), check_start_replay (D-B1.4), apply_trigger_failure (create, D2)
 │       ├── create.rs        # /create/start, /progress, /complete, /failure
 │       ├── publish.rs       # /publish/start, /progress, /complete, /failure
 │       └── delete.rs        # /delete/start, /progress, /complete, /failure
@@ -120,7 +121,8 @@ barbican/src/
 │   └── mod.rs               # Re-exports common::auth_middleware
 │
 ├── test_utils/              # Test utilities (cfg(test))
-│   └── mod.rs               # create_test_state, test_auth_state; re-exports common::test_utils
+│   ├── mod.rs               # create_test_state, test_auth_state; re-exports common::test_utils
+│   └── citadel_stub.rs      # Stub Citadel for handler tests
 │
 └── tests/                   # Unit/integration tests
     ├── mod.rs               # Test module exports
@@ -182,35 +184,30 @@ HTTP Response
 
 ### State Transition Flow
 
+Two kinds of request change inbox state:
+
 ```
-External Request
+Citadel → Barbican  (*/start, */progress, */complete, */failure)
     ↓
-┌─────────────────────────────────────┐
-│  Validate Current State             │
-│  - Check state allows transition    │
-│  - Verify JWT roles                 │
-└─────────────────────────────────────┘
+  Validate current state (+ job_id; */start is idempotent, D-B1.4)
     ↓
-┌─────────────────────────────────────┐
-│  Update Inbox Document              │
-│  - Increment version                │
-│  - Set new state                  │
-│  - Update timestamps                │
-└─────────────────────────────────────┘
+  Versioned update: set state, version + 1, timestamps  (409 on conflict)
     ↓
-┌─────────────────────────────────────┐
-│  Trigger Citadel (if applicable)    │
-│  - Async HTTP call                  │
-│  - Service account JWT              │
-└─────────────────────────────────────┘
+  200 + updated inbox
+
+
+Client → Barbican  (POST /inbox/{id}/publish, DELETE /inbox/{id})
     ↓
-┌─────────────────────────────────────┐
-│  Return Response                    │
-│  - 200/202 on success               │
-│  - 409 on conflict                  │
-│  - 422 on invalid transition        │
-└─────────────────────────────────────┘
+  Read-only fast checks (no write)
+    ↓
+  Trigger Citadel and wait (spawned task, D-B1.2/D-B1.3)
+    │        └─ Citadel calls back publish/start or delete/start (above)
+    ↓
+  202 + job_id, or Citadel's error passed through (inbox unchanged)
 ```
+
+Create (`POST /inbox`) inserts the inbox as `active`, triggers Citadel
+without waiting (D2), and returns 202.
 
 ---
 
@@ -239,12 +236,12 @@ External Request
 ### 3. Automatic Citadel Triggers
 
 **Decision**: Barbican automatically triggers Citadel operations for inbox lifecycle events.
+Create is fire-and-forget (D2); publish and delete wait for Citadel (see 10).
 
 **Rationale**:
 - External clients only need to interact with one service
 - Ensures consistent orchestration
 - Reduces client complexity
-- Centralizes business logic in Barbican
 
 ### 4. Optimistic Locking
 
@@ -331,6 +328,58 @@ error naming the variable (`main.rs` logs it and exits 1).
 
 **Rationale**: a typo previously fell back to the default silently; tests
 can build a `Config` without being affected by the process environment.
+
+### 10. Citadel Owns the Start of Every Operation (D-B1.1–D-B1.4)
+
+**Decision**:
+- **D-B1.1** Only Citadel moves an inbox into `creating`, `publishing` or
+  `deleting`, by calling `*/start`. Barbican's user handlers never write
+  these states.
+- **D-B1.2** Publish and delete wait for Citadel: Barbican returns Citadel's
+  outcome (202 + `job_id`, or its 404/409/422/429/503; 502 when Citadel cannot
+  be reached). The *transfer* stays asynchronous; only "the job has started"
+  is synchronous. This replaces the D2 fire-and-forget pattern for publish and
+  delete; create keeps D2.
+- **D-B1.3** The Citadel call runs in a spawned task that Barbican awaits, so
+  a client disconnect (which drops the handler future) cannot cut it off
+  part-way.
+- **D-B1.4** `*/start` is idempotent for the same `job_id` (200, no write);
+  a different job gets 409.
+
+**Rationale**:
+- Barbican used to set `publishing`/`deleting` before triggering Citadel,
+  whose `*/start` then required `ready` and returned 422: every publish and
+  delete started through Barbican failed (REVIEW.md B1). One owner per state
+  change removes the conflict, and matches create, where the inbox already
+  waited in `active` for Citadel's `create/start`.
+- With a synchronous trigger, a full Citadel queue (429) or a refusal
+  reaches the user, and the inbox stays as it was. Under fire-and-forget the
+  user got 202 and the inbox was then marked `failed`, which for publish is
+  permanent.
+- Idempotent `*/start` lets Citadel safely resend after a timeout (REVIEW.md
+  B7).
+
+**Rejected alternative**: let `*/start` also accept `publishing`/`deleting`
+while no job is recorded. Two writers for one state change, a temporary 429
+would still make the D2 fallback mark the inbox `failed`, and the stale
+`current_job_id` kept by that fallback would block a later delete.
+
+See [Citadel Integration](citadel-integration.md#who-changes-the-inbox-state-d-b11)
+and [State Machine](state-machine.md#who-changes-the-state).
+
+### 11. Shared Wire Types (D-B1.5)
+
+**Decision**: Every JSON body sent between Barbican and Citadel is defined
+once in `common::api` and used by both sides (request and response types for
+the triggers and the `*/{start,progress,complete,failure}` actions, and the
+`ErrorBody` every error uses).
+
+**Rationale**: Each service used to define its own copy. Barbican's copy of
+Citadel's trigger response (`{job_id, message}`) matched nothing Citadel
+sent, so every successful trigger failed to parse (REVIEW.md B2), and a stub
+in the unit tests hid it. A shared type makes such a mismatch a compile
+error; contract tests in `common` pin the JSON format. See
+[common: API wire types](../../../common/src/docs/api.md).
 
 ---
 

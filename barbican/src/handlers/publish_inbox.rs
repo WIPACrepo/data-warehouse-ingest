@@ -8,21 +8,26 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use crate::AppState;
+use crate::handlers::trigger::{TriggerOp, trigger_job};
 use common::{AppError, InboxStatus};
 
 /// Response body for inbox publish (202 Accepted)
 #[derive(Debug, Serialize)]
 pub struct PublishInboxResponse {
     pub inbox_id: String,
+    /// Citadel's job id for the transfer (matches the inbox's
+    /// `current_job_id`).
+    pub job_id: String,
     pub status: String,
     pub message: String,
 }
 
 /// Handler to publish an inbox
 ///
-/// Takes no request body. Validates the inbox is `Ready`, transitions it to
-/// `Publishing`, fires the Citadel publish trigger asynchronously, and
-/// returns `202 Accepted`.
+/// Takes no request body. Runs read-only fast checks, then triggers Citadel
+/// synchronously (D-B1.2, see `handlers/trigger.rs`). Citadel moves the inbox
+/// `Ready → Publishing` through `publish/start`; Barbican does not write the
+/// inbox here. Returns `202 Accepted` once the transfer job is submitted.
 pub async fn publish_inbox(
     State(state): State<Arc<AppState>>,
     Path(id): Path<ObjectId>,
@@ -65,52 +70,17 @@ pub async fn publish_inbox(
         ));
     }
 
-    // Update status to Publishing (version-conditional optimistic lock)
-    let update = doc! {
-        "$set": {
-            "status": "publishing",
-            "updated_at": mongodb::bson::DateTime::now(),
-            "version": inbox.version + 1,
-        }
-    };
-
-    crate::handlers::transition::apply_versioned_update(&state.store, &id, inbox.version, &update)
-        .await?;
-
-    // Trigger Citadel publish operation (fire-and-forget). On failure, apply
-    // the in-Barbican fallback (D2) so the inbox doesn't stay `Publishing`.
-    if let Some(ref citadel) = state.citadel_client {
-        let citadel_clone = citadel.clone();
-        let store = state.store.clone();
-        tokio::spawn(async move {
-            match citadel_clone.trigger_publish(&id.to_hex()).await {
-                Ok(resp) => tracing::info!("Citadel publish triggered: job_id={}", resp.job_id),
-                Err(e) => {
-                    tracing::error!("Failed to trigger Citadel publish: {}", e);
-                    if let Err(ferr) = crate::handlers::transition::apply_trigger_failure(
-                        &store,
-                        &id,
-                        "citadel_trigger_failed",
-                        &format!("Citadel publish trigger failed: {}", e),
-                    )
-                    .await
-                    {
-                        tracing::warn!(
-                            "Failed to apply publish-trigger failure fallback: {}",
-                            ferr
-                        );
-                    }
-                }
-            }
-        });
-    }
+    // Citadel performs the Ready -> Publishing transition (D-B1.1); the checks
+    // above only avoid a round trip for requests that cannot succeed.
+    let started = trigger_job(&state, TriggerOp::Publish, &id).await?;
 
     Ok((
         StatusCode::ACCEPTED,
         Json(PublishInboxResponse {
             inbox_id: id.to_hex(),
+            job_id: started.job_id,
             status: "publishing".to_string(),
-            message: "Inbox publish operation initiated".to_string(),
+            message: "Inbox publish started".to_string(),
         }),
     ))
 }

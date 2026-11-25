@@ -150,9 +150,14 @@ impl Default for CitadelConfig {
             inbox: InboxConfig::default(),
             job_callback_secret_file: PathBuf::from("/etc/citadel/secrets/callback-secret"),
             barbican_api_url: "http://barbican:8080".to_string(),
-            barbican_api_retry_max: 5,
+            // Retries and timeout are sized so Citadel's worst case for one
+            // Barbican call, (2 + 1) x 5 s + 1 s + 2 s backoff ~= 18 s, stays
+            // well inside Barbican's 30 s trigger timeout
+            // (BARBICAN_CITADEL_API_TIMEOUT_SECS): Barbican waits for
+            // Citadel's start sequence on publish/delete (D-B1.2).
+            barbican_api_retry_max: 2,
             barbican_api_retry_backoff_ms: 1000,
-            barbican_api_timeout_secs: 10,
+            barbican_api_timeout_secs: 5,
             job_metadata_poll_interval_secs: 15,
             job_status_poll_interval_secs: 30,
             progress_update_interval_secs: 30,

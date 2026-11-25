@@ -179,7 +179,8 @@ documented `skip` parameter (P1.4).
 
 ### Delete Inbox
 
-Requests deletion of an inbox and triggers Citadel cleanup.
+Requests deletion of an inbox. Barbican asks Citadel to start a delete job
+and waits until it has started; the cleanup itself runs in the background.
 
 **Request:**
 ```http
@@ -189,20 +190,40 @@ Authorization: Bearer <jwt_token>
 
 **Required Role:** `write` or `admin`
 
-**Response (202 Accepted):**
+Allowed from `ready` or `failed`.
+
+**Response (202 Accepted):** the delete job is submitted and the inbox is
+already `deleting` (Citadel moved it through `delete/start`).
 ```json
 {
   "inbox_id": "507f1f77bcf86cd799439011",
+  "job_id": "3f2b8c1e-5d7a-4e8b-9c0d-1a2b3c4d5e6f",
   "status": "deleting",
-  "message": "Inbox deletion initiated"
+  "message": "Inbox deletion started"
 }
 ```
+
+`job_id` is Citadel's job id; it equals the inbox's `current_job_id`.
+
+**Errors.** The request waits for Citadel to start the job (D-B1.2). On
+any error the inbox is **unchanged**:
+
+| Status | `error` | When |
+|---|---|---|
+| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel) |
+| 409 | `inbox_not_deletable` / `conflict` | Not `ready`/`failed` (Barbican's check), or another job already owns the inbox (Citadel) |
+| 422 | `invalid_state_transition` | Citadel's `delete/start` found the inbox in a state it cannot leave (e.g. changed since Barbican's check) |
+| 429 | `too_many_requests` | Citadel's delete queue is full; retry later |
+| 502 | `bad_gateway` | Citadel unreachable, refused Barbican's service account, or did not answer. A "did not answer" message means the job **may** have started: check the inbox before retrying |
+| 503 | `service_unavailable` | No Citadel client configured, or Citadel unavailable |
 
 ---
 
 ### Publish Inbox
 
-Initiates transfer of inbox contents to the protected warehouse.
+Starts the transfer of inbox contents to the protected warehouse. Barbican
+asks Citadel to start a publish job and waits until it has started; the
+transfer itself runs in the background.
 
 **Request:**
 ```http
@@ -215,14 +236,33 @@ Authorization: Bearer <jwt_token>
 **No request body** — the publish operation takes no payload (the request
 must simply be `POST`ed; `Content-Type` is not required).
 
-**Response (202 Accepted):**
+**Response (202 Accepted):** the publish job is submitted and the inbox is
+already `publishing` (Citadel moved it through `publish/start`).
 ```json
 {
   "inbox_id": "507f1f77bcf86cd799439011",
+  "job_id": "3f2b8c1e-5d7a-4e8b-9c0d-1a2b3c4d5e6f",
   "status": "publishing",
-  "message": "Inbox publish operation initiated"
+  "message": "Inbox publish started"
 }
 ```
+
+`job_id` is Citadel's job id; it equals the inbox's `current_job_id`.
+Completion is reported later through the inbox's `status` (`published` or
+`failed`).
+
+**Errors.** The request waits for Citadel to start the job (D-B1.2). On
+any error the inbox is **unchanged**:
+
+| Status | `error` | When |
+|---|---|---|
+| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel) |
+| 409 | `inbox_already_publishing` / `conflict` | Already `publishing` (Barbican's check), or another job already owns the inbox (Citadel) |
+| 422 | `invalid_state_transition` | Wrong state (checked by Barbican, then authoritatively by Citadel's `publish/start`) |
+| 429 | `too_many_requests` | Citadel's publish queue is full; retry later |
+| 502 | `bad_gateway` | Citadel unreachable, refused Barbican's service account, or did not answer. A "did not answer" message means the job **may** have started: check the inbox before retrying |
+| 503 | `service_unavailable` | No Citadel client configured, or Citadel unavailable |
+| 400 | `invalid_publish_parameters` | The inbox has no `warehouse_path` |
 
 ---
 
@@ -309,8 +349,9 @@ Request Body:
 ```
 
 `error_code` is free-form. Citadel sends `storage_error` (directory creation
-failed) or `barbican_error` (`create/complete` was rejected or unanswered);
-for publish/delete it sends `executor_error` (job submission failed) or
+failed) or `barbican_error` (`create/complete` was rejected or unanswered, or
+a `*/start` failed ambiguously); for publish/delete it sends
+`executor_error` (job submission failed), `barbican_error`, or
 `publish_failed`/`delete_failed` (job failed). See
 [Citadel Integration](citadel-integration.md#error-codes-sent-by-citadel).
 
@@ -329,6 +370,11 @@ Request Body:
 ```json
 { "job_id": "uuid-string" }
 ```
+
+Called by Citadel. **Idempotent** for the same `job_id` (D-B1.4): if the
+inbox is already `publishing` with `current_job_id` equal to the request's
+`job_id`, the response is `200` with the inbox unchanged. If it is
+`publishing` under another job (or none), the response is `409 conflict`.
 
 #### Publish Progress
 ```http
@@ -404,6 +450,11 @@ Request Body:
 ```json
 { "job_id": "uuid-string" }
 ```
+
+Called by Citadel. **Idempotent** for the same `job_id` (D-B1.4): if the
+inbox is already `deleting` with `current_job_id` equal to the request's
+`job_id`, the response is `200` with the inbox unchanged. If it is
+`deleting` under another job (or none), the response is `409 conflict`.
 
 #### Delete Progress
 ```http
@@ -521,10 +572,10 @@ no `details` field. The body is produced by `common::AppError::IntoResponse`
 | 404 | Not Found | `inbox_not_found` |
 | 409 | Conflict | `conflict` (optimistic lock / duplicate warehouse path) |
 | 422 | Unprocessable Entity | `invalid_state_transition` |
-| 429 | Too Many Requests | `too_many_requests` (queue saturation at Citadel) |
+| 429 | Too Many Requests | `too_many_requests` (queue saturation at Citadel, passed through) |
 | 500 | Internal Server Error | `internal_error`, `database_error`, etc. |
-| 502 | Bad Gateway | `bad_gateway` (Citadel API unavailable) |
-| 503 | Service Unavailable | `service_unavailable` (MongoDB down, JWKS unavailable) |
+| 502 | Bad Gateway | `bad_gateway` (Citadel unreachable, misconfigured, or did not answer) |
+| 503 | Service Unavailable | `service_unavailable` (MongoDB down, JWKS unavailable, no Citadel client, Citadel unavailable) |
 
 ### Example Error Responses
 
@@ -583,7 +634,8 @@ no `details` field. The body is produced by `common::AppError::IntoResponse`
 - **Queue saturation (Citadel, enforced)**: publish/delete submissions beyond
   `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` / `CITADEL_QUEUE_DELETE_RATE_LIMIT`
   return `429 Too Many Requests` (`too_many_requests`) from the Citadel
-  handlers (calls into the inbox's `publish`/`delete` endpoints).
+  handlers. Barbican's `publish`/`delete` pass the 429 (and Citadel's message)
+  through, and the inbox stays as it was.
 - **Edge rate limiting (NOT implemented)**: no per-IP/per-client throttling
   (`tower-governor` is not wired) and no `X-RateLimit-*` headers are emitted.
   If an edge proxy is used, enforce limits there.

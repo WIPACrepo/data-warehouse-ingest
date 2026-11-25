@@ -24,6 +24,7 @@
 //!
 //! # Key Exports
 //!
+//! - **Wire types**: [`api`] — every Barbican↔Citadel JSON body
 //! - **Models**: [`CreateInbox`], [`InboxDB`], [`InboxError`], [`InboxProgress`], [`InboxStatus`]
 //! - **Storage**: [`InboxStore`] trait, [`MongoInboxStore`] adapter
 //! - **Errors**: [`AppError`], [`AppJson`], [`log_app_errors`]
@@ -31,6 +32,7 @@
 //!   [`metrics_app`], [`router_prometheus`], [`start_metrics_server`], [`router_logging_layer`]
 
 pub mod adapters;
+pub mod api;
 #[cfg(feature = "auth")]
 pub mod auth;
 pub mod config;

@@ -30,19 +30,19 @@ mod tests {
             .times(1)
             .returning(move |_| Ok(Some(inbox.clone())));
 
-        mock_store
-            .expect_update_one()
-            .with(predicate::always(), predicate::always())
-            .times(1)
-            .returning(|_, _| {
-                let mut res = mongodb::results::UpdateResult::default();
-                res.matched_count = 1;
-                res.modified_count = 1;
-                Ok(res)
-            });
+        // No update_one expectation: Barbican must not write the inbox; Citadel
+        // moves it through `publish/start` (D-B1.1).
+        let citadel = crate::test_utils::citadel_stub::start_stub_citadel(
+            StatusCode::ACCEPTED,
+            crate::test_utils::citadel_stub::job_started_body("publish", "job-42"),
+        )
+        .await;
 
         let store = Arc::new(mock_store);
-        let state = create_test_state(store.clone());
+        let state = crate::test_utils::citadel_stub::create_test_state_with_citadel(
+            store.clone(),
+            &citadel.url,
+        );
         let app = Router::new()
             .route("/api/v1/inbox/{id}/publish", post(publish_inbox))
             .with_state(state);
@@ -59,6 +59,15 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["job_id"], "job-42", "Citadel's job id is returned");
+        assert_eq!(
+            citadel.requests(),
+            vec![format!("publish {}", inbox_id.to_hex())]
+        );
     }
 
     #[tokio::test]

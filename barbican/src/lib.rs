@@ -139,7 +139,20 @@ impl AppState {
         auth_state: Arc<AuthMiddlewareState>,
         citadel_token: Option<Arc<common::ServiceTokenProvider>>,
     ) -> Self {
-        let citadel_client = CitadelClient::new(&config, citadel_token).ok();
+        // Without a client, create stays `active` and publish/delete return
+        // 503 (handlers/trigger.rs), so make a construction failure loud.
+        // Failing startup instead is a separate decision (HANDOFF.md).
+        let citadel_client = match CitadelClient::new(&config, citadel_token) {
+            Ok(client) => Some(client),
+            Err(e) => {
+                tracing::error!(
+                    "Citadel client could not be created; publish/delete will return 503 \
+                     until Barbican is restarted with a working configuration: {}",
+                    e
+                );
+                None
+            }
+        };
 
         let metrics = Arc::new(
             metrics::BarbicanMetrics::new().expect("Failed to initialize Barbican metrics"),

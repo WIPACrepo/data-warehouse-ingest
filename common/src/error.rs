@@ -5,7 +5,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
 use thiserror::Error;
 
 // ---------------------------------------------------------------------------
@@ -138,12 +137,6 @@ pub enum AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        #[derive(Serialize)]
-        struct ErrorResponse {
-            error: &'static str,
-            message: String,
-        }
-
         let (status, error_code, message) = match &self {
             AppError::JsonRejection(rejection) => {
                 // Bad user input — don't log it
@@ -253,8 +246,9 @@ impl IntoResponse for AppError {
             }
         }
 
-        let body = AppJson(ErrorResponse {
-            error: error_code,
+        // The shared wire type, so Barbican can decode Citadel's errors.
+        let body = AppJson(crate::api::ErrorBody {
+            error: error_code.to_string(),
             message,
         });
 

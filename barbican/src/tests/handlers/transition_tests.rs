@@ -161,4 +161,142 @@ mod tests {
         )
         .await;
     }
+
+    // -----------------------------------------------------------------------
+    // `*/start` idempotency (D-B1.4, REVIEW.md B7)
+    // -----------------------------------------------------------------------
+
+    /// Seed a store with one inbox and **no** `update_one` expectation, so any
+    /// write fails the test (mockall panics on an unexpected call).
+    fn seed_read_only_store(
+        status: InboxStatus,
+        current_job_id: Option<&str>,
+    ) -> (Arc<MockInboxStore>, ObjectId) {
+        let mut mock_store = MockInboxStore::new();
+        let inbox_id = ObjectId::new();
+        let mut builder = InboxBuilder::new()
+            .with_id(inbox_id)
+            .with_name("replay-inbox")
+            .with_status(status)
+            .with_version(3);
+        if let Some(job) = current_job_id {
+            builder = builder.with_current_job_id(job.to_string());
+        }
+        let inbox = builder.build();
+        mock_store
+            .expect_find_one()
+            .times(1)
+            .returning(move |_| Ok(Some(inbox.clone())));
+        (Arc::new(mock_store), inbox_id)
+    }
+
+    /// POST `{"job_id": job}` to `/api/v1/inbox/{id}/{op}/start`; return the
+    /// status and JSON body.
+    async fn post_start(
+        store: Arc<MockInboxStore>,
+        inbox_id: ObjectId,
+        op: &str,
+        job: &str,
+    ) -> (StatusCode, Value) {
+        let route = format!("/api/v1/inbox/{{id}}/{op}/start");
+        let app = Router::new()
+            .route(&route, route_handler(&route))
+            .with_state(create_test_state(store));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/inbox/{}/{op}/start", inbox_id.to_hex()))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(json!({ "job_id": job }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response_json(response).await)
+    }
+
+    /// (operation, in-progress target state, a valid source state)
+    const OPS: [(&str, InboxStatus, InboxStatus); 3] = [
+        ("create", InboxStatus::Creating, InboxStatus::Active),
+        ("publish", InboxStatus::Publishing, InboxStatus::Ready),
+        ("delete", InboxStatus::Deleting, InboxStatus::Ready),
+    ];
+
+    /// Replaying `*/start` with the same `job_id` returns 200 and the inbox,
+    /// and writes nothing.
+    #[tokio::test]
+    async fn test_start_same_job_id_is_idempotent() {
+        for (op, target, _) in OPS {
+            let (store, id) = seed_read_only_store(target.clone(), Some("job-7"));
+            let (status, body) = post_start(store, id, op, "job-7").await;
+            assert_eq!(status, StatusCode::OK, "{op}: replay must be 200");
+            assert_eq!(body["current_job_id"], "job-7", "{op}: {body}");
+        }
+    }
+
+    /// The target state owned by another job is a 409, not a takeover.
+    #[tokio::test]
+    async fn test_start_other_job_id_is_conflict() {
+        for (op, target, _) in OPS {
+            let (store, id) = seed_read_only_store(target.clone(), Some("job-7"));
+            let (status, body) = post_start(store, id, op, "job-8").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{op}: {body}");
+            assert_eq!(body["error"], "conflict", "{op}: {body}");
+        }
+    }
+
+    /// The target state with no job recorded is also a 409: the start cannot
+    /// be claimed by a job that did not perform it.
+    #[tokio::test]
+    async fn test_start_target_state_without_job_is_conflict() {
+        for (op, target, _) in OPS {
+            let (store, id) = seed_read_only_store(target.clone(), None);
+            let (status, _) = post_start(store, id, op, "job-8").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{op}");
+        }
+    }
+
+    /// A wrong source state (here: terminal `Deleted`) is still a 422.
+    #[tokio::test]
+    async fn test_start_wrong_source_state_is_unprocessable() {
+        for (op, _, _) in OPS {
+            let (store, id) = seed_read_only_store(InboxStatus::Deleted, None);
+            let (status, body) = post_start(store, id, op, "job-9").await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{op}: {body}");
+            assert_eq!(body["error"], "invalid_state_transition", "{op}: {body}");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Timestamp encoding in `$set` (found by the e2e tests)
+    // -----------------------------------------------------------------------
+
+    /// A partial update must store `updated_at` in the same BSON type as a
+    /// full insert, or the inbox can no longer be read. The old encoding
+    /// (`bson::DateTime`) reproduces the production failure.
+    #[test]
+    fn test_stored_datetime_round_trips_through_inboxdb() {
+        use crate::handlers::transition::stored_datetime;
+        use mongodb::bson::{Bson, from_document, to_document};
+
+        let inbox = InboxBuilder::new().with_name("ts").build();
+        let now = chrono::Utc::now();
+
+        let mut doc = to_document(&inbox).unwrap();
+        doc.insert("updated_at", stored_datetime(&now));
+        let back: common::InboxDB = from_document(doc).expect("must decode");
+        assert_eq!(back.updated_at, now);
+
+        let mut doc = to_document(&inbox).unwrap();
+        doc.insert(
+            "updated_at",
+            Bson::DateTime(mongodb::bson::DateTime::from_system_time(now.into())),
+        );
+        assert!(
+            from_document::<common::InboxDB>(doc).is_err(),
+            "a native BSON date is not readable by InboxDB (the original bug)"
+        );
+    }
 }

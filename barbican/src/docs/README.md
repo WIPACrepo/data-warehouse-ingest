@@ -91,8 +91,9 @@ barbican/src/
 │   ├── create_inbox.rs  # POST /api/v1/inbox (202 envelope)
 │   ├── get_inbox.rs     # GET /api/v1/inbox/{id}
 │   ├── list_inboxes.rs  # GET /api/v1/inbox (pagination envelope, offset)
-│   ├── delete_inbox.rs  # DELETE /api/v1/inbox/{id} (202 envelope)
-│   ├── publish_inbox.rs # POST /api/v1/inbox/{id}/publish (202, no body)
+│   ├── delete_inbox.rs  # DELETE /api/v1/inbox/{id} (waits for Citadel; 202 + job_id)
+│   ├── publish_inbox.rs # POST /api/v1/inbox/{id}/publish (waits for Citadel; 202 + job_id)
+│   ├── trigger.rs       # Synchronous publish/delete trigger, detached (D-B1.2/D-B1.3)
 │   ├── health.rs        # GET /health
 │   ├── ready.rs         # GET /ready (MongoDB ping; 200 ready / 503 not_ready)
 │   └── transition/      # Internal action endpoints (called only by Citadel)
@@ -102,7 +103,8 @@ barbican/src/
 ├── middleware/
 │   └── mod.rs           # Re-exports common::auth_middleware (auth lives in common::auth)
 ├── test_utils/          # Test utilities (cfg(test))
-│   └── mod.rs           # create_test_state, test_auth_state; re-exports common::test_utils + MockInboxStore
+│   ├── mod.rs           # create_test_state, test_auth_state; re-exports common::test_utils + MockInboxStore
+│   └── citadel_stub.rs  # Stub Citadel for handler tests
 ├── tests/               # Unit tests (mirroring src/; incl. config_tests.rs, citadel_client_tests.rs)
 └── docs/                # This documentation directory
 ```

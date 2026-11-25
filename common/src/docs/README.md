@@ -10,6 +10,7 @@ Welcome to the `common` crate documentation. This directory contains guides and 
 |----------|-------------|
 | [Overview](overview.md) | How `common` fits into the Barbican/Citadel architecture, module structure, and ownership boundary |
 | [Data Model](models.md) | Shared inbox models: `InboxDB`, `InboxStatus`, `InboxProgress`, `InboxError`, `CreateInbox` |
+| [API Wire Types](api.md) | `common::api`: every JSON body exchanged between Barbican and Citadel, plus `ErrorBody` (decision D-B1.5) |
 | [Infrastructure](infrastructure.md) | Shared utilities: config/logging, DB access, error handling, metrics, middleware |
 | [Authentication](auth.md) | JWT/Keycloak auth (`auth` feature): prefixed `AuthConfig` env vars, `build_auth_state`, service-to-service tokens, decision D10 |
 | [Testing](testing.md) | Test utilities (builders, fixtures, mock store) and testing conventions |
@@ -37,6 +38,7 @@ Both services depend on `common` via the workspace (`common = { path = "common" 
 **Key Responsibilities:**
 
 - Define the shared inbox data model (`InboxDB`, `InboxStatus`, ...)
+- Define the Barbican ↔ Citadel wire types (`common::api`)
 - Define the storage abstraction (`InboxStore` trait + `MongoInboxStore` adapter)
 - Provide unified error handling (`AppError`, `AppJson`)
 - Provide HTTP infrastructure (routing middleware, metrics, logging, shutdown)

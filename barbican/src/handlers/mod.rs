@@ -6,6 +6,7 @@ pub mod list_inboxes;
 pub mod publish_inbox;
 pub mod ready;
 pub mod transition;
+pub(crate) mod trigger;
 
 pub use create_inbox::create_inbox;
 pub use delete_inbox::delete_inbox;

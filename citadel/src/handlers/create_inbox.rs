@@ -6,33 +6,25 @@ use axum::{
     http::StatusCode,
 };
 use mongodb::bson::{doc, oid::ObjectId};
-use serde::{Deserialize, Serialize};
+
 use tracing::{error, info};
 
 use crate::AppState;
 use crate::db::inboxes_collection;
 use crate::error::{AppError, Result};
 use crate::handlers::compensate::{Operation, codes, compensate};
+use crate::handlers::job_start::{is_definite_rejection, run_detached};
 use common::Claims;
 
-#[derive(Debug, Deserialize)]
-pub struct CreateInboxParams {
-    pub warehouse_path: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct CreateInboxResponse {
-    pub inbox_id: String,
-    pub inbox_path: String,
-    pub status: String,
-}
+// Request/response bodies are the shared wire types (D-B1.5).
+use common::api::{CreateInboxRequest, CreateStartedResponse};
 
 pub async fn create_inbox(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(inbox_id): Path<String>,
-    Json(_params): Json<CreateInboxParams>,
-) -> Result<(StatusCode, Json<CreateInboxResponse>)> {
+    Json(_params): Json<CreateInboxRequest>,
+) -> Result<(StatusCode, Json<CreateStartedResponse>)> {
     // Check authorization
     if !claims.can_write("citadel") {
         return Err(AppError::Forbidden(
@@ -61,18 +53,42 @@ pub async fn create_inbox(
         ));
     }
 
+    // Barbican create/start → directory → create/complete, in a task that
+    // survives a client disconnect (D-B1.3).
+    run_detached(create_steps(state, object_id, inbox_id)).await
+}
+
+/// The state-changing part of create. Runs detached; see `job_start.rs`.
+async fn create_steps(
+    state: AppState,
+    object_id: ObjectId,
+    inbox_id: String,
+) -> Result<(StatusCode, Json<CreateStartedResponse>)> {
     // Create a job_id for tracking this create operation
     let job_id = uuid::Uuid::new_v4().to_string();
 
-    // Signal start of creation to Barbican
-    state
+    // Signal start of creation to Barbican. A definite rejection means the
+    // inbox never moved; an ambiguous failure may have committed, so move the
+    // inbox out of `creating` (REVIEW.md B7).
+    if let Err(e) = state
         .barbican_client
         .create_start(&object_id, &job_id)
         .await
-        .map_err(|e| {
-            error!("Failed to signal create start to Barbican: {}", e);
-            e
-        })?;
+    {
+        error!("Failed to signal create start to Barbican: {}", e);
+        if !is_definite_rejection(&e) {
+            compensate(
+                &state,
+                Operation::Create,
+                &object_id,
+                &job_id,
+                codes::BARBICAN_ERROR,
+                &e,
+            )
+            .await;
+        }
+        return Err(e);
+    }
 
     // Create inbox directory. On failure, move the inbox out of `creating`
     // (compensate) and return the original error.
@@ -117,7 +133,7 @@ pub async fn create_inbox(
 
     Ok((
         StatusCode::CREATED,
-        Json(CreateInboxResponse {
+        Json(CreateStartedResponse {
             inbox_id,
             inbox_path: inbox_path.to_string_lossy().to_string(),
             status: "ready".to_string(),

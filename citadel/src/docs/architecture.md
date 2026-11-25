@@ -108,7 +108,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 3. Citadel auth middleware validates the JWT and `write` role
 4. Handler reads inbox metadata directly from MongoDB
 5. Handler validates the inbox has no `inbox_path` yet
-6. Handler calls Barbican `create_start` (inbox → `creating`)
+6. Handler calls Barbican `create_start` (inbox → `creating`); from here on the work runs in a detached task (D-B1.3). A definite rejection is returned unchanged; an ambiguous failure is compensated with `create_failure`
 7. `StorageManager::create_inbox` creates the physical directory
 8. Handler calls Barbican `create_complete`; if step 7 or 8 fails it compensates with `create_failure` (see [Barbican Integration](barbican-integration.md#compensation))
 9. Handler returns `201 Created` with the `inbox_id` and `inbox_path`
@@ -116,11 +116,11 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 ### Publish Flow
 
 1. Files are uploaded to the inbox directory out of band
-2. Client calls `POST /api/v1/inbox/{id}/publish` with a `write` JWT
+2. Barbican (for a user, waiting for the answer — D-B1.2) or a client calls `POST /api/v1/inbox/{id}/publish` with a `write` JWT
 3. Handler reads inbox metadata from MongoDB and validates `inbox_path` is set
-4. Handler creates a `PublishInbox` job record in MongoDB (`queued`)
-5. Handler transitions the inbox to `publishing` via Barbican
-6. Handler submits the job to the executor (`KubernetesExecutor` or `MockExecutor`); if submission fails it compensates (`publish_failure` + job `failed`)
+4. `job_start::start_job` takes over in a detached task (D-B1.3): it creates a `PublishInbox` job record (`queued`) and checks the queue limit (429)
+5. It transitions the inbox `ready → publishing` via Barbican `publish_start` — the only place this happens (D-B1.1). Barbican's 404/409/422 are passed through and the job row is removed; an ambiguous failure is compensated (`publish_failure` + job `failed`)
+6. It submits the job to the executor (`KubernetesExecutor` or `MockExecutor`); if submission fails it compensates (`publish_failure` + job `failed`), then returns `202` with `common::api::JobStartedResponse`
 7. Executor (K8s) launches a `citadel-job` process that performs the transfer
 8. `citadel-job` executes recursive copy-verify-delete on the storage tree with the atomic transfer pattern
 9. `citadel-job` calls back to `POST /api/v1/job/callback` with the result (`X-Callback-Secret` + timestamp + nonce; no JWT)
@@ -130,11 +130,11 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 
 ### Delete Flow
 
-1. Client calls `POST /api/v1/inbox/{id}/delete` with a `write` JWT
+1. Barbican (for a user, waiting for the answer) or a client calls `POST /api/v1/inbox/{id}/delete` with a `write` JWT
 2. Handler reads inbox metadata from MongoDB and validates `inbox_path` is set
-3. Handler creates a `DeleteInbox` job record in MongoDB (`queued`)
-4. Handler transitions the inbox to `deleting` via Barbican
-5. Handler submits the job to the executor; if submission fails it compensates (`delete_failure` + job `failed`)
+3. `job_start::start_job` (detached) creates a `DeleteInbox` job record (`queued`) and checks the queue limit
+4. It transitions the inbox `ready|failed → deleting` via Barbican `delete_start` (same failure handling as publish)
+5. It submits the job to the executor; if submission fails it compensates (`delete_failure` + job `failed`)
 6. The worker cleans up the inbox directory
 
 ### Job Status Flow
@@ -199,6 +199,7 @@ citadel/src/
 │   ├── list_jobs.rs     # GET /api/v1/jobs
 │   ├── cancel_job.rs    # POST /api/v1/job/{job_id}/cancel
 │   ├── compensate.rs    # Best-effort *_failure + job `failed` after a post-start failure
+│   ├── job_start.rs     # Shared publish/delete start sequence, run detached (D-B1.1–D-B1.3)
 │   ├── job_callback.rs  # POST /api/v1/job/callback (authenticate_job_caller; secret + timestamp + nonce)
 │   ├── job_progress.rs  # POST /api/v1/job/progress (P4.1: progress forwarding → Barbican)
 │   ├── health.rs        # GET /health
@@ -345,19 +346,22 @@ Read inbox metadata (shared MongoDB, `inboxes` collection, read-only)
 Validate state (inbox_path present)
   │
   ▼
+── detached task from here (job_start.rs, D-B1.3) ──
+  │
 Create JobDB record (jobs collection)  ──► status=Queued
   │
   ▼
-Quota check (MongoDB in-flight count)  ──► 429 if at/above limit (D8)
+Quota check (MongoDB in-flight count)  ──► 429 if at/above limit (D8); job row removed
   │
   ▼
-Transition inbox state (Barbican API)   ──► publishing/deleting
-  │
+Transition inbox state (Barbican API)   ──► publishing/deleting (D-B1.1)
+  │                                         404/409/422 → job row removed, status passed through
+  │                                         ambiguous   → compensate, 502
   ▼
-executor.submit(&job)                    ──► Kubernetes (K8s Job) | Mock (no-op)
-  │
+executor.submit(&job)                    ──► Kubernetes (K8s Job) | Mock
+  │                                         error → compensate
   ▼
-Update job: executor_id + status=Running
+Update job: executor_id + status=Running ──► 202 JobStartedResponse
   │
   ▼
 Worker runs; callback → /api/v1/job/callback
@@ -396,9 +400,9 @@ Update job: Completed / Failed / TimedOut
 
 ### 5. Fail-Fast Barbican Coordination
 
-**Decision**: Barbican API calls retry with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 5); a 409 conflict fails immediately; after `RETRY_MAX` consecutive failed calls a circuit breaker fails calls fast for 30 s.
+**Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `RETRY_MAX` consecutive failed calls the breaker fails calls fast for 30 s. See [Barbican Integration](barbican-integration.md#response-handling).
 
-**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state.
+**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. Retrying a 4xx used to cost ~30 s and trip the breaker on harmless rejections (REVIEW.md B6), which then dropped terminal transitions and compensation calls.
 
 ### 6. Replay-Protected Callback Authentication
 
@@ -432,6 +436,22 @@ Update job: Completed / Failed / TimedOut
 **Decision**: If an operation fails after its Barbican `*/start` transition, Citadel issues the matching `*_failure` (and, for publish/delete, marks the job `failed`) best-effort and returns the original error — but never after a successful `executor.submit`. See [Barbican Integration](barbican-integration.md#compensation).
 
 **Rationale**: Without it the inbox stays `creating`/`publishing`/`deleting` and the job counts toward the in-flight quota forever; compensating a live job would mark a running transfer failed.
+
+### 11. Citadel Owns the Start of Every Operation (D-B1.1–D-B1.4)
+
+**Decision**:
+- Citadel's `*/start` calls are the only way an inbox enters `creating`, `publishing` or `deleting` (D-B1.1). Barbican's user handlers no longer change state before triggering Citadel; Barbican waits for Citadel's answer to a publish/delete trigger (D-B1.2).
+- The create/publish/delete handlers run their state-changing work in a detached task (`job_start::run_detached`), so a client disconnect cannot stop it between `*/start` and `executor.submit` (D-B1.3).
+- Barbican's `*/start` is idempotent for the same `job_id` (D-B1.4). After a `*/start` failure, Citadel removes the job row only when the failure proves nothing happened (404/409/422, or nothing was sent); otherwise it keeps the job and compensates (REVIEW.md B7).
+- Barbican's 404/409/422 from `*/start` are passed through to Citadel's caller (previously they became 502).
+
+**Rationale**: Barbican and Citadel both tried to make the `ready → publishing/deleting` step, so every publish/delete started through Barbican got a 422 at `*/start` (REVIEW.md B1). Deleting the job after an ambiguous failure could leave the inbox `publishing` with a job that no longer exists, with nothing to reconcile it. See [Barbican Integration](barbican-integration.md#compensation).
+
+### 12. Shared Wire Types (D-B1.5)
+
+**Decision**: All Barbican↔Citadel JSON bodies, including Citadel's trigger responses (`JobStartedResponse`, `CreateStartedResponse`) and the `ErrorBody` both services return, are defined once in `common::api`.
+
+**Rationale**: Separate copies drifted: Barbican could not parse any successful Citadel response (REVIEW.md B2). See [common: API wire types](../../../common/src/docs/api.md).
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 

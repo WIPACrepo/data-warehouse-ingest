@@ -243,15 +243,24 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
-| `CITADEL_BARBICAN_API_RETRY_MAX` | `5` | Max retries for Barbican API calls |
+| `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Max retries for Barbican API calls (transport errors, timeouts, 429, 5xx only; 4xx is never retried); also the circuit-breaker threshold |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, max 30s) |
-| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `10` | Per-request timeout |
+| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |
+
+**Timeout budget.** Barbican waits for Citadel's publish/delete start
+sequence, which includes Citadel's call to Barbican's `*/start` (D-B1.2).
+Keep Citadel's worst case for one call,
+`(RETRY_MAX + 1) × TIMEOUT_SECS + backoff`, well under Barbican's
+`BARBICAN_CITADEL_API_TIMEOUT_SECS` (default 30 s), leaving room for the
+MongoDB writes and the executor submit. Defaults: `3 × 5 s + 1 s + 2 s ≈ 18 s`.
+Otherwise Barbican reports "outcome unknown" (502) for a start that was only
+slow.
 
 ```bash
 CITADEL_BARBICAN_API_URL=http://barbican:8080
-CITADEL_BARBICAN_API_RETRY_MAX=5
+CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_RETRY_BACKOFF_MS=1000
-CITADEL_BARBICAN_API_TIMEOUT_SECS=10
+CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 ```
 
 ### Barbican Service Token
@@ -417,7 +426,7 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 
 # Barbican
 CITADEL_BARBICAN_API_URL=http://barbican.data-warehouse.svc.cluster.local:8080
-CITADEL_BARBICAN_API_RETRY_MAX=5
+CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 CITADEL_BARBICAN_CLIENT_ID=citadel-service   # required when PRODUCTION=true
 # CITADEL_BARBICAN_CLIENT_SECRET injected via env.valueFrom.secretKeyRef
@@ -479,9 +488,9 @@ RUST_LOG=info,citadel=info
 | `CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN` | `true` |
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` |
 | `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` |
-| `CITADEL_BARBICAN_API_RETRY_MAX` | `5` |
+| `CITADEL_BARBICAN_API_RETRY_MAX` | `2` |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` |
-| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `10` |
+| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` |
 | `CITADEL_BARBICAN_CLIENT_ID` | *(unset)* |
 | `CITADEL_BARBICAN_CLIENT_SECRET` | *(unset)* |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | *(unset; dev only)* |

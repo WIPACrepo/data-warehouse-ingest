@@ -12,18 +12,22 @@ Data warehouse ingestion services.
 |-----------|---------------|---------------|--------------|
 | Barbican (Frontend) | [Docs](barbican/src/docs/README.md) | [API](barbican/src/docs/api-reference.md) | [Architecture](barbican/src/docs/architecture.md) |
 | Citadel (Backend) | [Docs](citadel/src/docs/README.md) | [API](citadel/src/docs/api-reference.md) | [Architecture](citadel/src/docs/architecture.md) |
-| Common (Shared Lib) | [Docs](common/src/docs/README.md) | N/A | [Overview](common/src/docs/overview.md) |
+| Common (Shared Lib) | [Docs](common/src/docs/README.md) | [Wire types](common/src/docs/api.md) | [Overview](common/src/docs/overview.md) |
+| End-to-end tests | [README](e2e/README.md) | N/A | N/A |
 
 ## Project Overview
 
-This is a Rust workspace containing three crates:
+This is a Rust workspace containing three crates, plus a test-only crate:
 
 - **Barbican**: User-facing frontend service managing inbox metadata.
 - **Citadel**: Backend service controlling protected data areas. Ships two
   binaries — `citadel` (long-running HTTP service) and `citadel-job` (one-shot
   job executor, using Kubernetes in production).
-- **Common**: Shared library with data models, storage abstractions, and
-  infrastructure utilities.
+- **Common**: Shared library with data models, the Barbican ↔ Citadel wire
+  types (`common::api`), storage abstractions, and infrastructure utilities.
+- **e2e** (test-only, `publish = false`): end-to-end tests that run Barbican
+  and Citadel together. Neither service depends on the other; only this
+  crate sees both. See [e2e/README.md](e2e/README.md).
 
 Both services share the `common` crate via workspace dependencies.
 
@@ -33,7 +37,7 @@ Both services share the `common` crate via workspace dependencies.
 
 ```toml
 [workspace]
-members = ["citadel", "barbican", "common"]
+members = ["citadel", "barbican", "common", "e2e"]
 resolver = "3"
 ```
 
@@ -72,6 +76,9 @@ cargo test -p common --features integration-tests   # implies test-utils (needed
 # Citadel compensation integration test only (MongoDB)
 cargo test -p citadel --test compensation --features integration-tests
 
+# Barbican + Citadel end-to-end tests only (MongoDB)
+cargo test -p e2e --features integration-tests
+
 # common on its own (CI runs both)
 cargo check -p common --no-default-features
 cargo test -p common                       # auth tests skipped: no feature enabled
@@ -101,6 +108,9 @@ cargo test -p common --features test-utils # + auth and signed-token tests
     "integration-tests")]` tests in `tests/`; it does not enable anything else)
   - Like Barbican, also declares `common` as a dev-dependency with
     `test-utils` (signed test JWTs, mock Keycloak in unit tests).
+- `e2e`:
+  - `integration-tests` (bare marker feature; gates `tests/publish_delete.rs`).
+    Without it the crate compiles to nothing, so plain `cargo test` skips it.
 - `barbican`:
   - `integration-tests` (bare marker feature, so `cargo test-integration
     --workspace` resolves for every crate).
@@ -174,14 +184,18 @@ An inbox is exclusive to a single user, and will not allow group writes.
 
 When all data has been uploaded to an inbox and it is ready to be moved into
 the data warehouse, the publish action will instruct the Citadel to proceed.
-This will lock the inbox while publishing, which is an asynchronous operation.
+Barbican waits until Citadel has **started** the publish job, then answers
+`202` with the job id; the inbox is then `publishing`. If Citadel refuses
+(e.g. its queue is full: `429`), that error is returned and the inbox is
+unchanged.
 
-Publishing takes some time to complete. The inbox status will be updated
-as this progresses.
+The transfer itself is asynchronous and takes some time. The inbox status is
+updated as it progresses.
 
-When publishing completes, the inbox is left in the `Published` state; it is
-**not** deleted automatically. Removing the inbox is a separate
-`DELETE /api/v1/inbox/{id}` request.
+When publishing completes, the inbox is left in the `Published` state, which
+is final: `DELETE /api/v1/inbox/{id}` is allowed only from `ready` or
+`failed`, so a published inbox is not deleted, automatically or through the
+API. See [Barbican State Machine](barbican/src/docs/state-machine.md).
 
 See full documentation: [Barbican Docs](barbican/src/docs/README.md)
 

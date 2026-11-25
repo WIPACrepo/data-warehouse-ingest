@@ -100,43 +100,118 @@ pub struct InboxDB {
 Barbican automatically triggers **Citadel** operations (the single outward
 cross-service edge, D9) when external clients perform certain actions. The
 triggers are `POST /api/v1/inbox/{id}/create|publish|delete` **on the Citadel
-service** (per `barbican/src/clients/citadel.rs`); Citadel replies with a
-`job_id` it generated. Barbican's own `create/start`, `publish/start`, etc.
-action endpoints are invoked **by Citadel** (`BarbicanClient`), never by
-Barbican.
+service** (`barbican/src/clients/citadel.rs`). Barbican's own `create/start`,
+`publish/start`, etc. action endpoints are invoked **by Citadel**
+(`BarbicanClient`), never by Barbican.
 
-| Client Action | Barbican Response | Citadel Trigger (on Citadel) |
-|---------------|-------------------|------------------------------|
-| `POST /api/v1/inbox` | 202 Accepted | `POST /api/v1/inbox/{id}/create` (body `{"warehouse_path": "..."}`) |
-| `POST /api/v1/inbox/{id}/publish` | 202 Accepted | `POST /api/v1/inbox/{id}/publish` (no body) |
-| `DELETE /api/v1/inbox/{id}` | 202 Accepted | `POST /api/v1/inbox/{id}/delete` (no body) |
+| Client Action | Barbican waits for Citadel? | Citadel Trigger (on Citadel) | Barbican Response |
+|---------------|-----------------------------|------------------------------|-------------------|
+| `POST /api/v1/inbox` | No (fire-and-forget, D2) | `POST /api/v1/inbox/{id}/create` (body `CreateInboxRequest`) | 202 Accepted, inbox `active` |
+| `POST /api/v1/inbox/{id}/publish` | **Yes** (D-B1.2) | `POST /api/v1/inbox/{id}/publish` (body `{}`) | Citadel's outcome: 202 + `job_id`, or its error |
+| `DELETE /api/v1/inbox/{id}` | **Yes** (D-B1.2) | `POST /api/v1/inbox/{id}/delete` (body `{}`) | Citadel's outcome: 202 + `job_id`, or its error |
 
-All three triggers are **fire-and-forget** (`tokio::spawn`): the external
-response is returned before Citadel acknowledges. If a trigger fails, the
-asynchronous fallback (`apply_trigger_failure`, D2) transitions the inbox to
-`Failed` so it never sits in `active`/`creating`/`publishing`/`deleting`
-indefinitely.
+All request and response bodies are the shared wire types in `common::api`
+(D-B1.5), so Barbican and Citadel cannot disagree about their shape. (They
+did: Barbican expected `{job_id, message}`, which Citadel never sent, so
+every successful trigger was treated as a failure — REVIEW.md B2.)
 
-### Implementation
+### Who Changes the Inbox State (D-B1.1)
+
+**Citadel owns the step into every in-progress state.** Barbican's user
+handlers never write `creating`, `publishing` or `deleting`; Citadel does,
+by calling `create/start`, `publish/start` or `delete/start` while it handles
+the trigger.
+
+Previously Barbican moved the inbox to `publishing`/`deleting` *before*
+triggering Citadel. Citadel's `*/start` then found the inbox in the wrong
+state and got 422, so every publish and delete started through Barbican
+failed (REVIEW.md B1).
+
+**Rejected alternative:** let `*/start` also accept `publishing`/`deleting`
+when no job is recorded. This was rejected because:
+- two places would write the same state change;
+- a temporary Citadel 429 (queue full) would make the D2 fallback mark the
+  inbox `failed`, and a `failed` inbox can never be published again;
+- the D2 fallback keeps `current_job_id`, which would block a later delete.
+
+### Publish and Delete: Synchronous Trigger (D-B1.2)
+
+The publish and delete handlers (`handlers/publish_inbox.rs`,
+`handlers/delete_inbox.rs`) run read-only fast checks, then call
+`handlers/trigger.rs::trigger_job`, which waits for Citadel:
+
+```
+Client ──POST /publish──▶ Barbican ──POST /publish──▶ Citadel
+                                                        │ insert job, quota check
+                          Barbican ◀─publish/start────── │ (Ready → Publishing)
+                                                        │ executor.submit
+Client ◀──202 {job_id}─── Barbican ◀──202 {job_id}───── │
+            … transfer runs; Citadel later calls publish/progress, publish/complete …
+```
+
+- **Only the start is synchronous.** The 202 means "the job is submitted and
+  the inbox is `publishing`/`deleting`". The transfer itself still finishes
+  asynchronously through `*/progress` and `*/complete`/`*/failure`.
+- **The fast checks** (not found, already publishing, wrong state, empty
+  `warehouse_path`) only save a round trip. Citadel's `*/start` call is the
+  authoritative check.
+- **On any error the inbox is unchanged** by Barbican. Citadel's refusals are
+  passed through (see [Trigger Errors](#trigger-errors)); nothing marks the
+  inbox `failed`.
+- **No Citadel client** → `503 service_unavailable` (nothing would ever move
+  the inbox). This happens only when the client failed to build at startup,
+  which is logged at `error` level ("Citadel client could not be created").
+  Barbican still starts, so reads and create keep working; the 503 message
+  says that publish/delete are unavailable and points to that log line.
+  *Decision (2026-11-25): starting anyway with a clear 503 is preferred over
+  refusing to start.*
+
+#### Client Disconnects (D-B1.3)
+
+When a client disconnects, hyper drops the handler's future, which cancels
+it at whatever `.await` it is on. If the Citadel call were awaited directly,
+a disconnect could cut it off while Citadel is part-way through its start
+sequence. `trigger_job` therefore runs the call in `tokio::spawn` and awaits
+the `JoinHandle`; dropping a `JoinHandle` does not cancel the task, so the
+trigger always finishes (its result is then only logged). Citadel protects
+its own start sequence the same way.
+
+### Create: Fire-and-Forget (D2)
+
+Create is unchanged: the handler returns 202 (`active`) and triggers Citadel
+in a spawned task. If the trigger fails, `apply_trigger_failure` moves an
+inbox still `active`/`creating` to `failed` (`citadel_trigger_failed`). This
+fallback now applies to create only.
 
 ```rust
-// In handlers/create_inbox.rs — trigger fires after the insert is accepted
-if let Some(ref citadel) = state.citadel_client {
-    let warehouse_path = inbox.warehouse_path.clone();
-    let citadel_clone = citadel.clone();
-    let store = state.store.clone();
-    let id = inserted_id;
-    tokio::spawn(async move {
-        match citadel_clone.trigger_create(&id_str, &warehouse_path).await {
-            Ok(resp) => tracing::info!("Citadel create triggered: job_id={}", resp.job_id),
-            Err(e) => {
-                // D2 fallback: mark the inbox failed via the transition path
-                apply_trigger_failure(&store, &id, "citadel_trigger_failed", &format!("{e}")).await;
-            }
-        }
-    });
-}
+// handlers/create_inbox.rs (abridged)
+tokio::spawn(async move {
+    match citadel.trigger_create(&id_str, &warehouse_path).await {
+        Ok(resp) => tracing::info!("Citadel created inbox at {}", resp.inbox_path),
+        Err(e) => apply_trigger_failure(&store, &id, "citadel_trigger_failed", &e.to_string()).await,
+    }
+});
 ```
+
+### Trigger Errors
+
+`CitadelError::into_app_error` maps a failed publish/delete trigger to
+Barbican's own response:
+
+| Citadel result | Barbican response | Meaning for the inbox |
+|---|---|---|
+| 202 | 202 `{inbox_id, job_id, status, message}` | Citadel moved it to `publishing`/`deleting` |
+| 404 | 404 `inbox_not_found` | unchanged |
+| 409 | 409 `conflict` | unchanged (another job owns it) |
+| 422 | 422 `invalid_state_transition` | unchanged |
+| 429 | 429 `too_many_requests` (Citadel's message) | unchanged; retry later |
+| 503 | 503 `service_unavailable` | unchanged |
+| 401 / 403 | 502 `bad_gateway` (service-account misconfiguration) | unchanged |
+| other status | 502 `bad_gateway` | unchanged |
+| not delivered (connection refused) | 502 `bad_gateway` | unchanged |
+| no answer (timeout) | 502 `bad_gateway`, "outcome unknown" | **may** have started; check the inbox before retrying |
+
+Citadel's error message (from its `ErrorBody`) is kept in the response.
 
 ### Trigger Configuration
 
@@ -147,7 +222,7 @@ BARBICAN_CITADEL_API_URL=http://citadel:8081
 # Timeout for trigger calls
 BARBICAN_CITADEL_API_TIMEOUT_SECS=30
 
-# Max transport retries
+# Max attempts for undelivered requests (connection failures)
 BARBICAN_CITADEL_API_RETRY_MAX=3
 
 # Service token for Citadel's role-gated routes (see Authentication below)
@@ -157,46 +232,49 @@ BARBICAN_CITADEL_CLIENT_SECRET=...
 
 (`BARBICAN_CITADEL_TRIGGER_RETRY_MS` does **not** exist — see Retry Logic.)
 
+**Timeout budget.** A publish/delete request now waits for Citadel's whole
+start sequence, including Citadel's own retries to Barbican
+(`CITADEL_BARBICAN_API_RETRY_MAX`, default 2, with a 5 s per-request
+timeout: ≈18 s worst case). Keep `BARBICAN_CITADEL_API_TIMEOUT_SECS` (30 s)
+above Citadel's worst case, or Barbican reports "outcome unknown" for starts
+that are only slow.
+
 ### Retry Logic
 
-Triggers use `CitadelClient::call_with_retry`:
+Triggers use `CitadelClient::call_with_retry`. A trigger is **not**
+idempotent (each delivered POST creates a job), so Barbican only re-sends a
+request that certainly did not arrive:
 
-- A transport failure (connect/timeout) is retried until
+- **Connection failure** (refused, DNS): retried until
   `BARBICAN_CITADEL_API_RETRY_MAX` attempts have been made, with exponential
-  backoff of 1 s, 2 s, 4 s, ... (`1000 * 2^(attempt-1)` ms; not
-  configurable). On the final failure the error is logged and the D2
-  fallback transitions the inbox.
-- A **401** is answered once by invalidating the cached service token and
-  re-sending with a fresh one; this retry is not counted as an attempt. A
-  second 401 is returned as an error.
-- Any other HTTP error status (4xx/5xx) is returned immediately.
-- If no service token can be obtained (Keycloak unreachable, unreadable token
-  file), the call fails immediately without retry.
+  backoff of 1 s, 2 s, 4 s, … (`1000 * 2^(attempt-1)` ms; not configurable).
+- **Timeout or other failure after sending**: **not** retried; returned as
+  `CitadelError::OutcomeUnknown`. Citadel may already have started the job,
+  and a retry would start a second one.
+- **401**: answered once by invalidating the cached service token and
+  re-sending with a fresh one; not counted as an attempt. A second 401 is an
+  error.
+- **Any other non-2xx**: returned at once as `CitadelError::ApiError(status,
+  message)`.
+- **No service token** (Keycloak unreachable, unreadable token file): fails at
+  once without retry.
 
 ```rust
 // barbican/src/clients/citadel.rs — simplified shape
-async fn call_with_retry(&self, url, body, operation) -> Result<StartOperationResponse, CitadelError> {
-    let mut attempts = 0;
-    let mut refreshed_token = false;
+async fn call_with_retry<T: DeserializeOwned>(&self, url, body, operation) -> Result<T, CitadelError> {
     loop {
         attempts += 1;
-        // build_request attaches `provider.bearer().await?` when configured
         let response = self.build_request(url, body).await?.send().await;
-        if is_401(&response) && !refreshed_token && let Some(provider) = &self.token_provider {
-            provider.invalidate().await;
-            refreshed_token = true;
-            attempts -= 1;
-            continue;
-        }
+        // 401 → invalidate token, re-send once (not counted)
         match response {
-            Ok(resp) if resp.status().is_success() => return resp.json::<StartOperationResponse>().await,
-            Ok(resp) => return Err(CitadelError::ApiError(resp.status(), resp.text().await.unwrap_or_default())),
-            Err(e) if attempts >= self.config.citadel_api_retry_max => return Err(CitadelError::RequestFailed(...)),
-            Err(_) => sleep(Duration::from_millis(1000 * 2u64.pow(attempts - 1))).await,
+            Ok(resp) if resp.status().is_success() => return resp.json::<T>().await.map_err(ParseResponse),
+            Ok(resp) => return Err(ApiError(status, error_body.message)),
+            Err(e) if e.is_connect() && attempts < retry_max => sleep(backoff).await,
+            Err(e) if e.is_connect() => return Err(RequestFailed(e)),
+            Err(e) => return Err(OutcomeUnknown(e)),
         }
     }
 }
-```
 ```
 
 ---
@@ -352,24 +430,28 @@ pub struct CitadelClient {
 impl CitadelClient {
     pub fn new(config: &Config, token_provider: Option<Arc<ServiceTokenProvider>>) -> Result<Self, CitadelError> { /* ... */ }
 
-    pub async fn trigger_create(&self, inbox_id: &str, warehouse_path: &str) -> Result<StartOperationResponse, CitadelError> {
-        let url = format!("{}/api/v1/inbox/{}/create", self.config.citadel_api_url, inbox_id);
-        self.call_with_retry(&url, &CreateRequestBody { warehouse_path: warehouse_path.into() }, "create").await
-    }
+    pub async fn trigger_create(&self, inbox_id: &str, warehouse_path: &str)
+        -> Result<common::api::CreateStartedResponse, CitadelError>;
+    pub async fn trigger_publish(&self, inbox_id: &str)
+        -> Result<common::api::JobStartedResponse, CitadelError>;
+    pub async fn trigger_delete(&self, inbox_id: &str)
+        -> Result<common::api::JobStartedResponse, CitadelError>;
 }
 ```
 
 The `job_id` is **generated by Citadel** and returned in
-`StartOperationResponse { job_id, message }`; Barbican's triggers never mint
-their own job ids (D9).
+`JobStartedResponse { job_id, inbox_id, status, job_type, message }`;
+Barbican's triggers never mint their own job ids (D9). Create runs
+synchronously inside Citadel and returns
+`CreateStartedResponse { inbox_id, inbox_path, status }` (no `job_id`).
 
 ### Network Considerations
 
 - **Service Discovery**: Use Kubernetes service names or DNS
 - **TLS**: Enable mutual TLS in production environments
 - **Timeouts**: Configure appropriate timeouts (default: 30 seconds)
-- **Retries**: Transport failures are retried with exponential backoff (see [Retry Logic](#retry-logic))
-- **Circuit Breaker**: Consider circuit breaker pattern for resilience
+- **Retries**: Only undelivered requests (connection failures) are retried (see [Retry Logic](#retry-logic))
+- **Circuit Breaker**: Citadel's Barbican client has one (it counts only retryable failures); Barbican's Citadel client does not
 
 ---
 
@@ -415,13 +497,15 @@ currently sends:
 | Code | Endpoint(s) | When |
 |------|-------------|------|
 | `storage_error` | `create/failure` | The inbox directory could not be created |
-| `barbican_error` | `create/failure` | Barbican rejected or did not answer `create/complete` |
+| `barbican_error` | `create/failure`, `publish/failure`, `delete/failure` | Barbican did not answer `create/complete`, or `*/start` failed ambiguously (it may have committed; REVIEW.md B7) |
 | `executor_error` | `publish/failure`, `delete/failure` | The job could not be submitted to the executor |
 | `publish_failed` | `publish/failure` | The publish job reported failure, or the poller found it terminated without a callback |
 | `delete_failed` | `delete/failure` | Same, for delete jobs |
 
 Barbican itself writes `citadel_trigger_failed` (D2 fallback, no endpoint
-call) when its trigger to Citadel fails.
+call) when its **create** trigger to Citadel fails. A failed publish or delete
+trigger leaves the inbox unchanged and is reported to the caller instead
+(see [Trigger Errors](#trigger-errors)).
 
 ### Error Handling Strategy
 
@@ -458,7 +542,7 @@ BARBICAN_CITADEL_API_URL=http://citadel:8081
 # HTTP client timeout
 BARBICAN_CITADEL_API_TIMEOUT_SECS=30
 
-# Max transport retries
+# Max attempts for undelivered requests (connection failures)
 BARBICAN_CITADEL_API_RETRY_MAX=3
 
 # Service account (client-credentials) for Barbican → Citadel triggers
@@ -556,10 +640,13 @@ See [API Reference](api-reference.md#ready).
 
 | Test | What it covers |
 |------|----------------|
-| `barbican/src/tests/citadel_client_tests.rs` | `CitadelClient` against a stub Citadel (axum on an ephemeral port) with a mock Keycloak from `common::test_utils::start_test_keycloak`: Bearer token sent, one refresh-and-retry on 401, persistent 401 is an error |
-| `barbican/src/tests/handlers/transition_tests.rs` | The `*/{start,progress,complete,failure}` endpoints Citadel calls |
-| `citadel/src/tests/barbican_client_tests.rs` | The other direction: Citadel's `BarbicanClient` token handling |
-| `citadel/tests/compensation.rs` | Citadel calls `publish_failure` when job submission fails (MongoDB; `--features integration-tests`) |
+| `barbican/src/tests/citadel_client_tests.rs` | `CitadelClient` against a stub Citadel (axum on an ephemeral port) with a mock Keycloak from `common::test_utils::start_test_keycloak`: Bearer token sent, one refresh-and-retry on 401, persistent 401 is an error, a timeout is not retried, a connection failure is |
+| `barbican/src/tests/handlers/trigger_tests.rs` | Synchronous publish/delete: every Citadel status mapped, Barbican never writes the inbox, 503 without a client |
+| `barbican/src/tests/handlers/transition_tests.rs` | The `*/{start,progress,complete,failure}` endpoints Citadel calls, including `*/start` idempotency |
+| `barbican/src/test_utils/citadel_stub.rs` | Shared stub Citadel used by the handler tests |
+| `citadel/src/tests/barbican_client_tests.rs` | The other direction: Citadel's `BarbicanClient` token handling and retry/breaker classification |
+| `citadel/tests/compensation.rs` | Citadel's start-failure handling (MongoDB; `--features integration-tests`) |
+| `e2e/tests/publish_delete.rs` | Barbican → Citadel → Barbican for real, both services in one process (MongoDB; `--features integration-tests`); see `e2e/README.md` |
 
 ### Example: stub Citadel
 

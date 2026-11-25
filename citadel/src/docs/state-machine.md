@@ -100,12 +100,12 @@ For a visual of the *inbox* state machine (owned by Barbican), see [Barbican Sta
 
 ### Queued → Running
 
-Where: [`handlers/publish_inbox.rs`](../handlers/publish_inbox.rs) and [`handlers/delete_inbox.rs`](../handlers/delete_inbox.rs).
+Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers/publish_inbox.rs`](../handlers/publish_inbox.rs) and [`handlers/delete_inbox.rs`](../handlers/delete_inbox.rs). Steps 1–7 run in a detached task, so a client disconnect cannot stop them part-way (D-B1.3).
 
 1. `JobDB::new` creates the record with `status = Queued`
 2. `jobs_collection.insert_one(&job)`
 3. Quota check: `count_documents` over `[queued, running, cancelling]` jobs of the same type; at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` (10) / `CITADEL_QUEUE_DELETE_RATE_LIMIT` (20) → roll back the JobDB and return `429 Too Many Requests` (D8)
-4. Barbican inbox transition to `publishing` / `deleting`
+4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens, D-B1.1). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
 5. `app_state.executor.submit(&job)` returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures))
 6. `job.executor.executor_id = Some(executor_id)`; `job.status = Running`
 7. `jobs_collection.replace_one(...)` — a failure here is only logged; the request still returns `202` because the job is already running
@@ -180,8 +180,8 @@ Citadel calls `InboxTransitioner` methods ([`integrations/barbican.rs`](../integ
 | Caller | `InboxTransitioner` call(s) | Inbox state (Barbican) |
 |--------|-----------------------------|------------------------|
 | `create_inbox` | `create_start`, then `create_complete` after mkdir; `create_failure` on mkdir/`create_complete` failure | `Active` → `Creating` → `Ready` (or `Failed`) |
-| `publish_inbox` | `publish_start`; `publish_failure` if submission fails | `Ready` → `Publishing` (or `Failed`) |
-| `delete_inbox` | `delete_start`; `delete_failure` if submission fails | `Ready`/`Failed` → `Deleting` (or `Failed`) |
+| `publish_inbox` (via `job_start.rs`) | `publish_start`; `publish_failure` if submission fails or the start failed ambiguously | `Ready` → `Publishing` (or `Failed`) |
+| `delete_inbox` (via `job_start.rs`) | `delete_start`; `delete_failure` if submission fails or the start failed ambiguously | `Ready`/`Failed` → `Deleting` (or `Failed`) |
 | `job_progress` | `publish_progress` / `delete_progress` | unchanged |
 | `job_callback` | `publish_complete`/`publish_failure`, `delete_complete`/`delete_failure` | `Published` / `Deleted` / `Failed` |
 
@@ -199,7 +199,7 @@ pub enum InboxStatus {
 }
 ```
 
-The authoritative transition rules are documented in [Barbican's State Machine](../../barbican/src/docs/state-machine.md). Citadel's responsibility is to request transitions through the API and honor the responses (including `409` conflicts, which fail the operation immediately).
+The authoritative transition rules are documented in [Barbican's State Machine](../../barbican/src/docs/state-machine.md). Citadel's responsibility is to request transitions through the API and honor the responses: `404`/`409`/`422` fail the operation immediately and are returned to Citadel's caller unchanged.
 
 ---
 
@@ -225,17 +225,17 @@ failure cause — only the underlying errors are.
 
 [`handlers/compensate.rs`](../handlers/compensate.rs) undoes a `*/start` transition when the operation cannot proceed:
 
-- **Publish / delete**: if `executor.submit()` fails, Citadel calls Barbican `publish_failure` / `delete_failure` with `executor_error` (inbox → `Failed`) **and** sets the job document to `failed` with an error entry, so it no longer counts toward the in-flight quota.
-- **Create**: if the directory cannot be created (`storage_error`) or `create_complete` fails (`barbican_error`), Citadel calls `create_failure` (inbox → `Failed`). The directory is kept; creation is idempotent, so a retry reuses it.
+- **Publish / delete**: if `executor.submit()` fails, Citadel calls Barbican `publish_failure` / `delete_failure` with `executor_error` (inbox → `Failed`) **and** sets the job document to `failed` with an error entry, so it no longer counts toward the in-flight quota. The same happens with `barbican_error` when `*_start` fails ambiguously (it may have committed; REVIEW.md B7).
+- **Create**: if the directory cannot be created (`storage_error`), `create_complete` fails, or `create_start` fails ambiguously (`barbican_error`), Citadel calls `create_failure` (inbox → `Failed`). The directory is kept; creation is idempotent, so a retry reuses it.
 - Compensation is **best-effort**: its own failures are logged, never raised, and the handler returns the original error.
 - It never runs once the job may be running: after a successful `submit`, a failure to record the executor info is only logged (the callback and the job-status poller reconcile the job).
 
 ### Barbican Coordination Failures
 
-- Every `InboxTransitioner` call retries with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` retries (default 5), backoff doubling from `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS`, capped at 30 s
-- A **409 conflict** fails immediately (no retry)
+- Every `InboxTransitioner` call retries **retryable** failures (transport, timeout, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` retries (default 2), backoff doubling from `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS`, capped at 30 s
+- A **rejection** (404, 409, 422, other 4xx) fails immediately (no retry, not counted toward the breaker; REVIEW.md B6)
 - After `RETRY_MAX` consecutive failed calls the client's circuit breaker opens and calls fail fast with `503 service_unavailable` for 30 s (see [Barbican Integration](barbican-integration.md#circuit-breaker))
-- The `jobs` record is inserted before the Barbican `publish_start`/`delete_start` call; if that call fails the handler deletes the job row (`rollback_job`, the same path as a quota rejection) and returns the error. The inbox never left its state, so no `*_failure` is sent, and the row cannot leak into the in-flight quota (tested in `citadel/tests/compensation.rs`)
+- The `jobs` record is inserted before the Barbican `publish_start`/`delete_start` call. If that call is **definitely rejected** (404/409/422, or never sent), the job row is deleted (`rollback_job`, the same path as a quota rejection) and the error returned: the inbox never left its state, so no `*_failure` is sent. If it fails **ambiguously**, the job is kept, marked `failed`, and `*_failure` is sent (B7). Both paths are tested in `citadel/tests/compensation.rs`
 
 ### Callback Handling
 
@@ -249,7 +249,7 @@ failure cause — only the underlying errors are.
 
 | Item | Policy | Env |
 |------|--------|-----|
-| Barbican API | Exponential backoff, max 5 retries, conflict fails immediately; circuit breaker (30 s cooldown) | `CITADEL_BARBICAN_API_RETRY_MAX`, `_RETRY_BACKOFF_MS`, `_TIMEOUT_SECS` |
+| Barbican API | Exponential backoff, max 2 retries (5 s per attempt), for transport/429/5xx only; 4xx fails immediately; circuit breaker (30 s cooldown) | `CITADEL_BARBICAN_API_RETRY_MAX`, `_RETRY_BACKOFF_MS`, `_TIMEOUT_SECS` |
 | Catalog notify | Up to 3 attempts with exponential backoff; catalog-before-LTA ordering | `CITADEL_CATALOG_NOTIFY_RETRY_MAX`, `_RETRY_BACKOFF_MS` |
 | LTA notify | Up to 3 attempts with exponential backoff; only after catalog succeeds | `CITADEL_LTA_NOTIFY_RETRY_MAX`, `_RETRY_BACKOFF_MS` |
 | Job max duration | Enforced by the job-status poller every `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS` (default 30 s): executor cancel + `TimedOut` (default 24 h) | `CITADEL_JOB_MAX_DURATION_SECS` |

@@ -11,6 +11,7 @@ This directory contains comprehensive documentation for the `common` crate, orga
 | [`README.md`](README.md) | ~7.4 KB | Main index with overview, quick start, and architecture context |
 | [`overview.md`](overview.md) | ~9 KB | How `common` fits into the Barbican/Citadel architecture |
 | [`models.md`](models.md) | ~8 KB | Shared data model: inboxes, statuses, progress, errors |
+| [`api.md`](api.md) | ~5 KB | Barbican ↔ Citadel wire types (`common::api`) and how to change them safely |
 | [`infrastructure.md`](infrastructure.md) | ~10 KB | Shared utilities: config, DB, error, metrics, middleware |
 | [`auth.md`](auth.md) | ~14 KB | JWT/Keycloak auth: prefixed `AuthConfig`, `build_auth_state`, service-to-service tokens, decision D10 |
 | [`testing.md`](testing.md) | ~8 KB | Test utilities and conventions |
@@ -40,6 +41,12 @@ common/src/docs/
 │   ├── Module-by-Module Overview
 │   ├── Consumption by Services
 │   └── Dependencies & Policy
+│
+├── api.md                       # Barbican ↔ Citadel wire types (D-B1.5)
+│   ├── Why / The Rule
+│   ├── Type Reference
+│   ├── Contract Tests
+│   └── Changing a Wire Type
 │
 ├── models.md                    # Shared data model
 │   ├── InboxDB

@@ -8,6 +8,8 @@ mod barbican_client_tests;
 mod compensate_tests;
 #[cfg(test)]
 mod job_auth_tests;
+#[cfg(test)]
+mod job_start_tests;
 
 /// Test the transfer module end-to-end
 #[cfg(test)]

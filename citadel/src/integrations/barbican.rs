@@ -5,6 +5,13 @@
 
 use crate::config::CitadelConfig;
 use crate::error::{AppError, Result};
+// Request bodies are the shared wire types in `common::api` (D-B1.5), so
+// Citadel sends exactly what Barbican's handlers decode.
+use common::api::{
+    CreateCompleteRequest, CreateFailureRequest, DeleteCompleteRequest, DeleteFailureRequest,
+    DeleteProgressRequest, PublishCompleteRequest, PublishFailureRequest, StartRequest,
+    TransferProgressRequest,
+};
 use common::models::InboxDB;
 use mongodb::bson::oid::ObjectId;
 use std::sync::Arc;
@@ -120,52 +127,6 @@ pub struct BarbicanClient {
     /// [`BarbicanClient::with_token_provider`]). `None` sends no
     /// `Authorization` header (local/mock setups only).
     token_provider: Option<Arc<common::ServiceTokenProvider>>,
-}
-
-// ---------------------------------------------------------------------------
-// Request bodies
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, serde::Serialize)]
-struct StartRequest {
-    job_id: String,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct ProgressRequest {
-    job_id: String,
-    phase: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    total_files: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    processed_files: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    total_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    transferred_bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deleted_bytes: Option<u64>,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct CreateCompleteRequest {
-    job_id: String,
-    inbox_path: String,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct FailureRequest {
-    job_id: String,
-    error_code: String,
-    error_message: String,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct PublishCompleteRequest {
-    job_id: String,
-    files_transferred: u64,
-    total_bytes: u64,
-    protected_path: String,
 }
 
 #[async_trait::async_trait]
@@ -406,6 +367,73 @@ impl InboxTransitioner for BarbicanClient {
 }
 
 // ---------------------------------------------------------------------------
+// Error classification (REVIEW.md B6)
+// ---------------------------------------------------------------------------
+
+/// How `post_action` must treat a failed POST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PostErrorKind {
+    /// May succeed if sent again (transport, timeout, 429, 5xx). Retried;
+    /// counts toward the breaker once retries are exhausted.
+    Retryable,
+    /// Barbican answered and said no (4xx). Never retried, never counted
+    /// toward the breaker: a stale progress report or a double-clicked publish
+    /// says nothing about Barbican's health.
+    Rejected,
+    /// Barbican answered 2xx with a body we cannot parse. Not retried (the
+    /// action may have committed), but counted toward the breaker.
+    Broken,
+}
+
+/// A classified `do_post` failure.
+#[derive(Debug)]
+pub(crate) struct PostError {
+    pub(crate) error: AppError,
+    pub(crate) kind: PostErrorKind,
+}
+
+impl PostError {
+    fn retryable(error: AppError) -> Self {
+        Self {
+            error,
+            kind: PostErrorKind::Retryable,
+        }
+    }
+}
+
+/// Map a non-2xx Barbican status to a typed error and a retry class.
+///
+/// Typed errors let Citadel's handlers pass 404/409/422 through to their own
+/// caller (D-B1.2) instead of turning every refusal into a 502.
+pub(crate) fn classify_status(status: reqwest::StatusCode, detail: String) -> PostError {
+    use reqwest::StatusCode as S;
+    let rejected = |error| PostError {
+        error,
+        kind: PostErrorKind::Rejected,
+    };
+    match status {
+        S::NOT_FOUND => rejected(AppError::InboxNotFound(detail)),
+        S::CONFLICT => rejected(AppError::Conflict(detail)),
+        S::UNPROCESSABLE_ENTITY => rejected(AppError::InvalidStateTransition(detail)),
+        S::UNAUTHORIZED => rejected(AppError::BadGateway(
+            "Barbican rejected Citadel's service token (401); check \
+             CITADEL_BARBICAN_CLIENT_ID/SECRET and the Keycloak audience mapper"
+                .to_string(),
+        )),
+        S::TOO_MANY_REQUESTS => PostError::retryable(AppError::BadGateway(format!(
+            "Barbican returned 429: {detail}"
+        ))),
+        s if s.is_server_error() => PostError::retryable(AppError::BadGateway(format!(
+            "Barbican returned {s}: {detail}"
+        ))),
+        // 400, 403 and any other status: our bug or a misconfiguration.
+        s => rejected(AppError::BadGateway(format!(
+            "Barbican returned {s}: {detail}"
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // BarbicanClient
 // ---------------------------------------------------------------------------
 
@@ -487,6 +515,9 @@ impl BarbicanClient {
         }
     }
 
+    /// Record a *retryable* failure that exhausted its retries: meter it and
+    /// count it toward the circuit breaker. Definite rejections (4xx) never
+    /// reach this; see [`PostError`].
     fn record_failure(&self, label: &str, err: &AppError) {
         if let Some(m) = self.metrics.as_ref() {
             m.barbican_api_errors_total.inc();
@@ -495,13 +526,20 @@ impl BarbicanClient {
             .breaker_failures
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
-        // A 409 is an expected/benign state race — don't trip the breaker on it.
-        if !matches!(err, AppError::Conflict(_))
-            && failures >= self.config.barbican_api_retry_max.max(1)
-        {
+        if failures >= self.config.barbican_api_retry_max.max(1) {
             self.trip_breaker();
         }
         error!("Barbican {} failed: {}", label, err);
+    }
+
+    /// Record a definite rejection (Barbican answered with a 4xx): meter it
+    /// only. It says nothing about Barbican's health, so it must not count
+    /// toward the breaker (REVIEW.md B6).
+    fn record_rejection(&self, label: &str, err: &AppError) {
+        if let Some(m) = self.metrics.as_ref() {
+            m.barbican_api_errors_total.inc();
+        }
+        warn!("Barbican {} rejected: {}", label, err);
     }
 
     fn record_success(&self) {
@@ -512,9 +550,15 @@ impl BarbicanClient {
     // Helper: POST with retries
     // -----------------------------------------------------------------------
 
-    /// POST a body to a Barbican action endpoint with exponential backoff.
-    /// `Conflict` errors fail immediately (no retry, no breaker trip). When
-    /// the breaker is open, calls fail fast with `ServiceUnavailable`.
+    /// POST a body to a Barbican action endpoint.
+    ///
+    /// - Retryable errors (transport, timeout, 429, 5xx, token unavailable)
+    ///   are retried with exponential backoff up to `barbican_api_retry_max`
+    ///   times; if they all fail, the failure counts toward the breaker.
+    /// - Definite rejections (404, 409, 422, other 4xx, a persistent 401) and
+    ///   an unparsable 2xx body return at once with no retry. Only the
+    ///   unparsable 2xx counts toward the breaker.
+    /// - While the breaker is open, calls fail fast with `ServiceUnavailable`.
     async fn post_action(
         &self,
         url: &str,
@@ -538,24 +582,34 @@ impl BarbicanClient {
                     self.record_success();
                     return Ok(inbox);
                 }
-                Err(e) => {
+                Err(PostError {
+                    error,
+                    kind: PostErrorKind::Rejected,
+                }) => {
+                    self.record_rejection(label, &error);
+                    return Err(error);
+                }
+                Err(PostError {
+                    error,
+                    kind: PostErrorKind::Broken,
+                }) => {
+                    // Barbican accepted the request but answered garbage: not
+                    // worth retrying, but it is a health signal.
+                    self.record_failure(label, &error);
+                    return Err(error);
+                }
+                Err(PostError {
+                    error,
+                    kind: PostErrorKind::Retryable,
+                }) => {
                     retries += 1;
                     if retries > self.config.barbican_api_retry_max {
-                        self.record_failure(label, &e);
-                        return Err(e);
+                        self.record_failure(label, &error);
+                        return Err(error);
                     }
-
-                    if matches!(e, AppError::Conflict(_)) {
-                        // Benign state race — record error but do not trip.
-                        if let Some(m) = self.metrics.as_ref() {
-                            m.barbican_api_errors_total.inc();
-                        }
-                        return Err(e);
-                    }
-
                     warn!(
                         "Barbican {} retry {} after {}ms: {}",
-                        label, retries, backoff_ms, e
+                        label, retries, backoff_ms, error
                     );
                     tokio::time::sleep(tokio::time::Duration::from_millis(backoff_ms)).await;
                     backoff_ms = (backoff_ms * 2).min(30000);
@@ -569,25 +623,31 @@ impl BarbicanClient {
         &self,
         url: &str,
         body: &impl serde::Serialize,
-    ) -> Result<reqwest::Response> {
+    ) -> std::result::Result<reqwest::Response, PostError> {
         let mut request = self.client.post(url).json(body);
         if let Some(provider) = &self.token_provider {
             let token = provider.bearer().await.map_err(|e| {
-                AppError::ServiceUnavailable(format!("Barbican service token unavailable: {e}"))
+                PostError::retryable(AppError::ServiceUnavailable(format!(
+                    "Barbican service token unavailable: {e}"
+                )))
             })?;
             request = request.bearer_auth(token);
         }
-        request
-            .send()
-            .await
-            .map_err(|e| AppError::BadGateway(format!("Request failed: {}", e)))
+        request.send().await.map_err(|e| {
+            PostError::retryable(AppError::BadGateway(format!("Request failed: {}", e)))
+        })
     }
 
-    /// POST to Barbican. A 401 means our cached token was rejected (expired
-    /// or revoked): invalidate it and retry once with a fresh token. This
-    /// inner retry is not a `post_action` retry and does not count toward the
-    /// circuit breaker.
-    async fn do_post(&self, url: &str, body: &impl serde::Serialize) -> Result<InboxDB> {
+    /// POST to Barbican once and classify the outcome.
+    ///
+    /// A 401 means our cached token was rejected (expired or revoked):
+    /// invalidate it and retry once with a fresh token. This inner retry is
+    /// not a `post_action` retry and does not count toward the breaker.
+    async fn do_post(
+        &self,
+        url: &str,
+        body: &impl serde::Serialize,
+    ) -> std::result::Result<InboxDB, PostError> {
         let mut response = self.send_once(url, body).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             && let Some(provider) = &self.token_provider
@@ -597,29 +657,21 @@ impl BarbicanClient {
             response = self.send_once(url, body).await?;
         }
 
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(AppError::BadGateway(
-                "Barbican rejected Citadel's service token (401); check \
-                 CITADEL_BARBICAN_CLIENT_ID/SECRET and the Keycloak audience mapper"
-                    .to_string(),
-            ));
+        let status = response.status();
+        if status.is_success() {
+            return response.json().await.map_err(|e| PostError {
+                error: AppError::BadGateway(format!("Failed to parse Barbican response: {}", e)),
+                kind: PostErrorKind::Broken,
+            });
         }
 
-        if response.status() == 409 {
-            return Err(AppError::Conflict("Inbox state conflict".to_string()));
-        }
-
-        if !response.status().is_success() {
-            return Err(AppError::BadGateway(format!(
-                "Barbican returned status {}",
-                response.status()
-            )));
-        }
-
-        response
-            .json()
-            .await
-            .map_err(|e| AppError::BadGateway(format!("Failed to parse response: {}", e)))
+        // Barbican's errors are `common::api::ErrorBody`; fall back to the raw
+        // text if the body is something else (e.g. a proxy error page).
+        let text = response.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<common::api::ErrorBody>(&text)
+            .map(|b| b.message)
+            .unwrap_or(text);
+        Err(classify_status(status, detail))
     }
 
     // -----------------------------------------------------------------------
@@ -656,14 +708,13 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &ProgressRequest {
+            &TransferProgressRequest {
                 job_id: job_id.into(),
                 phase: phase.into(),
-                total_files: None,
-                processed_files: None,
-                total_bytes: None,
-                transferred_bytes: Some(transferred_bytes),
-                deleted_bytes: None,
+                total_files: 0,
+                processed_files: 0,
+                total_bytes: 0,
+                transferred_bytes,
             },
             "create_progress",
         )
@@ -706,10 +757,12 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &FailureRequest {
+            &CreateFailureRequest {
                 job_id: job_id.into(),
                 error_code: error_code.into(),
                 error_message: error_message.into(),
+                total_bytes: 0,
+                transferred_bytes: 0,
             },
             "create_failure",
         )
@@ -754,14 +807,13 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &ProgressRequest {
+            &TransferProgressRequest {
                 job_id: job_id.into(),
                 phase: phase.into(),
-                total_files: Some(total_files),
-                processed_files: Some(processed_files),
-                total_bytes: Some(total_bytes),
-                transferred_bytes: Some(transferred_bytes),
-                deleted_bytes: None,
+                total_files,
+                processed_files,
+                total_bytes,
+                transferred_bytes,
             },
             "publish_progress",
         )
@@ -808,10 +860,12 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &FailureRequest {
+            &PublishFailureRequest {
                 job_id: job_id.into(),
                 error_code: error_code.into(),
                 error_message: error_message.into(),
+                files_transferred: 0,
+                total_bytes: 0,
             },
             "publish_failure",
         )
@@ -853,14 +907,13 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &ProgressRequest {
+            &DeleteProgressRequest {
                 job_id: job_id.into(),
                 phase: phase.into(),
-                total_files: None,
-                processed_files: None,
-                total_bytes: Some(total_bytes),
-                transferred_bytes: None,
-                deleted_bytes: Some(deleted_bytes),
+                total_files: 0,
+                processed_files: 0,
+                total_bytes,
+                deleted_bytes,
             },
             "delete_progress",
         )
@@ -875,7 +928,7 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &StartRequest {
+            &DeleteCompleteRequest {
                 job_id: job_id.into(),
             },
             "delete_complete",
@@ -897,10 +950,12 @@ impl BarbicanClient {
         );
         self.post_action(
             &url,
-            &FailureRequest {
+            &DeleteFailureRequest {
                 job_id: job_id.into(),
                 error_code: error_code.into(),
                 error_message: error_message.into(),
+                total_bytes: 0,
+                deleted_bytes: 0,
             },
             "delete_failure",
         )

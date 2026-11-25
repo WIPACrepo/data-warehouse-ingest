@@ -4,3 +4,4 @@ mod get_inbox_tests;
 mod publish_inbox_tests;
 mod ready_tests;
 mod transition_tests;
+mod trigger_tests;

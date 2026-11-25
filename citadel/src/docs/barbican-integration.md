@@ -119,12 +119,26 @@ let barbican_client: Arc<dyn InboxTransitioner> = Arc::new(barbican);
 
 ### Response Handling
 
-All methods go through a private `post_action` → `do_post` → `send_once` helper:
+All methods go through a private `post_action` → `do_post` → `send_once` helper. Request bodies are the shared wire types in `common::api` (D-B1.5), so Citadel sends exactly what Barbican's handlers decode.
 
-- **401 Unauthorized** (with a token provider) → invalidate the cached token, retry **once** with a fresh one; see [Authentication to Barbican](#authentication-to-barbican)
-- **409 Conflict** → `AppError::Conflict` — fails immediately, no retry, does not trip the breaker
-- **Request error / other non-2xx / unparseable body** → `AppError::BadGateway` — retried
-- **2xx** → parses and returns the updated `InboxDB`
+`do_post` classifies every outcome (`PostErrorKind`, `classify_status`; REVIEW.md B6):
+
+| Barbican result | `AppError` | Kind | Retried? | Counts toward breaker? |
+|---|---|---|---|---|
+| 2xx | — (returns the updated `InboxDB`) | — | — | success, closes the breaker |
+| 404 | `InboxNotFound` | Rejected | no | no |
+| 409 | `Conflict` | Rejected | no | no |
+| 422 | `InvalidStateTransition` (Barbican's message) | Rejected | no | no |
+| 400, 403, other 4xx | `BadGateway` | Rejected | no | no |
+| 401 after one token refresh | `BadGateway` | Rejected | no | no |
+| 429, 5xx | `BadGateway` | Retryable | yes | yes, once retries are exhausted |
+| transport error / timeout | `BadGateway` | Retryable | yes | yes, once retries are exhausted |
+| service token unavailable | `ServiceUnavailable` | Retryable | yes | yes, once retries are exhausted |
+| 2xx with an unparsable body | `BadGateway` | Broken | no (it may have committed) | yes |
+
+Error messages come from Barbican's `common::api::ErrorBody` (or the raw body if it is not JSON).
+
+**Why:** previously every status except 401/409 became a retried `BadGateway`. A double-clicked publish or a stale progress report (422) then cost about 30 s of backoff and counted toward the breaker; five of them opened it for 30 s, during which terminal transitions and compensation calls were lost. A 4xx says nothing about Barbican's health, so it is neither retried nor counted.
 
 ---
 
@@ -134,7 +148,7 @@ Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican`;
 
 - **Token source**: `CITADEL_BARBICAN_CLIENT_ID` + `CITADEL_BARBICAN_CLIENT_SECRET` (secret from an environment variable; in Kubernetes from a Secret via `env.valueFrom.secretKeyRef`) → Keycloak client-credentials grant at `{CITADEL_KEYCLOAK_URL}/realms/{realm}/protocol/openid-connect/token`. Dev-only alternative: `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` (re-read on refresh). See [Configuration](configuration.md#barbican-service-token) for startup validation.
 - **Caching**: `common::ServiceTokenProvider` caches the token and refreshes it 30 s before expiry (capped at half the lifetime).
-- **401 from Barbican**: `do_post` invalidates the token and resends once. This inner retry is not a `post_action` retry and does not count toward the circuit breaker. If Barbican still answers `401`, the call fails with `BadGateway` ("check `CITADEL_BARBICAN_CLIENT_ID/SECRET` and the Keycloak audience mapper"), which `post_action` then treats like any other failure (retried, counted).
+- **401 from Barbican**: `do_post` invalidates the token and resends once. This inner retry is not a `post_action` retry and does not count toward the circuit breaker. If Barbican still answers `401`, the call fails with `BadGateway` ("check `CITADEL_BARBICAN_CLIENT_ID/SECRET` and the Keycloak audience mapper"). It is a configuration problem, so it is not retried and does not count toward the breaker.
 - **Token unavailable** (Keycloak down, bad credentials): `ServiceUnavailable` (`503`) for that attempt.
 - **Secret rotation** requires a pod restart (the secret is read from the environment once at startup).
 - **Keycloak**: the `citadel` client needs an audience mapper adding `barbican` to its tokens' `aud`.
@@ -145,7 +159,7 @@ Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican`;
 
 ### Exponential Backoff
 
-Every `InboxTransitioner` call retries `BadGateway` errors with exponential backoff:
+Every `InboxTransitioner` call retries **retryable** failures (see [Response Handling](#response-handling)) with exponential backoff:
 
 ```
 Attempt 1: immediate
@@ -154,24 +168,26 @@ Retry 2:   after 2x
 ...        doubling, capped at 30 000 ms
 ```
 
-- **Retries**: `CITADEL_BARBICAN_API_RETRY_MAX` (default 5) retries after the first attempt, i.e. up to 6 HTTP attempts per call
-- **Timeouts**: `CITADEL_BARBICAN_API_TIMEOUT_SECS` (default 10 s) per attempt
+- **Retries**: `CITADEL_BARBICAN_API_RETRY_MAX` (default 2) retries after the first attempt, i.e. up to 3 HTTP attempts per call
+- **Timeouts**: `CITADEL_BARBICAN_API_TIMEOUT_SECS` (default 5 s) per attempt
+- **Budget**: worst case per call ≈ `3 × 5 s + 1 s + 2 s = 18 s`. This must stay well under Barbican's 30 s trigger timeout, because Barbican waits for Citadel's publish/delete start sequence (D-B1.2). See [Configuration](configuration.md#barbican-api-coordination).
 
 ### Rules
 
 | Outcome | Behavior |
 |---------|----------|
-| `BadGateway` (network error, non-2xx except 409) | Retry with backoff |
+| Retryable (transport error, timeout, 429, 5xx, no token) | Retry with backoff |
 | Retries exhausted | Error returned to caller; counts as one breaker failure |
-| **409 Conflict** | Fail immediately — no retry, no breaker failure |
+| **Rejected** (404, 409, 422, other 4xx, persistent 401) | Fail immediately — no retry, no breaker failure |
+| Broken (2xx, unparsable body) | Fail immediately; counts as one breaker failure |
 | Breaker open | Fail fast with `ServiceUnavailable` (503), no HTTP request |
 
 ### Circuit Breaker
 
 `BarbicanClient` has an in-process circuit breaker (`is_breaker_open` / `trip_breaker` / `close_breaker`):
 
-- **Failure counting**: a call whose retries are exhausted increments a failure counter. Any successful call resets the counter and closes the breaker.
-- **Trip threshold**: the breaker opens when the counter reaches `max(CITADEL_BARBICAN_API_RETRY_MAX, 1)` (default 5) consecutive failed calls. 409s never trip it.
+- **Failure counting**: a call whose retries are exhausted, or that got an unparsable 2xx, increments a failure counter. Any successful call resets the counter and closes the breaker.
+- **Trip threshold**: the breaker opens when the counter reaches `max(CITADEL_BARBICAN_API_RETRY_MAX, 1)` (default 2) consecutive failed calls. Each counted call has already been retried, so this means Barbican failed about 6 attempts in a row. Rejections (4xx) never count.
 - **Open**: calls fail fast with `AppError::ServiceUnavailable("Barbican circuit breaker open")`; the `citadel_circuit_breaker_state` gauge is `1`.
 - **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) calls are let through again. A success closes the breaker (gauge `0`); a failure leaves the counter above the threshold, so the breaker re-trips immediately.
 
@@ -190,8 +206,10 @@ Barbican is the **single writer** for inbox state. Citadel never calls MongoDB d
 | Operation | Caller | Calls | Resulting state |
 |-----------|--------|-------|-----------------|
 | Create directory | `create_inbox` handler | `create_start` → (mkdir) → `create_complete` | `Creating` → `Ready` |
-| Publish (start) | `publish_inbox` handler | `publish_start` | `Publishing` |
-| Delete (start) | `delete_inbox` handler | `delete_start` | `Deleting` |
+| Publish (start) | `publish_inbox` handler (via `job_start.rs`) | `publish_start` | `Ready` → `Publishing` |
+| Delete (start) | `delete_inbox` handler (via `job_start.rs`) | `delete_start` | `Ready`/`Failed` → `Deleting` |
+
+Citadel's `*/start` calls are the **only** way an inbox enters `Creating`, `Publishing` or `Deleting` (D-B1.1). This holds whether the trigger came from Barbican (on behalf of a user) or from a client calling Citadel directly. Barbican's `*/start` is idempotent for the same `job_id` (D-B1.4), so a resend after a timeout is safe.
 | Progress | `job_progress` handler | `publish_progress` / `delete_progress` | unchanged |
 | Terminal | `job_callback` handler | `publish_complete`/`publish_failure`/`delete_complete`/`delete_failure` | `Published`/`Deleted`/`Failed` |
 | Self-heal | `polling/job_status.rs` | e.g. re-issues `publish_complete` for an inbox stuck in `Publishing` | `Published` |
@@ -205,9 +223,16 @@ Handled by [`handlers/compensate.rs`](../handlers/compensate.rs) when an operati
 | `StorageManager::create_inbox` fails after `create_start` | `create_failure` → `Failed` | `storage_error` |
 | `create_complete` fails | `create_failure` → `Failed`; the directory is kept (idempotent create, reused on retry) | `barbican_error` |
 | `executor.submit` fails after `publish_start` / `delete_start` | `publish_failure` / `delete_failure` → `Failed`, **and** job document set `failed` with an error entry (leaves the in-flight quota) | `executor_error` |
-| `publish_start` / `delete_start` itself fails | No Barbican call (the inbox never changed state); the just-inserted `queued` job row is deleted (`rollback_job`) so it cannot leak into the in-flight quota | — |
+| `*_start` **definitely rejected** (404, 409, 422; or never sent: breaker open, no token) | No Barbican call (the inbox never changed state); the just-inserted `queued` job row is deleted (`rollback_job`) so it cannot leak into the in-flight quota. The error is returned unchanged, so the caller sees Barbican's status | — |
+| `*_start` **ambiguous** (transport error, timeout, 5xx after retries) | The start may have committed (REVIEW.md B7), so the job is **kept**: `*_failure` → `Failed` and the job document set `failed`. If the start never committed, Barbican rejects the `*_failure` (logged) and the inbox stays as it was. Create: `create_failure` | `barbican_error` |
+
+`job_start::is_definite_rejection` decides between the two `*_start` rows.
 
 Compensation is best-effort (its own failures are only logged) and the handler returns the **original** error. It never runs once a job may be running: if `executor.submit` succeeded but recording the executor info on the job fails, the error is logged and the request still returns `202`; the callback and the status poller reconcile the job.
+
+### Disconnect Safety (D-B1.3)
+
+When a client disconnects, hyper drops the handler future, cancelling it at its current `.await`. Stopping between `*_start` and `executor.submit` would leave the inbox `Publishing`/`Deleting` with a job that never runs. So the create, publish and delete handlers validate the request and then run everything from the job insert onwards in `job_start::run_detached` (`tokio::spawn` + await). Dropping the `JoinHandle` does not cancel the task, so the sequence always finishes; a panic inside it becomes `500 internal_error`.
 
 ### State Change Flow
 
@@ -220,11 +245,13 @@ barbican_client.publish_start(&id, &job_id)
   ▼
 Barbican validates + applies (optimistic lock on version)
   │
-  ├─ 200 OK ─────────────► proceed with physical operation
-  ├─ 409 Conflict ───────► fail immediately (no retry)
-  └─ other error/timeout ► retry (exponential backoff, 5 retries default)
-                            │
-                            └─ exhausted ─► fail operation
+  ├─ 200 OK ──────────────────► proceed with physical operation
+  ├─ 404 / 409 / 422 ─────────► fail immediately (no retry); roll back the job;
+  │                              return Barbican's status to the caller
+  └─ 429 / 5xx / timeout ─────► retry (exponential backoff, 2 retries default)
+                                 │
+                                 └─ exhausted ─► compensate (start may have
+                                                 committed); return 502
 ```
 
 ### Reading Inbox State
@@ -256,14 +283,18 @@ User ──POST /inbox/{id}/create──► Citadel
 
 ### Publish
 
+The trigger comes from Barbican (a user's `POST /api/v1/inbox/{id}/publish`, which waits for Citadel's answer, D-B1.2) or from a client calling Citadel directly.
+
 ```
 User uploads files (out of band)
   │
-User ──POST /inbox/{id}/publish──► Citadel
+Barbican or client ──POST /inbox/{id}/publish──► Citadel
   │  read inbox from MongoDB → validate inbox_path present
-  │  create PublishInbox JobDB (jobs collection)
-  │  publish_start via Barbican
+  │  ── detached task (job_start.rs, D-B1.3) ──
+  │  create PublishInbox JobDB (jobs collection) → quota check (429)
+  │  publish_start via Barbican (Ready → Publishing)
   │  executor.submit(job) → Running
+  │  202 { job_id, inbox_id, status, job_type, message }
   ▼
 citadel-job: storage::transfer (lock → copy+verify → delete sources)
   │
@@ -278,11 +309,13 @@ Callback POST /api/v1/job/callback → Completed / Failed
 ### Delete
 
 ```
-User ──POST /inbox/{id}/delete──► Citadel
+Barbican or client ──POST /inbox/{id}/delete──► Citadel
   │  validate inbox_path present
-  │  create DeleteInbox JobDB
-  │  delete_start via Barbican
+  │  ── detached task (job_start.rs, D-B1.3) ──
+  │  create DeleteInbox JobDB → quota check (429)
+  │  delete_start via Barbican (Ready/Failed → Deleting)
   │  executor.submit(job) → Running
+  │  202 { job_id, ... }
   ▼
 worker removes inbox directory → callback → delete_complete / delete_failure via Barbican
 ```
@@ -296,9 +329,9 @@ worker removes inbox directory → callback → delete_complete / delete_failure
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
-| `CITADEL_BARBICAN_API_RETRY_MAX` | `5` | Retries per call after the first attempt; also the circuit-breaker trip threshold |
+| `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Retries per call after the first attempt; also the circuit-breaker trip threshold |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, capped 30s) |
-| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `10` | Per-request timeout |
+| `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |
 | `CITADEL_BARBICAN_CLIENT_ID` / `CITADEL_BARBICAN_CLIENT_SECRET` | *(unset)* | Service-token client credentials ([Authentication to Barbican](#authentication-to-barbican)) |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | *(unset)* | Dev-only static token file |
 
@@ -306,16 +339,16 @@ worker removes inbox directory → callback → delete_complete / delete_failure
 
 ```bash
 CITADEL_BARBICAN_API_URL=http://localhost:8080
-CITADEL_BARBICAN_API_RETRY_MAX=5
+CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_RETRY_BACKOFF_MS=1000
-CITADEL_BARBICAN_API_TIMEOUT_SECS=10
+CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 ```
 
 ### Example (Kubernetes)
 
 ```bash
 CITADEL_BARBICAN_API_URL=http://barbican.data-warehouse.svc.cluster.local:8080
-CITADEL_BARBICAN_API_RETRY_MAX=5
+CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_RETRY_BACKOFF_MS=500
 CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 CITADEL_BARBICAN_CLIENT_ID=citadel
@@ -331,11 +364,11 @@ CITADEL_BARBICAN_CLIENT_ID=citadel
 | Failure | Behavior |
 |---------|----------|
 | Barbican API unreachable | Retry with backoff; after `RETRY_MAX` retries → operation fails (`bad_gateway`, 502); repeated failures open the breaker (`service_unavailable`, 503) |
-| 409 Conflict | Fail immediately (no retry) |
+| 409 Conflict | Fail immediately (no retry) → `conflict` (409) |
 | Inbox not found | `InboxNotFound` (404) |
-| Inbox in wrong state | Barbican 409 → `AppError::Conflict` (409 `conflict`) |
+| Inbox in wrong state | Barbican 422 → `AppError::InvalidStateTransition` (422 `invalid_state_transition`), no retry |
 | Drop/network timeout | Per-request timeout; retry |
-| Barbican `401` (service token rejected) | Invalidate token, resend once; still `401` → `bad_gateway` (then retried as usual) |
+| Barbican `401` (service token rejected) | Invalidate token, resend once; still `401` → `bad_gateway`, no retry |
 | Service token cannot be obtained | `service_unavailable` (503) for that attempt |
 | Failure after a `*/start` transition | [Compensation](#compensation) → inbox `Failed` |
 
@@ -343,16 +376,18 @@ CITADEL_BARBICAN_CLIENT_ID=citadel
 
 | Code | Meaning |
 |------|---------|
-| 404 | Inbox not found |
-| 409 | Invalid state / Barbican conflict |
-| 502 | Barbican request failed (after retries) |
+| 404 | Inbox not found (Citadel's check, or Barbican's, passed through) |
+| 409 | Another job owns the inbox (Barbican conflict, passed through) |
+| 422 | Inbox in the wrong state (Barbican's `*/start`, passed through) |
+| 429 | Queue full |
+| 502 | Barbican request failed (after retries), or rejected Citadel's service account |
 | 503 | Barbican circuit breaker open |
 | 401/403 | Invalid JWT / insufficient role |
 
 ### Best Practice
 
 - Keep retries bounded (never indefinite) — the job must fail after `CITADEL_BARBICAN_API_RETRY_MAX` attempts
-- Distinguish transient retryable errors from conflicts (409)
+- Distinguish transient retryable errors from rejections (4xx): only the former are retried or counted toward the breaker
 - Log correlation/state transition results via `tracing`
 
 ---

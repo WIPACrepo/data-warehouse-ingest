@@ -43,6 +43,7 @@ Even though `common` is shared, it intentionally stays out of the business rules
 | Inbox metadata CRUD & state machine | **Barbican** | `barbican/src/handlers`, `barbican/src/docs/state-machine.md` |
 | Physical file operations & job execution | **Citadel** | `citadel/src/storage`, `citadel/src/jobs` |
 | Shared data model (types, statuses, progress) | **`common`** | `common/src/models.rs` |
+| Barbican ↔ Citadel JSON bodies (wire contract) | **`common`** | `common/src/api.rs` |
 | Storage abstraction & MongoDB adapter | **`common`** | `common/src/traits.rs`, `common/src/adapters.rs` |
 | Error contract & HTTP plumbing | **`common`** | `common/src/error.rs`, `common/src/middleware.rs`, etc. |
 | JWT validation, auth config parsing, role middleware | **`common`** (feature `auth`) | `common/src/auth/` |
@@ -65,6 +66,11 @@ The single source of truth for the inbox:
 - `CreateInbox` — the request payload for creating an inbox
 
 Documented in detail in [models.md](models.md).
+
+The JSON bodies the two services send each other (trigger requests and
+responses, `*/start|progress|complete|failure` requests, and the shared
+`ErrorBody`) live in `common::api`, so a shape mismatch is a compile error.
+See [api.md](api.md).
 
 ### 2. The Storage Abstraction
 
@@ -117,6 +123,7 @@ Documented in [testing.md](testing.md).
 common/src/
 ├── lib.rs               # Public API surface (re-exports the shared types)
 ├── adapters.rs          # MongoInboxStore: MongoDB InboxStore implementation
+├── api.rs               # Barbican ↔ Citadel wire types + ErrorBody (D-B1.5)
 ├── auth/                # (feature `auth`) AuthConfig, build_auth_state, JWKS, validator, middleware,
 │                        #   service_token (peer Bearer tokens), metrics (auth Prometheus metrics)
 ├── config.rs            # logging_setup, shutdown_signal
@@ -222,6 +229,7 @@ Per the workspace `AGENTS.md`:
 
 - [README.md](README.md) - Main index and quick start
 - [models.md](models.md) - The shared data model
+- [api.md](api.md) - Barbican ↔ Citadel wire types
 - [infrastructure.md](infrastructure.md) - Shared utilities
 - [testing.md](testing.md) - Test utilities and conventions
 - [auth.md](auth.md) - Authentication configuration (D10)

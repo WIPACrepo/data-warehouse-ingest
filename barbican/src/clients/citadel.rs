@@ -1,5 +1,10 @@
 use reqwest::Client;
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
+
+use common::AppError;
+// Wire types shared with Citadel (D-B1.5): a shape mismatch is a compile
+// error, not a runtime parse failure (REVIEW.md B2).
+use common::api::{CreateInboxRequest, CreateStartedResponse, ErrorBody, JobStartedResponse};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,18 +22,6 @@ pub struct CitadelClient {
     /// (`BARBICAN_CITADEL_CLIENT_ID`/`_CLIENT_SECRET`, or the dev-only
     /// `BARBICAN_CITADEL_SERVICE_TOKEN_FILE`). `None` sends no header.
     token_provider: Option<Arc<ServiceTokenProvider>>,
-}
-
-/// Response from Citadel operation start
-#[derive(Debug, serde::Deserialize)]
-pub struct StartOperationResponse {
-    pub job_id: String,
-    pub message: String,
-}
-
-#[derive(Debug, Serialize)]
-struct CreateRequestBody {
-    warehouse_path: String,
 }
 
 /// Empty body for publish/delete
@@ -80,14 +73,14 @@ impl CitadelClient {
         &self,
         inbox_id: &str,
         warehouse_path: &str,
-    ) -> Result<StartOperationResponse, CitadelError> {
+    ) -> Result<CreateStartedResponse, CitadelError> {
         let url = format!(
             "{}/api/v1/inbox/{}/create",
             self.config.citadel_api_url, inbox_id
         );
         self.call_with_retry(
             &url,
-            &CreateRequestBody {
+            &CreateInboxRequest {
                 warehouse_path: warehouse_path.into(),
             },
             "create",
@@ -98,10 +91,7 @@ impl CitadelClient {
     /// Trigger a delete operation in Citadel
     ///
     /// Calls `POST /api/v1/inbox/{id}/delete` on Citadel.
-    pub async fn trigger_delete(
-        &self,
-        inbox_id: &str,
-    ) -> Result<StartOperationResponse, CitadelError> {
+    pub async fn trigger_delete(&self, inbox_id: &str) -> Result<JobStartedResponse, CitadelError> {
         let url = format!(
             "{}/api/v1/inbox/{}/delete",
             self.config.citadel_api_url, inbox_id
@@ -115,7 +105,7 @@ impl CitadelClient {
     pub async fn trigger_publish(
         &self,
         inbox_id: &str,
-    ) -> Result<StartOperationResponse, CitadelError> {
+    ) -> Result<JobStartedResponse, CitadelError> {
         let url = format!(
             "{}/api/v1/inbox/{}/publish",
             self.config.citadel_api_url, inbox_id
@@ -123,13 +113,25 @@ impl CitadelClient {
         self.call_with_retry(&url, &EmptyBody {}, "publish").await
     }
 
-    /// Generic helper: send a POST to Citadel with retry + backoff
-    async fn call_with_retry(
+    /// Generic helper: send a POST to Citadel, retrying only when the
+    /// request was certainly **not** delivered.
+    ///
+    /// - **Connection failure** (connect refused, DNS): Citadel never saw the
+    ///   request, so it is retried up to `BARBICAN_CITADEL_API_RETRY_MAX`
+    ///   attempts with 1 s, 2 s, 4 s, … backoff.
+    /// - **Timeout or any other transport error after sending**: *not*
+    ///   retried. A trigger is not idempotent (each POST creates a job), and
+    ///   Citadel may already have started the operation, so a retry could
+    ///   start a second job. Returned as [`CitadelError::OutcomeUnknown`].
+    /// - **401**: the cached service token is invalidated and the request is
+    ///   re-sent once with a fresh token (not counted as an attempt).
+    /// - **Any other non-2xx**: returned at once as [`CitadelError::ApiError`].
+    async fn call_with_retry<T: DeserializeOwned>(
         &self,
         url: &str,
         body: &impl Serialize,
         operation: &str,
-    ) -> Result<StartOperationResponse, CitadelError> {
+    ) -> Result<T, CitadelError> {
         let mut attempts = 0;
         let mut refreshed_token = false;
         loop {
@@ -154,38 +156,46 @@ impl CitadelClient {
             match response {
                 Ok(resp) if resp.status().is_success() => {
                     let result = resp
-                        .json::<StartOperationResponse>()
+                        .json::<T>()
                         .await
                         .map_err(|e| CitadelError::ParseResponse(e.to_string()))?;
-
-                    info!(
-                        "Successfully triggered {} operation: job_id={}",
-                        operation, result.job_id
-                    );
+                    info!("Successfully triggered {} operation", operation);
                     return Ok(result);
                 }
                 Ok(resp) => {
                     let status = resp.status();
-                    let error_body = resp.text().await.unwrap_or_default();
-                    error!(
-                        "Citadel API returned error status {}: {}",
-                        status, error_body
-                    );
-                    return Err(CitadelError::ApiError(status, error_body));
-                }
-                Err(e) => {
-                    if attempts >= self.config.citadel_api_retry_max {
-                        error!(
-                            "Failed to trigger {} operation after {} attempts: {}",
-                            operation, attempts, e
-                        );
-                        return Err(CitadelError::RequestFailed(e.to_string()));
-                    }
+                    let text = resp.text().await.unwrap_or_default();
+                    // Citadel's errors are `common::api::ErrorBody`; keep the
+                    // raw text if the body is something else (proxy page).
+                    let detail = serde_json::from_str::<ErrorBody>(&text)
+                        .map(|b| b.message)
+                        .unwrap_or(text);
                     warn!(
-                        "Attempt {} failed to trigger {} operation, retrying: {}",
+                        "Citadel {} trigger returned {}: {}",
+                        operation, status, detail
+                    );
+                    return Err(CitadelError::ApiError(status, detail));
+                }
+                Err(e) if e.is_connect() && attempts < self.config.citadel_api_retry_max => {
+                    warn!(
+                        "Attempt {} to reach Citadel for {} failed, retrying: {}",
                         attempts, operation, e
                     );
                     tokio::time::sleep(Duration::from_millis(1000 * 2u64.pow(attempts - 1))).await;
+                }
+                Err(e) if e.is_connect() => {
+                    error!(
+                        "Could not reach Citadel for {} after {} attempts: {}",
+                        operation, attempts, e
+                    );
+                    return Err(CitadelError::RequestFailed(e.to_string()));
+                }
+                Err(e) => {
+                    error!(
+                        "{} trigger to Citadel failed after sending; outcome unknown: {}",
+                        operation, e
+                    );
+                    return Err(CitadelError::OutcomeUnknown(e.to_string()));
                 }
             }
         }
@@ -198,15 +208,71 @@ pub enum CitadelError {
     #[error("Failed to create HTTP client: {0}")]
     ClientCreation(String),
 
+    /// The request was never delivered (connection failure after all
+    /// retries, or no service token). Citadel did nothing.
     #[error("Failed to send request: {0}")]
     RequestFailed(String),
+
+    /// The request may have been delivered (timeout, connection dropped
+    /// mid-request): Citadel may or may not have started the operation.
+    #[error("Citadel did not answer; the outcome is unknown: {0}")]
+    OutcomeUnknown(String),
 
     #[error("Failed to parse response: {0}")]
     ParseResponse(String),
 
+    /// Citadel answered with a non-2xx status; the string is the error
+    /// message from its `ErrorBody` (or the raw body).
     #[error("Citadel API error ({0}): {1}")]
     ApiError(reqwest::StatusCode, String),
 
     #[error("Configuration error: {0}")]
     ConfigError(String),
+}
+
+impl CitadelError {
+    /// Map a trigger failure to the error Barbican returns to its own caller
+    /// (D-B1.2): Citadel's refusals keep their meaning; infrastructure
+    /// problems become 502/503.
+    ///
+    /// | Citadel result | `AppError` | status |
+    /// |---|---|---|
+    /// | 404 | `InboxNotFound` | 404 |
+    /// | 409 | `Conflict` | 409 |
+    /// | 422 | `InvalidStateTransition` | 422 |
+    /// | 429 | `TooManyRequests` | 429 |
+    /// | 503 | `ServiceUnavailable` | 503 |
+    /// | 401/403 | `BadGateway` (service-account misconfiguration) | 502 |
+    /// | other status | `BadGateway` | 502 |
+    /// | not delivered / outcome unknown / bad body | `BadGateway` | 502 |
+    pub fn into_app_error(self) -> AppError {
+        use reqwest::StatusCode as S;
+        match self {
+            CitadelError::ApiError(status, detail) => match status {
+                S::NOT_FOUND => AppError::InboxNotFound(detail),
+                S::CONFLICT => AppError::Conflict(detail),
+                S::UNPROCESSABLE_ENTITY => AppError::InvalidStateTransition(detail),
+                S::TOO_MANY_REQUESTS => AppError::TooManyRequests(detail),
+                S::SERVICE_UNAVAILABLE => AppError::ServiceUnavailable(detail),
+                S::UNAUTHORIZED | S::FORBIDDEN => AppError::BadGateway(format!(
+                    "Citadel refused Barbican's service account ({status}); check \
+                     BARBICAN_CITADEL_CLIENT_ID/SECRET and its Citadel roles: {detail}"
+                )),
+                _ => AppError::BadGateway(format!("Citadel returned {status}: {detail}")),
+            },
+            CitadelError::OutcomeUnknown(e) => AppError::BadGateway(format!(
+                "Citadel did not answer; the operation may or may not have started. \
+                 Check the inbox status before retrying. ({e})"
+            )),
+            CitadelError::RequestFailed(e) => {
+                AppError::BadGateway(format!("Could not reach Citadel: {e}"))
+            }
+            CitadelError::ParseResponse(e) => {
+                AppError::BadGateway(format!("Unreadable response from Citadel: {e}"))
+            }
+            CitadelError::ClientCreation(e) | CitadelError::ConfigError(e) => {
+                AppError::InternalError(format!("Citadel client error: {e}"))
+            }
+        }
+    }
 }

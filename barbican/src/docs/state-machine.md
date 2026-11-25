@@ -45,11 +45,11 @@ pub enum InboxStatus {
 
 | State | Description | Can Upload? | Can Publish? | Can Delete? |
 |-------|-------------|-------------|--------------|-------------|
-| `Active` | Metadata created, Citadel trigger pending | No | No | Yes |
+| `Active` | Metadata created, Citadel trigger pending | No | No | No |
 | `Creating` | Citadel creating physical directory | No | No | No |
 | `Ready` | Directory created, ready for use | Yes | Yes | Yes |
 | `Publishing` | Files being transferred to warehouse | No | No | No |
-| `Published` | Transfer complete, data in warehouse | No | No | Yes |
+| `Published` | Transfer complete, data in warehouse | No | No | No |
 | `Failed` | Operation failed, manual intervention needed | No | No | Yes |
 | `Deleting` | Cleanup operation in progress | No | No | No |
 | `Deleted` | Cleanup complete, 100% | No | No | No |
@@ -58,53 +58,34 @@ pub enum InboxStatus {
 
 ## State Transition Diagram
 
+One line per operation. Every `*/start` is called by **Citadel** (D-B1.1);
+`*/complete` and `*/failure` are Citadel callbacks too.
+
 ```
-                    ┌──────────┐
-                    │  Active  │
-                    └────┬─────┘
-                         │ create/start (auto)
-                         ▼
-                    ┌──────────┐
-             ┌──────│ Creating │──────┐
-             │      └────┬─────┘      │
-  create/    │           │            │   create/
-  complete   │           │            │   failure
-  (Ready)    │           │            │   (Failed)
-             │           ▼            │
-             │      ┌──────────┐     │
-             │      │  Ready   │     │
-             │      └────┬─────┘     │
-             │           │            │
-             │           │ publish    │
-             │           ▼            │
-             │      ┌───────────┐    │
-             └──────│ Publishing │────┤
-                    └─────┬─────┘    │
-                          │          │
-         publish/         │          │  publish/
-         complete         │          │  failure
-         (Published)      │          │  (Failed)
-                          ▼          │
-                    ┌───────────┐    │
-                    │ Published │    │
-                    └─────┬─────┘    │
-                          │          │
-                          │ delete   │
-                          ▼          │
-                    ┌───────────┐    │
-             ┌──────│ Deleting  │────┤
-             │      └─────┬─────┘    │
-  delete/    │            │          │  delete/
-  complete   │            │          │  failure
-  (Deleted)  │            ▼          │  (Failed)
-             │      ┌───────────┐   │
-             └─────▶│  Deleted  │   │
-                    └───────────┘   │
-                          ▲         │
-                          │         │
-                          └─────────┘
-                        (Failed → Deleting allowed)
+Create:   Active ──create/start──▶ Creating ──create/complete──▶ Ready
+                                       │
+                                       └──create/failure──▶ Failed
+
+Publish:  Ready ──publish/start──▶ Publishing ──publish/complete──▶ Published
+                                       │
+                                       └──publish/failure──▶ Failed
+
+Delete:   Ready ──┐
+                  ├──delete/start──▶ Deleting ──delete/complete──▶ Deleted
+          Failed ─┘                    │
+                                       └──delete/failure──▶ Failed
 ```
+
+In words:
+
+- `Active → Creating → Ready` (or `Creating → Failed`).
+- `Ready → Publishing → Published` (or `Publishing → Failed`).
+- `Ready | Failed → Deleting → Deleted` (or `Deleting → Failed`).
+- `Published` and `Deleted` are terminal for the API. Deleting a `Published`
+  inbox is **not** allowed (`delete_start` accepts `Ready|Failed` only). This
+  is intentional (decision 2026-11-25); earlier docs wrongly listed
+  `Published` as deletable.
+  See [Who Changes the State](#who-changes-the-state).
 
 ---
 
@@ -115,18 +96,40 @@ pub enum InboxStatus {
 | Action | From States | To State | Endpoint |
 |--------|-------------|----------|----------|
 | Create Inbox | (none) | Active | `POST /api/v1/inbox` |
-| Delete Inbox | Ready, Failed, Published | Deleting | `DELETE /api/v1/inbox/{id}` |
-| Publish Inbox | Ready | Publishing | `POST /api/v1/inbox/{id}/publish` |
+| Delete Inbox | Ready, Failed | Deleting (set by Citadel's `delete/start`) | `DELETE /api/v1/inbox/{id}` |
+| Publish Inbox | Ready | Publishing (set by Citadel's `publish/start`) | `POST /api/v1/inbox/{id}/publish` |
 
-### Automatic Barbican Triggers
+Publish and delete wait for Citadel (D-B1.2): when Barbican answers `202`,
+the inbox is already `publishing`/`deleting`. On any error the inbox is
+unchanged. Create answers `202` with the inbox `active`; Citadel moves it on
+in the background.
 
-These transitions happen automatically when external actions are performed:
+### Who Changes the State
 
-| Trigger | From State | To State | Description |
+**Citadel performs every step into an in-progress state** (D-B1.1), by
+calling Barbican's `*/start` while it handles the trigger. Barbican's user
+handlers never write `creating`, `publishing` or `deleting`.
+
+| Trigger (called by Citadel) | From State | To State | Called when |
 |---------|------------|----------|-------------|
-| `create/start` | Active | Creating | Barbican triggers Citadel after inbox creation |
-| `publish/start` | Publishing | Publishing | Barbican triggers Citadel after publish request |
-| `delete/start` | Deleting | Deleting | Barbican triggers Citadel after delete request |
+| `create/start` | Active | Creating | Citadel handles the create trigger |
+| `publish/start` | Ready | Publishing | Citadel handles the publish trigger (from Barbican or a direct client) |
+| `delete/start` | Ready, Failed | Deleting | Citadel handles the delete trigger (from Barbican or a direct client) |
+
+(Barbican used to set `publishing`/`deleting` itself before triggering
+Citadel, so Citadel's `*/start` always failed with 422 — REVIEW.md B1.)
+
+#### `*/start` Is Idempotent (D-B1.4)
+
+Citadel may resend `*/start` after a timeout. So that a resend does not fail
+a start that already happened (REVIEW.md B7):
+
+| Inbox before the call | Response |
+|---|---|
+| In the target state with `current_job_id` == the request's `job_id` | `200`, inbox unchanged (no write) |
+| In the target state with another (or no) job | `409 conflict` |
+| In a valid source state | Normal transition, `200` |
+| Anything else | `422 invalid_state_transition` |
 
 ### Citadel Callback Transitions
 
@@ -167,7 +170,7 @@ All actions follow the pattern: `{operation}/{action}`
 - `delete` - Inbox and file cleanup
 
 **Actions:**
-- `start` - Begin operation (automatic trigger)
+- `start` - Begin operation (called by Citadel; idempotent for the same `job_id`)
 - `progress` - Report operation progress (periodic update)
 - `complete` - Operation finished successfully
 - `failure` - Operation finished with error
@@ -178,7 +181,7 @@ All actions follow the pattern: `{operation}/{action}`
 1. POST /api/v1/inbox
    → State: Active
    
-2. (Automatic) POST /api/v1/inbox/{id}/create/start
+2. (Citadel) POST /api/v1/inbox/{id}/create/start
    → State: Creating
    
 3. POST /api/v1/inbox/{id}/create/progress (multiple times)
@@ -303,11 +306,11 @@ the inbox's `current_job_id`:
 ✅ Active → Creating (via `create/start`)  
 ✅ Creating → Ready (via `create/complete`)  
 ✅ Creating → Failed (via `create/failure`)  
-✅ Ready → Publishing (via `publish`)  
+✅ Ready → Publishing (via `publish/start`, called by Citadel)  
 ✅ Publishing → Published (via `publish/complete`)  
 ✅ Publishing → Failed (via `publish/failure`)  
-✅ Ready → Deleting (via `delete`)  
-✅ Failed → Deleting (via `delete`)  
+✅ Ready → Deleting (via `delete/start`, called by Citadel)  
+✅ Failed → Deleting (via `delete/start`, called by Citadel)  
 ✅ Deleting → Deleted (via `delete/complete`)  
 ✅ Deleting → Failed (via `delete/failure`)  
 
@@ -317,6 +320,7 @@ the inbox's `current_job_id`:
 ❌ Creating → Publishing (must complete creation first)  
 ❌ Published → Creating (cannot recreate published inbox)  
 ❌ Deleted → any state (terminal state)  
+❌ Published → Deleting (intentionally not allowed)  
 
 ---
 

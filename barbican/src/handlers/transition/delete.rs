@@ -4,54 +4,18 @@ use std::sync::Arc;
 
 use crate::AppState;
 use common::{AppError, AppJson, InboxDB, InboxProgress, InboxStatus};
-use serde::{Deserialize, Serialize};
+// Request bodies are the shared wire types (D-B1.5).
+use common::api::{
+    DeleteCompleteRequest, DeleteFailureRequest, DeleteProgressRequest, StartRequest,
+};
 
-use super::apply_versioned_update;
-
-/// Request body for delete start operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct DeleteStartRequest {
-    pub job_id: String,
-}
-
-/// Request body for delete progress operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct DeleteProgressRequest {
-    pub job_id: String,
-    pub phase: String,
-    #[serde(default)]
-    pub total_files: u64,
-    #[serde(default)]
-    pub processed_files: u64,
-    #[serde(default)]
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub deleted_bytes: u64,
-}
-
-/// Request body for delete complete operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct DeleteCompleteRequest {
-    pub job_id: String,
-}
-
-/// Request body for delete failure operation
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct DeleteFailureRequest {
-    pub job_id: String,
-    pub error_code: String,
-    pub error_message: String,
-    #[serde(default)]
-    pub total_bytes: u64,
-    #[serde(default)]
-    pub deleted_bytes: u64,
-}
+use super::{StartReplay, apply_versioned_update, check_start_replay};
 
 /// Start delete operation - transitions from Ready/Failed to Deleting
 pub async fn delete_start(
     State(state): State<Arc<AppState>>,
     Path(id): Path<ObjectId>,
-    Json(input): Json<DeleteStartRequest>,
+    Json(input): Json<StartRequest>,
 ) -> Result<AppJson<InboxDB>, AppError> {
     let mut inbox = state
         .store
@@ -59,6 +23,14 @@ pub async fn delete_start(
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?
         .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
+
+    // Same job_id replayed after its first attempt committed: return the
+    // inbox unchanged (D-B1.4).
+    if check_start_replay(&inbox, InboxStatus::Deleting, &input.job_id)?
+        == StartReplay::AlreadyStarted
+    {
+        return Ok(AppJson::new(inbox));
+    }
 
     // Validate state transition - can only delete from Ready or Failed state
     if inbox.status != InboxStatus::Ready && inbox.status != InboxStatus::Failed {
@@ -76,7 +48,7 @@ pub async fn delete_start(
         "$set": {
             "status": "deleting",
             "current_job_id": inbox.current_job_id.clone(),
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -131,7 +103,7 @@ pub async fn delete_progress(
     let update = doc! {
         "$set": {
             "progress": mongodb::bson::to_document(&progress).unwrap(),
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -179,7 +151,7 @@ pub async fn delete_complete(
             "status": "deleted",
             "current_job_id": None::<String>,
             "progress": None::<mongodb::bson::Document>,
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };
@@ -237,7 +209,7 @@ pub async fn delete_failure(
             "error": mongodb::bson::to_document(&error).unwrap(),
             "current_job_id": None::<String>,
             "progress": None::<mongodb::bson::Document>,
-            "updated_at": mongodb::bson::DateTime::from_system_time(inbox.updated_at.into()),
+            "updated_at": super::stored_datetime(&inbox.updated_at),
             "version": inbox.version + 1,
         }
     };

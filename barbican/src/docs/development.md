@@ -68,9 +68,12 @@ data-warehouse-ingest/
 ├── citadel/            # Citadel crate
 │   ├── Cargo.toml
 │   └── src/
-└── common/             # Shared library
+├── common/             # Shared library (incl. `common::api` wire types)
+│   ├── Cargo.toml
+│   └── src/
+└── e2e/                # Test-only crate: Barbican + Citadel end-to-end tests
     ├── Cargo.toml
-    └── src/
+    └── tests/
 ```
 
 ### Build Commands
@@ -198,6 +201,10 @@ cargo test --package barbican --lib
 # Run integration tests (requires MongoDB)
 cargo test --package barbican --features integration-tests
 
+# Cross-service tests: Barbican and Citadel together (requires MongoDB);
+# see e2e/README.md
+cargo test --package e2e --features integration-tests
+
 # Run specific test
 cargo test --package barbican test_create_inbox
 
@@ -218,6 +225,15 @@ cargo tarpaulin --package barbican --out html
 - `test_auth_state() -> Arc<common::AuthMiddlewareState>` — built with
   `common::build_auth_state` from a literal `AuthConfig` (unreachable
   localhost Keycloak, roles `read`/`write`); no environment variables read.
+- `citadel_stub` — a stub Citadel for handler tests (publish and delete wait
+  for Citadel, so they need something on the other end):
+  - `start_stub_citadel(status, body)` answers every trigger with a fixed
+    status/body and records the requests;
+  - `job_started_body(op, job_id)` / `error_body(code, message)` build
+    Citadel's real response shapes (`common::api`);
+  - `create_test_state_with_citadel(store, url)` is `create_test_state` with
+    a Citadel client pointed at the stub;
+  - `unreachable_url()` gives a URL that refuses connections.
 
 **Mock Store:**
 ```rust

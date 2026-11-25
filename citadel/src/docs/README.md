@@ -109,6 +109,7 @@ citadel/src/
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers (create/publish/delete inbox, job CRUD, callback, progress, health)
 │                        #   + compensate.rs (best-effort *_failure after a post-start failure)
+│                        #   + job_start.rs (shared publish/delete start sequence, run detached)
 ├── jobs/
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo
 │   └── executor/

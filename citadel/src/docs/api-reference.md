@@ -118,12 +118,12 @@ Content-Type: application/json
 **Behavior:**
 1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
 2. Validates the inbox doesn't already have an `inbox_path`
-3. Barbican `create/start` (inbox → `creating`)
+3. Barbican `create/start` (inbox → `creating`). Steps 3–5 run in a detached task, so a client disconnect cannot stop them part-way (D-B1.3)
 4. Creates `CITADEL_INBOX_BASE_PATH/{inbox_id}/`
 5. Barbican `create/complete`
-6. **Compensation**: if step 4 or 5 fails, Citadel calls Barbican `create/failure` (`storage_error` / `barbican_error`, inbox → `failed`) best-effort and returns the original error. The directory is kept (creation is idempotent, so a retry reuses it)
+6. **Compensation**: if step 4 or 5 fails, or step 3 fails ambiguously (timeout/5xx — it may have committed), Citadel calls Barbican `create/failure` (`storage_error` / `barbican_error`, inbox → `failed`) best-effort and returns the original error. The directory is kept (creation is idempotent, so a retry reuses it). If Barbican definitely rejects step 3 (404/409/422), that error is returned unchanged
 
-**Response (201 Created):**
+**Response (201 Created)** — `common::api::CreateStartedResponse`:
 ```json
 {
   "inbox_id": "507f1f77bcf86cd799439011",
@@ -133,8 +133,9 @@ Content-Type: application/json
 ```
 
 **Errors:**
-- `404` — inbox not found (invalid ObjectId or Barbican lookup failed)
-- `409` — inbox already has a path assigned
+- `404` — inbox not found (invalid ObjectId, or Barbican's `404` passed through)
+- `409` — another job owns the inbox (Barbican's `409` passed through)
+- `422` — inbox already has a path assigned, or Barbican's `create/start` refused the state
 - `403` — insufficient role
 
 ---
@@ -157,26 +158,35 @@ Authorization: Bearer <jwt_token>
 **Behavior:**
 1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
 2. Validates the inbox has an `inbox_path` (i.e., it was created)
+Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client disconnect cannot stop them part-way (D-B1.3).
+
 3. Creates a `PublishInbox` job record in MongoDB (status `queued`)
-4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT`
-5. Transitions the inbox to `publishing` via the Barbican API
+4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT`; the job row is removed
+5. Transitions the inbox `ready → publishing` via Barbican `publish/start` — the only place this happens (D-B1.1)
+   - Barbican `404`/`409`/`422`: the job row is removed and the same status is returned
+   - Ambiguous failure (timeout, 5xx after retries): the start may have committed, so Citadel calls `publish/failure` (`barbican_error`), marks the job `failed`, and returns `502`
 6. Submits the job to the executor; updates the job to `running` with the executor id
 7. **Compensation**: if the executor submission fails, Citadel calls Barbican `publish/failure` with `executor_error` (inbox → `failed`) and marks the job `failed` with an error entry, so it leaves the in-flight quota; best-effort, the original error is returned. If submission succeeded but recording the executor info fails, the error is only logged and the request still returns `202` (the job is running and must not be compensated)
 
-**Response (202 Accepted):**
+**Response (202 Accepted)** — `common::api::JobStartedResponse`:
 ```json
 {
   "job_id": "58a3e4c0-...",
   "inbox_id": "507f1f77bcf86cd799439011",
   "status": "running",
-  "job_type": "publish"
+  "job_type": "publish",
+  "message": "publish job submitted"
 }
 ```
 
 **Errors:**
-- `404` — inbox not found
-- `409` — inbox must be created before publishing (no `inbox_path`)
-- `500`/`503` — job insertion or Barbican transition failed
+- `404` — inbox not found (Citadel's lookup, or Barbican's `404` passed through)
+- `409` — another job owns the inbox (Barbican's `409` passed through)
+- `422` — inbox not created yet (no `inbox_path`), or Barbican's `publish/start` refused the state (e.g. not `ready`)
+- `429` — publish queue full
+- `500` — job insertion failed
+- `502` — Barbican did not answer `publish/start` (compensated, see step 5)
+- `503` — Barbican circuit breaker open, or no service token
 - `403` — insufficient role
 
 > **Note**: The actual file transfer is executed by `citadel-job` (K8s/process) and reported back via the [Job Callback](#job-callback-endpoint).
@@ -203,9 +213,11 @@ Authorization: Bearer <jwt_token>
 2. Validates the inbox has an `inbox_path`
 3. Creates a `DeleteInbox` job record in MongoDB (status `queued`)
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_DELETE_RATE_LIMIT`
-5. Transitions the inbox to `deleting` via the Barbican API
+5. Transitions the inbox `ready|failed → deleting` via Barbican `delete/start` (same failure handling as publish)
 6. Submits the job to the executor; updates the job to `running` with the executor id
 7. **Compensation**: as for publish — a failed submission triggers `delete/failure` (`executor_error`) and marks the job `failed`
+
+Steps 3–6 run in the same detached task as publish.
 
 **Response (202 Accepted):**
 ```json
@@ -213,7 +225,8 @@ Authorization: Bearer <jwt_token>
   "job_id": "58a3e4c0-...",
   "inbox_id": "507f1f77bcf86cd799439011",
   "status": "running",
-  "job_type": "delete"
+  "job_type": "delete",
+  "message": "delete job submitted"
 }
 ```
 
@@ -539,11 +552,11 @@ Citadel's `AppError` is a re-export of `common::AppError` ([`citadel/src/error.r
 | 401 | `invalid_callback_secret`, `callback_timestamp_expired`, `callback_nonce_reused` | Callback/progress authentication |
 | 403 | `forbidden` | `Forbidden` (insufficient role incl. non-admin JWT on a job route, path traversal) |
 | 404 | `inbox_not_found`, `job_not_found`, `file_not_found` | Lookup failures |
-| 409 | `inbox_not_deletable`, `inbox_already_publishing`, `conflict` | State conflicts (incl. Barbican 409) |
-| 422 | `invalid_state_transition` | `InvalidStateTransition` |
+| 409 | `inbox_not_deletable`, `inbox_already_publishing`, `conflict` | State conflicts (incl. Barbican 409, passed through) |
+| 422 | `invalid_state_transition` | `InvalidStateTransition` (incl. Barbican 422, passed through) |
 | 429 | `too_many_requests` | In-flight job quota exceeded |
 | 500 | `storage_error`, `file_transfer_failed`, `checksum_mismatch`, `database_error`, `internal_error` | Server-side failures |
-| 502 | `bad_gateway` | Barbican request failed / non-2xx, incl. a persistent `401` (service token rejected) |
+| 502 | `bad_gateway` | Barbican unreachable or 5xx after retries, unparsable 2xx, or another 4xx (e.g. a persistent `401`: service token rejected) |
 | 503 | `kubernetes_error`, `k8s_api_error`, `service_unavailable` | K8s API down; Barbican circuit breaker open; Barbican service token unavailable; JWKS unavailable |
 | 504 | `job_timeout` | Job exceeded max duration |
 
