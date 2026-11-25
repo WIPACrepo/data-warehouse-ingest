@@ -288,7 +288,7 @@ scenario:
 4. On **failure**, assert: the specific error variant is present
    (`TransferError::TransferFailed { errors, .. }`), the inbox is untouched
    (use `fs::symlink_metadata`, **not** `Path::exists` — the latter follows
-   links and reports `false` for broken symlinks), and no `*.transfer-*`
+   links and reports `false` for broken symlinks), and no `*.citadel-*`
    temp dirs leaked into the protected base.
 5. On **success**, assert the warehouse structure/content, `total_bytes`,
    and that the inbox directory was removed.

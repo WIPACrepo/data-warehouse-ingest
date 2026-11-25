@@ -146,7 +146,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 
 1. Admin calls `POST /api/v1/job/{job_id}/cancel` with an `admin` JWT
 2. Handler accepts a `running` job (or a `queued` one stuck for over 300 s), sets it to `cancelling`, asks the executor to stop it, and returns `202`
-3. `citadel-job` stops on SIGTERM and reports `cancelled` (or `completed` if it had committed); the poller finishes the cancel if it does not report (decision 17)
+3. `citadel-job` stops on SIGTERM and reports `interrupted` (or `completed` if it had committed), which Citadel records as `cancelled` for a `cancelling` job; the poller finishes the cancel if it does not report (decision 17)
 
 ---
 
@@ -291,7 +291,7 @@ Lock inbox (chmod 555)           // InboxLock::lock — RAII restore on drop
 Pre-transfer integrity scan?     // optional read-only security walk (fail fast)
   │  └► sums sizes ──► disk space check (statvfs, +10% buffer)
   ▼
-Prepare target base              // atomic: {name}.transfer-{ms}-{rand} temp dir
+Prepare target base              // atomic: {name}.citadel-transfer-{ms}-{rand} temp dir
   ▼
 Producer (inline, backpressured) ────── bounded channel ──────► Copy workers
   │  collect_directory_tree:                                   (Semaphore =
@@ -499,7 +499,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 17. Cancel Is a Request; the Job Reports the Outcome
 
-**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `cancelled`, or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
+**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `interrupted` (recorded as `cancelled` for a `cancelling` job), or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
 
 **Rationale** (REVIEW.md rev. 2, B11): the old handler marked the job `cancelled` straight away and stopped there:
 - Barbican was never told, so the inbox stayed `publishing`/`deleting` for good.
@@ -509,7 +509,7 @@ Update job: Completed / Failed / TimedOut
 
 **Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Before, only the 24 h max-duration timeout released it, holding a queue slot and leaving the inbox `publishing`/`deleting` meanwhile. The executor's status is not used to repair such a job to `running`: the job may never have been submitted, and a missing Job proves nothing about the outcome. The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
 
-**Rules**: `running` jobs, and `queued` jobs once stale (a fresh `queued` job is still inside the start sequence → `409`, retry); a `cancelled` callback without a cancel request (e.g. node drain) is a failure (`job_terminated`); if stopping the job keeps failing, the poller does not finish the cancel, because the work may still be running.
+**Rules**: `running` jobs, and `queued` jobs once stale (a fresh `queued` job is still inside the start sequence → `409`, retry); an `interrupted` callback without a cancel request means the cluster stopped the pod and is not final (decision 20); if stopping the job keeps failing, the poller does not finish the cancel, because the work may still be running.
 
 A pod killed hard after committing but before reporting ends `completed`: the poller reads the outcome from storage (decision 19).
 
@@ -532,6 +532,16 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 **Evidence rules**: `citadel-job` exits 0 only after a successful transfer/delete, so `Succeeded` is reliable. With `atomic_transfer` the publish destination appears only at the commit rename and the path is unique per inbox, so its existence proves the commit; without it, the inbox must also be empty. Citadel sees the same storage at the same paths (decision 14).
 
 **Remaining gap**: if the transfer commits but then fails to remove the inbox files, it reports `failed` although the data is published. That is a transfer bug, tracked separately.
+
+### 20. Failed Runs Are Final; Cluster-Stopped Pods Are Rerun
+
+**Decision**: Kubernetes jobs use `backoffLimit: 0` and a `podFailurePolicy`: `Ignore` pods with the `DisruptionTarget` condition (eviction including node drains, preemption, taint eviction, pod GC after node loss), so a replacement pod continues the job; `FailJob` on any non-zero exit of `citadel-job`. On SIGTERM without success the job reports `interrupted`, which is not final: Citadel records an `interrupted` entry and leaves the job `running` (or ends it `cancelled` if it was `cancelling`). The fourth interruption (`MAX_INTERRUPTIONS = 3`) removes the Job and fails it with `too_many_interruptions`. Every run is safe to repeat: the atomic transfer removes stale temp dirs and uses a commit marker (`{leaf}.citadel-commit`) to finish an interrupted cleanup instead of copying again; delete treats a missing inbox as done; the inbox lock does not "restore" a read-only mode left by a stopped run. Requires Kubernetes >= 1.26 and `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
+
+**Rationale** (REVIEW.md rev. 2, B16): with `backoffLimit: 1`, a pod that exited 1 after reporting `failed` was run again, repeating a publish or delete that Barbican already considered failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
+
+**Alternatives considered**: Citadel resubmitting a new Job per attempt (more moving parts: attempt numbers on callbacks, one Job name per attempt; the rerun-safety work is the same); retrying every failure (repeats real failures); a commit point stored in MongoDB through the progress endpoint (needs the pod to report and read it; a file next to the destination is atomic with the rename and needs nothing else).
+
+**Limits**: the mock executor does not rerun (an interrupted mock job is settled by the poller); a pod stopped without the `DisruptionTarget` condition (e.g. a plain `kubectl delete pod`) fails the Job (rule 2) and the poller settles it.
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 

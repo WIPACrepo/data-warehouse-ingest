@@ -14,6 +14,8 @@ mod job_auth_tests;
 mod job_start_tests;
 #[cfg(test)]
 mod metadata_poll_tests;
+#[cfg(all(test, unix))]
+mod rerun_tests;
 #[cfg(test)]
 mod secret_reloader_tests;
 
@@ -366,7 +368,8 @@ mod recursive_transfer_tests {
         cfg
     }
 
-    /// Assert no `.transfer-*` temp directories leaked into `dir`.
+    /// Assert no `.citadel-*` entries (temp directories, commit marker)
+    /// leaked into `dir`.
     fn assert_no_temp_dirs(dir: &Path) {
         if !dir.exists() {
             return;
@@ -375,7 +378,7 @@ mod recursive_transfer_tests {
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.contains(".transfer-"))
+            .filter(|n| n.contains(crate::storage::transfer::RESERVED_INFIX))
             .collect();
         assert!(
             leftovers.is_empty(),
@@ -1233,7 +1236,7 @@ mod recursive_transfer_tests {
             a.file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("warehouse.transfer-")
+                .starts_with("warehouse.citadel-transfer-")
         );
     }
 
@@ -1766,7 +1769,10 @@ mod config_tests {
         };
         assert!(ready.validate_job_storage().is_ok());
 
-        let cases: [(&str, CitadelConfig); 4] = [
+        let mut non_atomic = ready.clone();
+        non_atomic.inbox.atomic_transfer = false;
+        let cases: [(&str, CitadelConfig); 5] = [
+            ("CITADEL_INBOX_ATOMIC_TRANSFER", non_atomic),
             (
                 "CITADEL_KUBE_INBOX_PVC",
                 CitadelConfig {

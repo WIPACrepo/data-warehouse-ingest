@@ -9,7 +9,10 @@ use tracing::{error, info, warn};
 use crate::AppState;
 use crate::db::{NonceClaim, callback_nonces_collection, claim_nonce, jobs_collection};
 use crate::error::{AppError, Result};
-use crate::jobs::finish::{CANCELLED_CODE, Outcome, finish_job};
+use crate::jobs::finish::{
+    CANCELLED_CODE, INTERRUPTED_CODE, MAX_INTERRUPTIONS, Outcome, TOO_MANY_INTERRUPTIONS_CODE,
+    finish_job, interruptions, push_job_error,
+};
 use crate::middleware::job_auth::JobCaller;
 use crate::models::{JobError, JobStatus};
 
@@ -185,6 +188,69 @@ async fn validate_callback_secret(
     }
 }
 
+/// Record that the cluster stopped `job`'s pod (B16).
+///
+/// The job stays as it is (Kubernetes replaces the pod, which continues the
+/// rerun-safe work). After [`MAX_INTERRUPTIONS`] the next interruption ends
+/// it: the executor removes the Job (no more replacements) and the job is
+/// finished `failed` with `too_many_interruptions`. If removing the Job
+/// fails, the job is moved to `cancelling` instead; the poller retries the
+/// removal and finishes it (the code is kept on the job's errors).
+async fn record_interruption(app_state: &AppState, job: &crate::models::JobDB) {
+    let count = interruptions(job) + 1;
+    warn!(
+        "Job {}: pod stopped by the cluster (interruption {} of {} allowed)",
+        job.job_id, count, MAX_INTERRUPTIONS
+    );
+    push_job_error(
+        app_state,
+        &job.job_id,
+        INTERRUPTED_CODE,
+        &format!("Pod stopped by the cluster (interruption {count}); Kubernetes reruns it"),
+    )
+    .await;
+    if count <= MAX_INTERRUPTIONS {
+        return;
+    }
+
+    let message = format!("Interrupted {count} times; giving up");
+    match app_state.executor.cancel(&job.job_id).await {
+        Ok(()) => {
+            let outcome = Outcome::ended(JobStatus::Failed, TOO_MANY_INTERRUPTIONS_CODE, message)
+                .with_barbican_code(TOO_MANY_INTERRUPTIONS_CODE);
+            if let Err(e) = finish_job(app_state, job, outcome).await {
+                error!(
+                    "Failed to finish job {} after interruptions: {}",
+                    job.job_id, e
+                );
+            }
+        }
+        Err(e) => {
+            error!(
+                "Job {}: removing it after {} interruptions failed ({}); leaving it to the poller",
+                job.job_id, count, e
+            );
+            push_job_error(
+                app_state,
+                &job.job_id,
+                TOO_MANY_INTERRUPTIONS_CODE,
+                &message,
+            )
+            .await;
+            let now = Utc::now().to_rfc3339();
+            let _ = jobs_collection(&app_state.db_client, &app_state.config)
+                .update_one(
+                    doc! { "job_id": &job.job_id, "version": job.version },
+                    doc! {
+                        "$set": { "status": "cancelling", "cancel_requested_at": &now, "updated_at": &now },
+                        "$inc": { "version": 1 },
+                    },
+                )
+                .await;
+        }
+    }
+}
+
 pub async fn job_callback(
     State(app_state): State<AppState>,
     Extension(caller): Extension<JobCaller>,
@@ -243,7 +309,19 @@ pub async fn job_callback(
             timestamp: event_time,
         }],
         total_bytes: reported_total_bytes,
+        barbican_code: None,
     };
+
+    // The pod stopped on SIGTERM without finishing (B16). Unless Citadel
+    // asked for that (cancel), the cluster stopped it and Kubernetes starts a
+    // replacement: not a final result.
+    if request.status == "interrupted" && job.status != JobStatus::Cancelling {
+        record_interruption(&app_state, &job).await;
+        return Ok((
+            StatusCode::OK,
+            Json(JobCallbackResponse { acknowledged: true }),
+        ));
+    }
 
     // Determine the terminal outcome from the callback payload.
     let outcome = match request.status.as_str() {
@@ -272,19 +350,13 @@ pub async fn job_callback(
             result: None,
             errors: Vec::new(),
             total_bytes: reported_total_bytes,
+            barbican_code: None,
         },
-        // The job stopped on SIGTERM (B11). Citadel asked for that only if
-        // the job is `cancelling`; otherwise something else killed the pod
-        // (e.g. a node drain), which is a failure.
-        "cancelled" if job.status == JobStatus::Cancelling => failed(
+        // Stopped by the cancel Citadel requested (B11).
+        "interrupted" => failed(
             JobStatus::Cancelled,
             CANCELLED_CODE,
             "Job stopped after a cancel request".to_string(),
-        ),
-        "cancelled" => failed(
-            JobStatus::Failed,
-            "job_terminated",
-            "Job was stopped by SIGTERM without a cancel request".to_string(),
         ),
         other => {
             return Err(AppError::InternalError(format!(

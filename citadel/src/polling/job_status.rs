@@ -18,8 +18,8 @@
 use crate::AppState;
 use crate::error::Result;
 use crate::jobs::finish::{
-    BarbicanSync, CANCELLED_CODE, Outcome, finish_job, forward_terminal_transition,
-    mark_barbican_synced, storage_shows_success,
+    BarbicanSync, CANCELLED_CODE, Outcome, TOO_MANY_INTERRUPTIONS_CODE, finish_job,
+    forward_terminal_transition, mark_barbican_synced, storage_shows_success,
 };
 use crate::jobs::types::{ExecutorJobState, JobStatus, JobType};
 use crate::models::JobDB;
@@ -343,6 +343,18 @@ impl JobStatusPoller {
                     job.job_id
                 );
                 recovered_success(&job)
+            } else if job
+                .errors
+                .iter()
+                .any(|e| e.code == TOO_MANY_INTERRUPTIONS_CODE)
+            {
+                // Stopped by Citadel after too many cluster interruptions (B16).
+                Outcome::ended(
+                    JobStatus::Failed,
+                    TOO_MANY_INTERRUPTIONS_CODE,
+                    "Interrupted too often; the job was stopped",
+                )
+                .with_barbican_code(TOO_MANY_INTERRUPTIONS_CODE)
             } else {
                 Outcome::ended(
                     JobStatus::Cancelled,

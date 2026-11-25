@@ -75,7 +75,7 @@ Pre-transfer integrity scan?       // optional read-only fail-fast security walk
 Disk space check (10% buffer)      // statvfs on the warehouse filesystem
   │
   ▼
-Prepare target base                // atomic: {name}.transfer-{ms}-{rand} temp dir
+Prepare target base                // atomic: {name}.citadel-transfer-{ms}-{rand} temp dir
   │                                 // non-atomic: the warehouse path itself
   ▼
 Produce tree walk ──bounded channel──▶ Copy workers (semaphore = parallelism)
@@ -314,19 +314,35 @@ before in-flight copies are joined.
 With `atomic_transfer = true` (default):
 
 ```
-1. TEMP      {warehouse}.transfer-{epoch_ms}-{random}   created next to the
-            warehouse (same filesystem ⇒ rename is atomic)
+0. RESUME    (rerun of an interrupted job, B16)
+                - remove stale {warehouse}.citadel-transfer-* temp dirs
+                - commit marker + warehouse present → the previous run
+                  committed: remove the inbox and the marker, report the
+                  committed files, done (no second copy)
+                - commit marker only → remove it, continue normally
+1. TEMP      {warehouse}.citadel-transfer-{epoch_ms}-{random}   created next
+            to the warehouse (same filesystem ⇒ rename is atomic)
 2. TRANSFER  all files copied + verified into the temp tree
 3. COMMIT    (success only)
                 - if the warehouse path exists it must be EMPTY (it is
                   removed) — a non-empty warehouse is rejected, never clobbered
+                - write the commit marker {warehouse}.citadel-commit
                 - rename(temp → warehouse)
-4. ROLLBACK  (any failure)
+                - a failed commit removes the temp dir and marker (B20)
+4. CLEANUP   remove the inbox, then the commit marker
+5. ROLLBACK  (any failure before the commit)
                 - remove_dir_all(temp)  ⇒ no partial data ever appears at
                   the warehouse path
                 - audit event AtomicRollbackTriggered
                 - metric citadel_transfer_atomic_rollbacks_total
 ```
+
+`.citadel-` is reserved: `warehouse_path` segments may not contain it
+(`common::warehouse`), so these sibling names always belong to the
+destination they sit next to. The inbox lock restores a directory it finds
+read-only (left by a stopped run) as writable, so the rerun can clean up.
+Only the atomic mode is rerun-safe, which is why the Kubernetes executor
+requires `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
 Because consumers only write inside the temp tree until commit, observers of
 the warehouse path see either the old state or the fully new state — never a

@@ -318,7 +318,10 @@ impl KubernetesExecutor {
             spec: Some(k8s_openapi::api::batch::v1::JobSpec {
                 active_deadline_seconds: Some(config.job_max_duration_secs as i64),
                 ttl_seconds_after_finished: Some(3600),
-                backoff_limit: Some(1),
+                // No automatic retry of a failed run (B16); only pods the
+                // cluster stopped are replaced (see `pod_failure_policy`).
+                backoff_limit: Some(0),
+                pod_failure_policy: Some(pod_failure_policy()),
                 template,
                 ..Default::default()
             }),
@@ -409,6 +412,49 @@ impl JobExecutor for KubernetesExecutor {
 }
 
 /// Convert Kubernetes job status to Citadel job status
+/// When Kubernetes replaces a failed pod (REVIEW.md rev. 2, B16).
+///
+/// 1. **`Ignore` pods with the `DisruptionTarget` condition**: Kubernetes
+///    sets it when the cluster stopped the pod (eviction, including node
+///    drains; preemption; taint eviction; pod GC after node loss). The pod is
+///    replaced without counting as a failure, and the new run continues the
+///    job (the transfer is rerun-safe; `citadel-job` reports `interrupted`,
+///    which Citadel does not treat as final).
+/// 2. **`FailJob` on any non-zero exit of `citadel-job`**: a real failure is
+///    never rerun; the job already reported it.
+///
+/// Rules are evaluated in order, so a disrupted pod that exited non-zero
+/// matches rule 1. Requires Kubernetes >= 1.26 (`podFailurePolicy` and
+/// `DisruptionTarget` beta, enabled by default; GA in 1.31). Citadel caps
+/// interruptions per job (`MAX_INTERRUPTIONS`), since `Ignore` has no limit.
+fn pod_failure_policy() -> k8s_openapi::api::batch::v1::PodFailurePolicy {
+    use k8s_openapi::api::batch::v1::{
+        PodFailurePolicy, PodFailurePolicyOnExitCodesRequirement,
+        PodFailurePolicyOnPodConditionsPattern, PodFailurePolicyRule,
+    };
+    PodFailurePolicy {
+        rules: vec![
+            PodFailurePolicyRule {
+                action: "Ignore".to_string(),
+                on_pod_conditions: Some(vec![PodFailurePolicyOnPodConditionsPattern {
+                    type_: "DisruptionTarget".to_string(),
+                    status: "True".to_string(),
+                }]),
+                on_exit_codes: None,
+            },
+            PodFailurePolicyRule {
+                action: "FailJob".to_string(),
+                on_exit_codes: Some(PodFailurePolicyOnExitCodesRequirement {
+                    container_name: Some("citadel-job".to_string()),
+                    operator: "NotIn".to_string(),
+                    values: vec![0],
+                }),
+                on_pod_conditions: None,
+            },
+        ],
+    }
+}
+
 /// Delete options for a cancel (REVIEW.md rev. 2, B11): `Background`
 /// propagation deletes the Job's pods too, so the transfer receives SIGTERM
 /// and stops. With the default (`Orphan` for `batch/v1` Jobs created by
@@ -786,6 +832,33 @@ pub(crate) mod storage_tests {
             ExecutorJobState::Running
         );
         assert_eq!(k8s_job_state(&K8sJob::default()), ExecutorJobState::Running);
+    }
+
+    /// B16: no retry of failed runs; only cluster-stopped pods are replaced.
+    #[test]
+    fn test_job_spec_reruns_only_disrupted_pods() {
+        let id = ObjectId::new();
+        let job = JobDB::new("j".to_string(), id, publish(id, "/a"), "kubernetes");
+        let spec = KubernetesExecutor::create_job_spec_static(&storage_config(), "ns", &job, "t")
+            .unwrap()
+            .spec
+            .unwrap();
+        assert_eq!(spec.backoff_limit, Some(0));
+        let rules = spec.pod_failure_policy.expect("policy").rules;
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].action, "Ignore");
+        let cond = &rules[0].on_pod_conditions.as_ref().unwrap()[0];
+        assert_eq!(
+            (cond.type_.as_str(), cond.status.as_str()),
+            ("DisruptionTarget", "True")
+        );
+        assert_eq!(rules[1].action, "FailJob");
+        let codes = rules[1].on_exit_codes.as_ref().unwrap();
+        assert_eq!(codes.container_name.as_deref(), Some("citadel-job"));
+        assert_eq!(
+            (codes.operator.as_str(), codes.values.clone()),
+            ("NotIn", vec![0])
+        );
     }
 
     #[test]

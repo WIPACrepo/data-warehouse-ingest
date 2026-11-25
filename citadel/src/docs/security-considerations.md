@@ -120,7 +120,7 @@ Crash or error mid-transfer leaving half-written data in the protected base
 (where downstream consumers read it).
 
 **Mitigation:** atomic transfer pattern — everything is written to a
-`{name}.transfer-{ts}-{rand}` sibling directory and only committed by a
+`{name}.citadel-transfer-{ts}-{rand}` sibling directory and only committed by a
 single `rename()` after **all** files are verified; any failure deletes the
 temp tree (audit event `AtomicRollbackTriggered`, metric
 `citadel_transfer_atomic_rollbacks_total`). Non-atomic mode rolls back via
@@ -310,7 +310,8 @@ retained ≥ 90 days (see [Compliance](#compliance-requirements)).
      check warehouse volume, disk health, temp-dir space (atomic mode needs
      ~2× the payload briefly).
 3. **Check the warehouse**: on failure it must contain **no** new data.
-   Look for stray `*.transfer-*` directories (rollback failure indicator)
+   Look for stray `*.citadel-transfer-*` directories or `*.citadel-commit`
+   markers older than any running job (interrupted-run or rollback failure indicator)
    and `*.tmp.<pid>` files (crash indicator); alert if found.
 4. **Verify inbox integrity**: source files must be intact. If they are
    missing on a *failed* transfer, that is a P1 — engage storage owners

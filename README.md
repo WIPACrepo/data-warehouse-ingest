@@ -333,6 +333,12 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Kubernetes >= 1.26; no retry of failed runs.** Jobs use
+  `backoffLimit: 0` with a `podFailurePolicy`: a pod stopped by the cluster
+  (drain, eviction, preemption, node loss) is replaced and the job continues
+  automatically (up to 3 times); a failed run is never repeated. The
+  Kubernetes executor requires `CITADEL_INBOX_ATOMIC_TRANSFER=true`, and
+  `warehouse_path` may not contain `.citadel-`.
 - **Job cancel is a request.** `POST /api/v1/job/{job_id}/cancel` now
   returns `202` with `cancelling` (was `200` with `cancelled`) and accepts
   `running` jobs, and `queued` jobs stuck for over 5 minutes (the poller also

@@ -198,8 +198,24 @@ Deployment requirements:
 - **Ownership.** Job pods run as UID/GID 1000 with `fsGroup: 1000`.
 
 Startup check (`CitadelConfig::validate_job_storage`, service only): with
-`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names must be set and both base
-paths absolute, or Citadel exits. The mock executor needs neither.
+`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names must be set, both base
+paths absolute, and `CITADEL_INBOX_ATOMIC_TRANSFER=true` (only the atomic
+transfer is safe to rerun, see below), or Citadel exits. The mock executor
+needs none of these.
+
+### Job retries (Kubernetes)
+
+Requires **Kubernetes >= 1.26** (`podFailurePolicy` and the `DisruptionTarget`
+pod condition: beta and on by default; GA in 1.31). Each Job gets
+`backoffLimit: 0` and this policy ([architecture decision 20](architecture.md#20-failed-runs-are-final-cluster-stopped-pods-are-rerun)):
+
+| Rule | Matches | Action |
+|------|---------|--------|
+| 1 | Pod condition `DisruptionTarget=True` (eviction incl. node drain, preemption, taint eviction, pod GC after node loss) | `Ignore`: Kubernetes starts a replacement pod, which continues the job |
+| 2 | Non-zero exit of the `citadel-job` container | `FailJob`: never rerun; the job already reported its failure |
+
+Citadel allows 3 interruptions per job; the fourth fails it with
+`too_many_interruptions`. Not configurable.
 
 > **Changed:** job pods used to get `INBOX_PATH=/data/inboxes/<id>` and
 > `WAREHOUSE_PATH=/data/protected/<id>` on an `emptyDir`, a fresh empty
@@ -240,7 +256,7 @@ defends against.
 | `CITADEL_INBOX_MAX_TOTAL_SYMLINKS` | `1000` | Maximum total symlinks to process (symlink-farm prevention; `0` = unlimited) |
 | `CITADEL_INBOX_MAX_SYMLINK_DEPTH` | `10` | Maximum symlink chain resolution depth (`0` = unlimited) |
 | `CITADEL_INBOX_MAX_SYMLINK_REFERENCES` | `10` | Maximum references to the same inode via different symlinks (`0` = unlimited) |
-| `CITADEL_INBOX_ATOMIC_TRANSFER` | `true` | Use the atomic transfer pattern (temp dir + rename; rollback on failure) |
+| `CITADEL_INBOX_ATOMIC_TRANSFER` | `true` | Use the atomic transfer pattern (temp dir + commit marker + rename; rollback on failure; safe to rerun). **Must be `true`** with the Kubernetes executor |
 | `CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN` | `true` | Perform a read-only security scan before transfer begins (fail fast) |
 
 ```bash

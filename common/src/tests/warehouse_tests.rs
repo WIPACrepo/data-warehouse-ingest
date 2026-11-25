@@ -53,3 +53,13 @@ fn test_dots_inside_names_are_fine() {
         "/exp/run.1/..data"
     );
 }
+
+/// B16: `.citadel-` is reserved for Citadel's temp dirs and commit markers.
+#[test]
+fn test_rejects_reserved_infix() {
+    for raw in ["/exp/run1.citadel-commit", "/a.citadel-transfer-1-2/b"] {
+        let err = relative_warehouse_path(raw).unwrap_err();
+        assert!(err.contains(".citadel-"), "{raw}: {err}");
+    }
+    assert!(relative_warehouse_path("/exp/citadel-run").is_ok());
+}

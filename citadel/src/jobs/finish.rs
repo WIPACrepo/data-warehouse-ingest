@@ -35,6 +35,9 @@ pub struct Outcome {
     /// Bytes for notifications and Barbican (the reported or last known
     /// count).
     pub total_bytes: u64,
+    /// Barbican `*_failure` code to send instead of the default for
+    /// `status` (`failure_reason`), e.g. `too_many_interruptions`.
+    pub barbican_code: Option<&'static str>,
 }
 
 impl Outcome {
@@ -50,6 +53,7 @@ impl Outcome {
             }),
             errors: Vec::new(),
             total_bytes,
+            barbican_code: None,
         }
     }
 
@@ -64,8 +68,32 @@ impl Outcome {
                 timestamp: Utc::now(),
             }],
             total_bytes: 0,
+            barbican_code: None,
         }
     }
+
+    /// Use `code` as the Barbican `*_failure` code.
+    pub fn with_barbican_code(mut self, code: &'static str) -> Self {
+        self.barbican_code = Some(code);
+        self
+    }
+}
+
+/// Error code recorded each time the cluster stops a job's pod (B16).
+pub const INTERRUPTED_CODE: &str = "interrupted";
+/// Code when a job was interrupted more than [`MAX_INTERRUPTIONS`] times.
+pub const TOO_MANY_INTERRUPTIONS_CODE: &str = "too_many_interruptions";
+/// Cluster interruptions a job survives (Kubernetes replaces the pod each
+/// time); the next one ends it as failed (B16). Kubernetes' `Ignore` rule
+/// has no limit of its own.
+pub const MAX_INTERRUPTIONS: usize = 3;
+
+/// Interruptions recorded on `job` so far.
+pub fn interruptions(job: &JobDB) -> usize {
+    job.errors
+        .iter()
+        .filter(|e| e.code == INTERRUPTED_CODE)
+        .count()
 }
 
 /// Record `outcome` for `job` and propagate it (module docs).
@@ -141,7 +169,15 @@ pub async fn finish_job(state: &AppState, job: &JobDB, outcome: Outcome) -> Resu
         .as_ref()
         .map(|r| r.files_transferred)
         .unwrap_or(0);
-    if forward_terminal_transition(state, job, &outcome.status, files, outcome.total_bytes).await
+    if forward_terminal_transition_with(
+        state,
+        job,
+        &outcome.status,
+        outcome.barbican_code,
+        files,
+        outcome.total_bytes,
+    )
+    .await
         == BarbicanSync::Settled
     {
         mark_barbican_synced(state, &job.job_id).await;
@@ -180,6 +216,30 @@ pub async fn forward_terminal_transition(
     files_transferred: usize,
     total_bytes: u64,
 ) -> BarbicanSync {
+    // The self-heal path: recover a specific code from the job's errors.
+    let code = job
+        .errors
+        .iter()
+        .any(|e| e.code == TOO_MANY_INTERRUPTIONS_CODE)
+        .then_some(TOO_MANY_INTERRUPTIONS_CODE);
+    forward_terminal_transition_with(state, job, status, code, files_transferred, total_bytes).await
+}
+
+async fn forward_terminal_transition_with(
+    state: &AppState,
+    job: &JobDB,
+    status: &JobStatus,
+    code_override: Option<&'static str>,
+    files_transferred: usize,
+    total_bytes: u64,
+) -> BarbicanSync {
+    let reason = |op: &str| {
+        let (code, message) = failure_reason(status, op);
+        match code_override {
+            Some(code) => (code.to_string(), format!("{op} job: {code}")),
+            None => (code, message),
+        }
+    };
     let success = *status == JobStatus::Completed;
     let result = match &job.job_type {
         JobType::PublishInbox { inbox_id, .. } => {
@@ -202,7 +262,7 @@ pub async fn forward_terminal_transition(
                     )
                     .await
             } else {
-                let (code, message) = failure_reason(status, "publish");
+                let (code, message) = reason("publish");
                 state
                     .barbican_client
                     .publish_failure(inbox_id, &job.job_id, &code, &message)
@@ -216,7 +276,7 @@ pub async fn forward_terminal_transition(
                     .delete_complete(inbox_id, &job.job_id)
                     .await
             } else {
-                let (code, message) = failure_reason(status, "delete");
+                let (code, message) = reason("delete");
                 state
                     .barbican_client
                     .delete_failure(inbox_id, &job.job_id, &code, &message)

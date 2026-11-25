@@ -340,7 +340,16 @@ impl InboxLock {
                 TransferError::InboxLockFailed(format!("Failed to get metadata: {}", e))
             })?;
 
-            let original_mode = metadata.permissions().mode();
+            // A directory without owner write was left locked by a run that
+            // was stopped before it could unlock (e.g. its pod was evicted).
+            // Restoring that read-only mode would make the rerun's cleanup
+            // fail, so restore it writable instead (REVIEW.md rev. 2, B16).
+            let found_mode = metadata.permissions().mode();
+            let original_mode = if found_mode & 0o200 == 0 {
+                found_mode | 0o700
+            } else {
+                found_mode
+            };
             let mut permissions = metadata.permissions();
             permissions.set_mode(0o555);
 
@@ -1191,23 +1200,171 @@ async fn pre_transfer_integrity_scan(
     Ok((total_size, file_count))
 }
 
-/// Compute a unique temporary directory name next to the warehouse path.
-pub(crate) fn temp_transfer_dir_name(warehouse_path: &Path) -> PathBuf {
-    let timestamp = Utc::now().timestamp_millis();
-    let random: u32 = rand::rng().random();
-    let name = format!(
-        "{}.transfer-{}-{}",
-        warehouse_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy(),
-        timestamp,
-        random
-    );
+/// Infix reserved for Citadel's own entries next to a warehouse
+/// destination (temporary transfer directories and the commit marker).
+/// `common::warehouse` rejects warehouse paths containing it, so these
+/// names can only belong to the destination they sit next to (B16).
+pub const RESERVED_INFIX: &str = common::warehouse::RESERVED_INFIX;
+
+fn leaf_name(warehouse_path: &Path) -> String {
+    warehouse_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string()
+}
+
+fn sibling(warehouse_path: &Path, name: String) -> PathBuf {
     warehouse_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(name)
+}
+
+/// Prefix of the temporary transfer directories for `warehouse_path`.
+fn temp_dir_prefix(warehouse_path: &Path) -> String {
+    format!("{}{}transfer-", leaf_name(warehouse_path), RESERVED_INFIX)
+}
+
+/// Compute a unique temporary directory name next to the warehouse path:
+/// `{leaf}.citadel-transfer-{ms}-{random}`.
+pub(crate) fn temp_transfer_dir_name(warehouse_path: &Path) -> PathBuf {
+    let timestamp = Utc::now().timestamp_millis();
+    let random: u32 = rand::rng().random();
+    sibling(
+        warehouse_path,
+        format!(
+            "{}{}-{}",
+            temp_dir_prefix(warehouse_path),
+            timestamp,
+            random
+        ),
+    )
+}
+
+/// The commit marker for `warehouse_path`: `{leaf}.citadel-commit`.
+///
+/// Written just before the commit rename and removed after the inbox
+/// cleanup, so a rerun of an interrupted job knows where the previous run
+/// stopped (B16): marker + destination = committed, cleanup unfinished;
+/// marker without destination = stopped before the rename.
+pub(crate) fn commit_marker_path(warehouse_path: &Path) -> PathBuf {
+    sibling(
+        warehouse_path,
+        format!("{}{}commit", leaf_name(warehouse_path), RESERVED_INFIX),
+    )
+}
+
+/// Remove temporary transfer directories left next to `warehouse_path` by
+/// a run that was stopped before its commit. Best effort.
+async fn remove_stale_temp_dirs(warehouse_path: &Path) {
+    let Some(parent) = warehouse_path.parent() else {
+        return;
+    };
+    let prefix = temp_dir_prefix(warehouse_path);
+    let Ok(mut entries) = fs::read_dir(parent).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            warn!(
+                "Removing temporary directory left by an interrupted run: {:?}",
+                entry.path()
+            );
+            if let Err(e) = fs::remove_dir_all(entry.path()).await {
+                warn!("Failed to remove {:?}: {}", entry.path(), e);
+            }
+        }
+    }
+}
+
+/// Make a directory left read-only by an interrupted run writable again
+/// (owner rwx), so it can be removed. Best effort.
+async fn make_owner_writable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(metadata) = fs::metadata(path).await {
+            let mut permissions = metadata.permissions();
+            permissions.set_mode(permissions.mode() | 0o700);
+            let _ = fs::set_permissions(path, permissions).await;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Files and bytes under `dir` (recursive; symlinks are not followed).
+async fn tally_tree(dir: &Path) -> Result<(Vec<FileInfo>, u64)> {
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let mut entries = fs::read_dir(&current).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let kind = entry.file_type().await?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                let size = entry.metadata().await?.len();
+                total += size;
+                files.push(FileInfo {
+                    source_path: PathBuf::new(),
+                    target_path: entry.path(),
+                    size,
+                    checksum: String::new(),
+                });
+            }
+        }
+    }
+    Ok((files, total))
+}
+
+/// Pick up after a run of this transfer that was interrupted (atomic mode,
+/// REVIEW.md rev. 2, B16). Kubernetes reruns a job whose pod the cluster
+/// stopped (drain, eviction, preemption), so a run must handle what the
+/// previous one left:
+///
+/// - temporary directories from before a commit: removed;
+/// - commit marker **and** destination: the previous run committed but did
+///   not finish removing the inbox. Remove the inbox and the marker and
+///   return the committed result (`Some`), without transferring again;
+/// - commit marker without destination: it stopped before the rename; the
+///   marker is removed and the transfer runs normally (`None`).
+pub(crate) async fn resume_interrupted_commit(
+    inbox_path: &Path,
+    warehouse_path: &Path,
+) -> Result<Option<TransferResult>> {
+    remove_stale_temp_dirs(warehouse_path).await;
+    let marker = commit_marker_path(warehouse_path);
+    if !fs::try_exists(&marker).await.unwrap_or(false) {
+        return Ok(None);
+    }
+    if !fs::try_exists(warehouse_path).await.unwrap_or(false) {
+        warn!(
+            "Stale commit marker {:?} (no destination); transferring again",
+            marker
+        );
+        fs::remove_file(&marker).await?;
+        return Ok(None);
+    }
+
+    warn!(
+        "A previous run committed {:?} but did not finish cleanup; completing it",
+        warehouse_path
+    );
+    if fs::try_exists(inbox_path).await.unwrap_or(false) {
+        make_owner_writable(inbox_path).await;
+        if let Err(e) = fs::remove_dir_all(inbox_path).await {
+            warn!("Failed to remove inbox {:?}: {}", inbox_path, e);
+        }
+    }
+    let (files, total_bytes) = tally_tree(warehouse_path).await?;
+    fs::remove_file(&marker).await?;
+    let mut result = TransferResult::empty(true);
+    result.files_transferred = files;
+    result.total_bytes = total_bytes;
+    Ok(Some(result))
 }
 
 /// Roll back a list of transferred files in non-atomic mode.
@@ -1354,6 +1511,16 @@ pub async fn transfer_files_with_metrics(
                 return Err(e);
             }
         };
+
+    // Step 1b: Continue from an interrupted run of this transfer (B16).
+    if config.inbox.atomic_transfer
+        && let Some(result) = resume_interrupted_commit(inbox_path, &warehouse_canonical).await?
+    {
+        if let Some(p) = progress.as_ref() {
+            p.update_phase("committed").await;
+        }
+        return Ok(result);
+    }
 
     // Step 2: Lock inbox directory.
     let lock = match InboxLock::lock(inbox_path).await {
@@ -1698,30 +1865,62 @@ pub async fn transfer_files_with_metrics(
         });
     }
 
-    // Step 8: Commit atomic transfer.
-    if let Some(temp) = temp_dir {
-        if warehouse_canonical.exists() {
-            let mut existing = fs::read_dir(&warehouse_canonical).await.map_err(|e| {
-                TransferError::StorageError(format!(
-                    "Failed to inspect existing warehouse path: {}",
-                    e
-                ))
-            })?;
-            let has_entries = existing.next_entry().await?.is_some();
-            if has_entries {
-                return Err(TransferError::InvalidWarehousePath(warehouse_canonical));
+    // Step 8: Commit atomic transfer. The commit marker is written first,
+    // so a rerun after an interruption between here and the end of step 9
+    // can tell whether the rename happened (B16). A failed commit removes
+    // its temporary directory and marker (B20).
+    let marker = temp_dir
+        .as_ref()
+        .map(|_| commit_marker_path(&warehouse_canonical));
+    if let Some(temp) = temp_dir.take() {
+        let commit = async {
+            if warehouse_canonical.exists() {
+                let mut existing = fs::read_dir(&warehouse_canonical).await.map_err(|e| {
+                    TransferError::StorageError(format!(
+                        "Failed to inspect existing warehouse path: {}",
+                        e
+                    ))
+                })?;
+                let has_entries = existing.next_entry().await?.is_some();
+                if has_entries {
+                    return Err(TransferError::InvalidWarehousePath(
+                        warehouse_canonical.clone(),
+                    ));
+                }
+                fs::remove_dir(&warehouse_canonical).await.map_err(|e| {
+                    TransferError::StorageError(format!(
+                        "Failed to remove empty warehouse path: {}",
+                        e
+                    ))
+                })?;
             }
-            fs::remove_dir(&warehouse_canonical).await.map_err(|e| {
-                TransferError::StorageError(format!("Failed to remove empty warehouse path: {}", e))
-            })?;
+            if let Some(marker) = &marker {
+                fs::write(marker, b"").await.map_err(|e| {
+                    TransferError::StorageError(format!(
+                        "Failed to write commit marker {:?}: {}",
+                        marker, e
+                    ))
+                })?;
+            }
+            fs::rename(&temp, &warehouse_canonical).await.map_err(|e| {
+                TransferError::StorageError(format!(
+                    "Failed to commit atomic transfer from {:?} to {:?}: {}",
+                    temp, warehouse_canonical, e
+                ))
+            })
+        };
+        if let Err(e) = commit.await {
+            if let Err(rm) = fs::remove_dir_all(&temp).await {
+                warn!(
+                    "Failed to remove temp dir {:?} after a failed commit: {}",
+                    temp, rm
+                );
+            }
+            if let Some(marker) = &marker {
+                let _ = fs::remove_file(marker).await;
+            }
+            return Err(e);
         }
-
-        fs::rename(&temp, &warehouse_canonical).await.map_err(|e| {
-            TransferError::StorageError(format!(
-                "Failed to commit atomic transfer from {:?} to {:?}: {}",
-                temp, warehouse_canonical, e
-            ))
-        })?;
     }
 
     let total_bytes = counters.byte_count.load(Ordering::SeqCst);
@@ -1729,6 +1928,11 @@ pub async fn transfer_files_with_metrics(
     // Step 9: Cleanup source files and directories.
     drop(lock);
     cleanup_source(inbox_path, &transferred).await?;
+    if let Some(marker) = &marker
+        && let Err(e) = fs::remove_file(marker).await
+    {
+        warn!("Failed to remove commit marker {:?}: {}", marker, e);
+    }
 
     if let Some(m) = metrics.as_ref() {
         m.transfer_duration.observe(start.elapsed().as_secs_f64());

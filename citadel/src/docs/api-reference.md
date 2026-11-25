@@ -337,7 +337,7 @@ A cancel is a **request** ([architecture decision 17](architecture.md#17-cancel-
 1. Loads the job; `running` jobs can be cancelled, and `queued` jobs once they are older than 300 s (`STALE_QUEUED_AFTER_SECS`: the start sequence never finished)
 2. Sets the job to `cancelling` and records `cancel_requested_at` (version-checked)
 3. Asks the executor to stop it: Kubernetes deletes the Job **and its pods** (`propagationPolicy: Background`); the mock executor sends SIGTERM to the process
-4. Returns `202`. `citadel-job` stops on SIGTERM and reports `cancelled` (job → `cancelled`, inbox → `failed` via Barbican `*_failure` code `cancelled`), or `completed` if it had already committed (that result wins)
+4. Returns `202`. `citadel-job` stops on SIGTERM and reports `interrupted` (job → `cancelled`, inbox → `failed` via Barbican `*_failure` code `cancelled`), or `completed` if it had already committed (that result wins)
 5. If the job does not report within `CITADEL_JOB_CANCEL_GRACE_SECS` (default 60), the job-status poller stops it again, marks it `cancelled`, and tells Barbican
 
 **Response (202 Accepted):**
@@ -397,7 +397,7 @@ X-Callback-Secret: <shared-secret>
 5. On `completed` + `success`: sets `Completed`, records `JobResult`; the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError`
 7. On `timed_out`: sets `TimedOut`
-8. On `cancelled` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`; otherwise `Failed` with `job_terminated` (the pod was stopped without a cancel request, e.g. a node drain)
+8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions` (B16)
 9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
 
 **Response (200 OK):**

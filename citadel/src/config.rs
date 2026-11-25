@@ -458,6 +458,16 @@ impl CitadelConfig {
                 ));
             }
         }
+        // Kubernetes reruns pods the cluster stopped (B16); only the atomic
+        // transfer (temp dir + commit marker + rename) is safe to rerun.
+        if !self.inbox.atomic_transfer {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_INBOX_ATOMIC_TRANSFER".to_string(),
+                "must be true when CITADEL_JOB_EXECUTOR=kubernetes (interrupted jobs \
+                 are rerun, which only the atomic transfer handles safely)"
+                    .to_string(),
+            ));
+        }
         for (var, path) in [
             ("CITADEL_INBOX_BASE_PATH", &self.inbox_base_path),
             ("CITADEL_PROTECTED_BASE_PATH", &self.protected_base_path),

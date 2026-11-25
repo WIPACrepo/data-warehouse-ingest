@@ -285,7 +285,7 @@ async fn test_cancelled_callback_finishes_cancel() {
     f.cancel(&["admin"]).await.unwrap();
 
     assert_eq!(
-        f.callback("cancelled", false).await.unwrap(),
+        f.callback("interrupted", false).await.unwrap(),
         StatusCode::OK
     );
 
@@ -320,20 +320,69 @@ async fn test_completed_callback_during_cancel_wins() {
     f.drop_db().await;
 }
 
-/// SIGTERM without a cancel request (e.g. node drain) is a failure.
+/// B16: SIGTERM without a cancel request means the cluster stopped the pod
+/// (drain, eviction, preemption). Not final: the job stays `running` for the
+/// replacement pod, and the interruption is recorded.
 #[tokio::test]
-async fn test_cancelled_callback_without_request_is_failure() {
+async fn test_interrupted_without_request_keeps_job_running() {
     let f = Fixture::new(JobStatus::Running, false).await;
 
-    f.callback("cancelled", false).await.unwrap();
+    f.callback("interrupted", false).await.unwrap();
+
+    let job = f.job().await;
+    assert_eq!(job.status, JobStatus::Running);
+    assert_eq!(
+        job.errors
+            .iter()
+            .filter(|e| e.code == "interrupted")
+            .count(),
+        1
+    );
+    assert!(f.barbican.calls().is_empty());
+    assert!(f.executor.cancels.lock().unwrap().is_empty());
+    f.drop_db().await;
+}
+
+/// B16: the fourth interruption (limit 3) ends the job: the executor removes
+/// it (no more replacement pods) and Barbican gets `too_many_interruptions`.
+#[tokio::test]
+async fn test_too_many_interruptions_fail_the_job() {
+    let f = Fixture::new(JobStatus::Running, false).await;
+
+    for _ in 0..3 {
+        f.callback("interrupted", false).await.unwrap();
+    }
+    assert_eq!(f.job().await.status, JobStatus::Running);
+
+    f.callback("interrupted", false).await.unwrap();
 
     let job = f.job().await;
     assert_eq!(job.status, JobStatus::Failed);
-    assert!(job.errors.iter().any(|e| e.code == "job_terminated"));
+    assert!(
+        job.errors
+            .iter()
+            .any(|e| e.code == "too_many_interruptions")
+    );
+    assert_eq!(*f.executor.cancels.lock().unwrap(), vec![f.job_id.clone()]);
     assert_eq!(
         f.barbican.calls(),
-        vec![("publish_failure".to_string(), "publish_failed".to_string())]
+        vec![(
+            "publish_failure".to_string(),
+            "too_many_interruptions".to_string()
+        )]
     );
+    f.drop_db().await;
+}
+
+/// If removing the job fails at the limit, it is left `cancelling` for the
+/// poller, which keeps the `too_many_interruptions` reason.
+#[tokio::test]
+async fn test_too_many_interruptions_with_executor_failure_goes_through_poller() {
+    let f = Fixture::new(JobStatus::Running, true).await;
+    for _ in 0..4 {
+        f.callback("interrupted", false).await.unwrap();
+    }
+    assert_eq!(f.job().await.status, JobStatus::Cancelling);
     f.drop_db().await;
 }
 

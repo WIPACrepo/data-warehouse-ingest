@@ -349,14 +349,33 @@ mod tests {
         assert!(c.warehouse_path.is_none());
     }
 
-    /// B11: a run stopped by SIGTERM reports `cancelled`, unless it
+    /// B11/B16: a run stopped by SIGTERM reports `interrupted`, unless it
     /// finished successfully (then the commit must be recorded).
     #[test]
     fn test_callback_status() {
         assert_eq!(callback_status(true, false), "completed");
         assert_eq!(callback_status(true, true), "completed");
-        assert_eq!(callback_status(false, true), "cancelled");
+        assert_eq!(callback_status(false, true), "interrupted");
         assert_eq!(callback_status(false, false), "failed");
+    }
+
+    /// B16: deleting is safe to repeat, and works on an inbox an interrupted
+    /// publish left read-only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_delete_inbox_dir_is_rerun_safe() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let inbox = root.path().join("inbox");
+        std::fs::create_dir_all(inbox.join("sub")).unwrap();
+        std::fs::write(inbox.join("sub/f"), "x").unwrap();
+        std::fs::write(inbox.join("g"), "y").unwrap();
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        delete_inbox_dir(&inbox).await.unwrap();
+        assert!(!inbox.exists());
+        // Already gone: still success.
+        delete_inbox_dir(&inbox).await.unwrap();
     }
 
     #[test]
@@ -651,17 +670,19 @@ fn spawn_progress_monitor(config: &JobConfig, stop: &CancellationToken) -> Progr
     ProgressMonitor { tracker, cancel }
 }
 
-/// Callback status for a finished run (REVIEW.md rev. 2, B11).
+/// Callback status for a finished run (REVIEW.md rev. 2, B11, B16).
 ///
 /// - success → `completed`, even after SIGTERM: the data was committed and
 ///   must be recorded;
-/// - failure after SIGTERM → `cancelled` (Citadel marks the job `cancelled`
-///   if it asked for the cancel, else `failed` with `job_terminated`);
+/// - failure after SIGTERM → `interrupted`, which is not final. Citadel ends
+///   the job `cancelled` if it asked for the cancel; otherwise the cluster
+///   stopped the pod and Kubernetes starts a replacement that continues the
+///   job (rerun-safe transfer);
 /// - other failure → `failed`.
 fn callback_status(success: bool, stopped_by_signal: bool) -> &'static str {
     match (success, stopped_by_signal) {
         (true, _) => "completed",
-        (false, true) => "cancelled",
+        (false, true) => "interrupted",
         (false, false) => "failed",
     }
 }
@@ -831,23 +852,42 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
 /// Execute a delete job
 async fn execute_delete(config: &JobConfig) -> TransferResult {
     info!("Executing delete job for inbox {:?}", config.inbox_path);
-
-    match tokio::fs::remove_dir_all(&config.inbox_path).await {
+    let success = match delete_inbox_dir(&config.inbox_path).await {
         Ok(()) => {
             info!("Delete completed successfully");
-            TransferResult {
-                success: true,
-                files_transferred: 0,
-                total_bytes: 0,
-            }
+            true
         }
         Err(e) => {
             error!("Delete failed: {}", e);
-            TransferResult {
-                success: false,
-                files_transferred: 0,
-                total_bytes: 0,
-            }
+            false
         }
+    };
+    TransferResult {
+        success,
+        files_transferred: 0,
+        total_bytes: 0,
+    }
+}
+
+/// Remove the inbox directory, safe to repeat (REVIEW.md rev. 2, B16).
+///
+/// - Already gone → success: a rerun after the cluster stopped an earlier
+///   pod must not fail on work that was done.
+/// - Left read-only by an interrupted publish (the inbox lock sets 555) →
+///   made owner-writable first, so its entries can be removed.
+async fn delete_inbox_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(metadata) = tokio::fs::metadata(path).await {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() | 0o700);
+        tokio::fs::set_permissions(path, permissions).await?;
+    }
+    match tokio::fs::remove_dir_all(path).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            warn!("Inbox {:?} is already gone; nothing to delete", path);
+            Ok(())
+        }
+        other => other,
     }
 }

@@ -172,6 +172,13 @@ Before B15 every finished job without a callback was marked `Failed`, and Kubern
 
 A finished job is marked `barbican_synced_at` once Barbican needs nothing more for it: it accepted the final transition, definitely rejected it (404/409/422), or the inbox is no longer in progress under this job. The self-heal step reads only finished jobs **without** that marker (index `status_barbican_synced_at`) and re-sends the matching transition; transport errors, 5xx and an open breaker are retried next tick. It used to re-read every finished job on every tick.
 
+### Running → Running: interrupted by the cluster (B16)
+
+Kubernetes replaces a pod the cluster stopped (`podFailurePolicy`: `Ignore` on the `DisruptionTarget` condition; drains, evictions, preemption, node loss), and never a pod that failed (`backoffLimit: 0`, `FailJob` on a non-zero exit). The stopped pod gets SIGTERM and reports `interrupted`:
+
+1. Citadel appends an `interrupted` entry; the job stays `running` and the replacement pod continues it. The transfer is rerun-safe (stale temp dirs removed; a commit marker lets a rerun finish an interrupted cleanup instead of copying again; see [Recursive Transfer](recursive-transfer.md#atomic-transfer-pattern)); a rerun delete treats a missing inbox as done.
+2. The fourth interruption (`MAX_INTERRUPTIONS = 3`): the executor removes the Job (no more replacements) and the job ends `Failed`, Barbican `*_failure` with code `too_many_interruptions`. If removing it fails, the job goes `cancelling` and the poller finishes it with the same code.
+
 ### Running → TimedOut
 
 - Callback with `status = "timed_out"` → `job.status = TimedOut`
@@ -190,7 +197,7 @@ REVIEW.md rev. 2, B11; [architecture decision 17](architecture.md#17-cancel-is-a
    - `cancelled` → job `Cancelled`, Barbican `*_failure` code `cancelled` (inbox `failed`, can then be deleted)
    - `completed` (it had committed first) → job `Completed`, `*_complete` as usual
 4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick) and reads the outcome from storage (B15): committed → `Completed` + `*_complete`; otherwise `Cancelled` + `*_failure(cancelled)`
-5. A `cancelled` callback for a job that was **not** `cancelling` (e.g. a node drain killed the pod) → `Failed` with code `job_terminated`
+5. An `interrupted` callback for a job that was **not** `cancelling` means the cluster stopped the pod; it is not final (see [Interrupted by the cluster](#running--running-interrupted-by-the-cluster-b16))
 
 `Cancelling` jobs keep counting toward the queue limit until they end, because the work may still be running.
 
