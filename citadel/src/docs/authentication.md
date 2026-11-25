@@ -301,18 +301,20 @@ CITADEL_REQUIRED_ROLES=read,write
 
 From `validate_callback_credentials` in [`handlers/job_callback.rs`](../handlers/job_callback.rs):
 
-1. **Callback secret validation** (when a secret is configured): the `X-Callback-Secret` header is compared in constant time; missing/mismatch → `401 invalid_callback_secret` (see [Callback Secret Validation](#callback-secret-validation-implemented)). Note: when no secret is configured, the worker path relies on timestamp + nonce only
+1. **Callback secret validation**: the `X-Callback-Secret` header is compared in constant time; missing/mismatch → `401 invalid_callback_secret`; no secret loaded → `503` (see [Callback Secret Validation](#callback-secret-validation-implemented))
 2. **Timestamp validation**: `now - timestamp` must be `< 300s` and `> -60s` (5-minute window, 1-minute clock skew). `citadel-job` stamps a fresh timestamp and UUID nonce on **every** send attempt (`build_callback_request` / `build_progress_request` in `job_main.rs`), so the window bounds network delay only, not job duration
-3. **Nonce validation & storage**: look up `{ nonce }` in the `callback_nonces`
-   collection:
-   - A nonce that is still **live** (expires at a future time) → reject
-     `CallbackNonceReused`
-   - A nonce that is **present but expired** → reused with a fresh 5-minute
-     window (the value is replaced); the **TTL index** on
-     `callback_nonces.expires_at` (created idempotently at startup) garbage-
-     collects old rows — the replay-protection window stays semantically 5
-     minutes (P2.2)
-   - Otherwise store `CallbackNonceDB::new(nonce)` (5-minute expiry) and continue
+3. **Nonce validation & storage** (`db::claim_nonce`, one atomic upsert;
+   REVIEW.md rev. 2, B9):
+   - the nonce is recorded until `timestamp + 300 s` (`nonce_expiry`), the
+     moment its timestamp stops being accepted, so it cannot be replayed
+     while the timestamp is still valid;
+   - a **live** nonce (`expires_at` in the future) → `CallbackNonceReused`:
+     the upsert's insert hits the **unique index** on `nonce`;
+   - an **expired** nonce still present (TTL cleanup runs about once a
+     minute) is refreshed and accepted;
+   - dates are BSON dates, so the **TTL index** on `expires_at` removes old
+     rows. Both indexes are created at startup; Citadel exits if either
+     cannot be created.
 
 This prevents **replay attacks**: a captured callback can only be replayed for a short window and only once per nonce.
 
@@ -417,9 +419,9 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
 
 - Shared file-based secret (`CITADEL_JOB_CALLBACK_SECRET_FILE`) with
   constant-time comparison and hot-reload (implemented)
-- Replay protection via per-nonce MongoDB deduplication + 5-minute
-  timestamp window, with a **TTL index** on `callback_nonces.expires_at`
-  creating idempotently at startup (implemented)
+- Replay protection via an atomic per-nonce claim (unique index on `nonce`)
+  + 5-minute timestamp window; nonces expire with their timestamp and are
+  removed by a **TTL index** on the BSON-date `expires_at` (implemented, B9)
 - K8s NetworkPolicy restricting the callback endpoint to internal pods
   (deployment-level, not yet wired)
 

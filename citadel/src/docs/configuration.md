@@ -90,7 +90,7 @@ Citadel uses three collections (`jobs` and `callback_nonces` are constants in [`
 |------------|-------|---------|
 | `inboxes` (`CITADEL_MONGODB_INBOX_COLLECTION`) | Barbican (shared) | Read-only access for Citadel |
 | `jobs` | Citadel | Job queue storage |
-| `callback_nonces` | Citadel | Replay-attack prevention |
+| `callback_nonces` | Citadel | Replay-attack prevention; unique index `uniq_nonce` and TTL index `ttl_expires_at`, created at startup (Citadel exits if they cannot be) |
 
 ```bash
 CITADEL_MONGODB_URI=mongodb://localhost:27017

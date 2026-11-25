@@ -388,7 +388,7 @@ X-Callback-Secret: <shared-secret>
 **Behavior:**
 1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers) (when configured): `X-Callback-Secret` must match the configured secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. When no secret is configured, a warning is logged and validation falls back to timestamp + nonce only.
 2. **Timestamp validation**: `age < 300 s` (`NONCE_TTL_SECS`) and no more than 60 s in the future (`TIMESTAMP_SKEW_SECS`). `citadel-job` stamps a fresh timestamp + UUID nonce on **every** send attempt (including retries), so long-running jobs are not rejected
-3. **Nonce validation**: a *live* (unexpired) nonce is rejected as replayed (`callback_nonce_reused`); an *expired-but-present* nonce is reused with a fresh 5-minute window (the TTL index on `callback_nonces.expires_at` garbage-collects old rows — P2.2)
+3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows (B9)
 4. Loads the job; ignores callbacks for already-terminal jobs
 5. On `completed` + `success`: sets `Completed`, records `JobResult`; the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError`

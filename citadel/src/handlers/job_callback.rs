@@ -7,14 +7,18 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use crate::AppState;
-use crate::db::{callback_nonces_collection, inboxes_collection, jobs_collection};
+use crate::db::{
+    NonceClaim, callback_nonces_collection, claim_nonce, inboxes_collection, jobs_collection,
+};
 use crate::error::{AppError, Result};
 use crate::jobs::types::JobType;
 use crate::middleware::job_auth::JobCaller;
-use crate::models::{CallbackNonceDB, JobStatus, TransferResult};
+use crate::models::{JobStatus, TransferResult};
 
-/// Nonce TTL window (seconds). Expired-but-present nonces are reusable; a
-/// TTL index on `callback_nonces.expires_at` garbage-collects them.
+/// Timestamp acceptance window (seconds): a callback timestamp older than
+/// this is rejected, and its nonce expires this long after the timestamp
+/// ([`nonce_expiry`]). Expired nonces are reusable; the TTL index on
+/// `callback_nonces.expires_at` removes them.
 pub const NONCE_TTL_SECS: i64 = 300;
 /// Clock-skew tolerance for callback timestamps (seconds).
 pub const TIMESTAMP_SKEW_SECS: i64 = 60;
@@ -51,54 +55,32 @@ fn validate_timestamp(timestamp: DateTime<Utc>) -> bool {
     age.num_seconds() < NONCE_TTL_SECS && age.num_seconds() > -TIMESTAMP_SKEW_SECS
 }
 
-/// Decide whether a stored nonce is still valid (not expired).
-fn nonce_is_live(existing: &CallbackNonceDB, now: DateTime<Utc>) -> bool {
-    existing.expires_at > now
+/// When a nonce may be reused: `timestamp + NONCE_TTL_SECS`, the moment its
+/// request's timestamp stops being accepted by `validate_timestamp`.
+///
+/// It used to be "receipt + 300 s". A request stamped up to
+/// `TIMESTAMP_SKEW_SECS` in the future then stayed acceptable for up to 60 s
+/// after its nonce expired, so it could be replayed in that window
+/// (REVIEW.md rev. 2, B9).
+pub fn nonce_expiry(timestamp: DateTime<Utc>) -> DateTime<Utc> {
+    timestamp + chrono::Duration::seconds(NONCE_TTL_SECS)
 }
 
-/// Check and store nonce to prevent replay attacks.
-///
-/// A nonce that is *present but expired* is treated as reusable: it is
-/// replaced (upsert) rather than rejected, so the replay-protection window
-/// stays semantically "5 minutes" while the TTL index garbage-collects old
-/// rows.
-async fn validate_and_store_nonce(app_state: &AppState, nonce: &str) -> Result<()> {
+/// Record the nonce atomically, rejecting a live duplicate as a replay
+/// (`db::claim_nonce`).
+async fn validate_and_store_nonce(
+    app_state: &AppState,
+    nonce: &str,
+    timestamp: DateTime<Utc>,
+) -> Result<()> {
     let nonces_coll = callback_nonces_collection(&app_state.db_client, &app_state.config);
-
-    // Check if nonce already exists
-    let existing = nonces_coll
-        .find_one(doc! { "nonce": nonce })
+    match claim_nonce(&nonces_coll, nonce, nonce_expiry(timestamp), Utc::now())
         .await
-        .map_err(|e| AppError::DatabaseError(format!("Failed to check nonce: {}", e)))?;
-
-    match existing {
-        Some(nonce_doc) if nonce_is_live(&nonce_doc, Utc::now()) => {
-            return Err(AppError::CallbackNonceReused);
-        }
-        Some(nonce_doc) => {
-            // Expired: replace so the nonce value is recycled under a fresh
-            // 5-minute window.
-            warn!(
-                "Nonce {} present but expired at {}; reusing with a fresh window",
-                nonce, nonce_doc.expires_at
-            );
-            let fresh = CallbackNonceDB::new(nonce.to_string());
-            nonces_coll
-                .replace_one(doc! { "nonce": nonce }, fresh)
-                .await
-                .map_err(|e| AppError::DatabaseError(format!("Failed to replace nonce: {}", e)))?;
-        }
-        None => {
-            // Store new nonce with TTL
-            let nonce_doc = CallbackNonceDB::new(nonce.to_string());
-            nonces_coll
-                .insert_one(nonce_doc)
-                .await
-                .map_err(|e| AppError::DatabaseError(format!("Failed to store nonce: {}", e)))?;
-        }
+        .map_err(|e| AppError::DatabaseError(format!("Failed to record nonce: {}", e)))?
+    {
+        NonceClaim::Claimed => Ok(()),
+        NonceClaim::Reused => Err(AppError::CallbackNonceReused),
     }
-
-    Ok(())
 }
 
 /// Authenticate a job-route request according to who the middleware says is
@@ -148,7 +130,7 @@ pub(crate) async fn validate_callback_credentials(
     validate_callback_secret(app_state, headers).await?;
 
     // Check nonce
-    validate_and_store_nonce(app_state, nonce).await?;
+    validate_and_store_nonce(app_state, nonce, timestamp).await?;
 
     Ok(())
 }
@@ -678,4 +660,41 @@ pub async fn job_callback(
         StatusCode::OK,
         Json(JobCallbackResponse { acknowledged: true }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B9: a nonce must outlive every moment its timestamp is accepted, even
+    /// for a timestamp at the edge of the allowed future skew.
+    #[test]
+    fn test_nonce_outlives_timestamp_acceptance() {
+        let now = Utc::now();
+        let ahead = now + chrono::Duration::seconds(TIMESTAMP_SKEW_SECS - 1);
+        assert!(validate_timestamp(ahead));
+        let expiry = nonce_expiry(ahead);
+        // The last moment `ahead` is still accepted is just before
+        // `ahead + NONCE_TTL_SECS`; the nonce lives until then.
+        assert_eq!(expiry, ahead + chrono::Duration::seconds(NONCE_TTL_SECS));
+        // Under the old rule (receipt + 300 s) it expired 59 s too early.
+        let old_expiry = now + chrono::Duration::seconds(NONCE_TTL_SECS);
+        assert!(expiry > old_expiry);
+    }
+
+    /// B9: nonce dates serialize as BSON dates, which TTL indexes require.
+    #[test]
+    fn test_nonce_dates_serialize_as_bson_dates() {
+        let doc = mongodb::bson::to_document(&crate::models::CallbackNonceDB::new(
+            "n".to_string(),
+            Utc::now(),
+        ))
+        .unwrap();
+        for field in ["created_at", "expires_at"] {
+            assert!(
+                matches!(doc.get(field), Some(mongodb::bson::Bson::DateTime(_))),
+                "{field}: {doc:?}"
+            );
+        }
+    }
 }

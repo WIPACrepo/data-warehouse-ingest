@@ -68,25 +68,32 @@ impl JobDB {
     }
 }
 
-/// Callback nonce for replay attack prevention
+/// Callback nonce for replay attack prevention.
+///
+/// Dates are stored as **BSON dates**, not the RFC 3339 strings plain serde
+/// produces: MongoDB's TTL index on `expires_at` ignores non-date values, so
+/// with strings no nonce was ever removed (REVIEW.md rev. 2, B9). `nonce` has
+/// a unique index (`db::NONCE_UNIQUE_INDEX`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackNonceDB {
     #[serde(rename = "_id", skip_serializing_if = "Option::is_none")]
     pub id: Option<ObjectId>,
     pub nonce: String,
+    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
     pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>, // 5 minutes from created_at
+    /// When the nonce may be reused: the request timestamp plus the
+    /// timestamp acceptance window (`handlers::job_callback::nonce_expiry`).
+    #[serde(with = "bson::serde_helpers::chrono_datetime_as_bson_datetime")]
+    pub expires_at: DateTime<Utc>,
 }
 
 impl CallbackNonceDB {
-    /// Create a new nonce that expires in 5 minutes
-    pub fn new(nonce: String) -> Self {
-        let now = Utc::now();
-        let expires_at = now + chrono::Duration::minutes(5);
+    /// A nonce recorded now that expires at `expires_at`.
+    pub fn new(nonce: String, expires_at: DateTime<Utc>) -> Self {
         Self {
             id: None,
             nonce,
-            created_at: now,
+            created_at: Utc::now(),
             expires_at,
         }
     }

@@ -61,9 +61,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             e
         })?;
 
-    // Ensure the callback-nonces TTL index (P2.2). Idempotent; a failure is
-    // logged, not fatal.
-    citadel::db::ensure_citadel_indexes(&db_client, &config).await;
+    // Callback-nonce indexes (TTL + unique nonce, B9). Required: without the
+    // unique index a replayed nonce could be accepted twice.
+    citadel::db::ensure_citadel_indexes(&db_client, &config)
+        .await
+        .map_err(|e| {
+            error!("Failed to create callback_nonces indexes: {}", e);
+            e
+        })?;
 
     // Set up JWKS cache and auth components
     // Reads CITADEL_KEYCLOAK_*, CITADEL_REQUIRED_ROLES, ... (decision D10).

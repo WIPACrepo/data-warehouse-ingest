@@ -409,7 +409,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 6. Replay-Protected Callback Authentication
 
-**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce stored in MongoDB (300 s TTL) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. When a callback secret is configured, the `X-Callback-Secret` header is verified with a **constant-time comparison** (`ct_eq`); the secret is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead (D11).
+**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce claimed atomically in MongoDB until `timestamp + 300 s` (unique index on `nonce`, TTL index on the BSON-date `expires_at`; decision 16) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. The `X-Callback-Secret` header (required, decision 15) is verified with a **constant-time comparison** (`ct_eq`); the secret is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead (D11).
 
 **Rationale**: The callback endpoint is the trust boundary for job results; replay protection prevents forged/duplicated completions, and the shared secret authenticates the job caller (constant-time compare avoids timing side channels).
 
@@ -483,6 +483,18 @@ Update job: Completed / Failed / TimedOut
 **Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions (REVIEW.md rev. 2, B8). Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
 
 **Hot reload** is unchanged: the watcher only ever replaces the secret with a new non-blank value, so a running Citadel never loses it.
+
+### 16. Atomic, Indexed, Expiring Callback Nonces
+
+**Decision**: `callback_nonces` stores `created_at`/`expires_at` as BSON dates, has a unique index on `nonce` and a TTL index on `expires_at`, both created at startup (failure stops Citadel). A nonce is claimed with one upsert filtered on `{nonce, expires_at <= now}` (`db::claim_nonce`): a duplicate-key error means a live nonce, i.e. a replay. It expires at `timestamp + NONCE_TTL_SECS` (`nonce_expiry`).
+
+**Rationale** (REVIEW.md rev. 2, B9):
+- Dates were RFC 3339 strings, which TTL indexes ignore, so no nonce was ever deleted.
+- With no index on `nonce`, every callback and progress report scanned the whole, growing collection.
+- `find_one` then `insert_one` let two concurrent requests with one nonce both pass.
+- Expiry counted from receipt left a replay window of up to `TIMESTAMP_SKEW_SECS` for a request stamped in the future; counting from the timestamp matches the acceptance window exactly.
+
+**Alternative considered**: plain `insert_one` relying on the TTL monitor to free expired nonces. Rejected: the monitor runs about once a minute, so an expired row could block a legitimate reuse; the filtered upsert does not depend on its timing.
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 
@@ -601,7 +613,7 @@ sync with the code.
 - **No HMAC Fallback**: only asymmetric keys (RSA/EC/EdDSA) from JWKS are used
 - **Path Traversal Prevention**: `validate_path` canonicalizes and checks prefix containment
 - **Input Sanitization**: error responses map internal details to generic codes
-- **Replay Prevention**: nonce uniqueness enforced via MongoDB insert-check
+- **Replay Prevention**: nonce uniqueness enforced by a unique index and one atomic upsert (`db::claim_nonce`)
 
 ---
 

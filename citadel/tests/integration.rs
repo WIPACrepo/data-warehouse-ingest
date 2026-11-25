@@ -56,42 +56,130 @@ async fn test_db_lifecycle() {
         .expect("Failed to delete job");
 }
 
-/// Verify callback_nonces collection CRUD
-#[tokio::test]
-async fn test_nonce_lifecycle() {
-    let config = CitadelConfig::from_env().unwrap_or_default();
+/// A fresh database with the callback-nonce indexes, for one B9 test.
+async fn nonce_db() -> (
+    mongodb::Client,
+    CitadelConfig,
+    mongodb::Collection<citadel::models::CallbackNonceDB>,
+) {
+    let config = CitadelConfig {
+        mongodb_database: format!("citadel_nonce_{}", ObjectId::new()),
+        ..CitadelConfig::from_env().unwrap_or_default()
+    };
     let client = common::db_setup(&config.mongodb_uri, &config.mongodb_database)
         .await
         .expect("Failed to connect to MongoDB");
+    citadel::db::ensure_citadel_indexes(&client, &config)
+        .await
+        .expect("indexes");
+    let coll = citadel::db::callback_nonces_collection(&client, &config);
+    (client, config, coll)
+}
 
-    let nonces_coll = client
+/// B9: `expires_at` is stored as a BSON date (so the TTL index can delete
+/// it), and both indexes exist.
+#[tokio::test]
+async fn test_nonce_dates_are_bson_dates_and_indexes_exist() {
+    use citadel::db::{NONCE_UNIQUE_INDEX, TTL_EXPIRES_AT_INDEX};
+    let (client, config, coll) = nonce_db().await;
+    let now = chrono::Utc::now();
+    citadel::db::claim_nonce(&coll, "n-date", now + chrono::Duration::seconds(300), now)
+        .await
+        .unwrap();
+
+    let raw = client
         .database(&config.mongodb_database)
-        .collection::<citadel::models::CallbackNonceDB>("callback_nonces");
-
-    let nonce = citadel::models::CallbackNonceDB::new("test-nonce-123".to_string());
-    nonces_coll
-        .insert_one(nonce)
+        .collection::<mongodb::bson::Document>("callback_nonces")
+        .find_one(doc! { "nonce": "n-date" })
         .await
-        .expect("Failed to insert nonce");
+        .unwrap()
+        .expect("nonce stored");
+    assert!(
+        matches!(
+            raw.get("expires_at"),
+            Some(mongodb::bson::Bson::DateTime(_))
+        ),
+        "expires_at must be a BSON date: {raw:?}"
+    );
+    assert!(matches!(
+        raw.get("created_at"),
+        Some(mongodb::bson::Bson::DateTime(_))
+    ));
+    // The typed model reads it back.
+    assert!(
+        coll.find_one(doc! { "nonce": "n-date" })
+            .await
+            .unwrap()
+            .is_some()
+    );
 
-    let found = nonces_coll
-        .find_one(doc! { "nonce": "test-nonce-123" })
-        .await
-        .expect("Failed to query nonce");
-    assert!(found.is_some(), "Nonce not found after insert");
+    let names = coll.list_index_names().await.unwrap();
+    assert!(names.iter().any(|n| n == TTL_EXPIRES_AT_INDEX), "{names:?}");
+    assert!(names.iter().any(|n| n == NONCE_UNIQUE_INDEX), "{names:?}");
 
-    // Replay detection
-    let replay = nonces_coll
-        .find_one(doc! { "nonce": "test-nonce-123" })
-        .await
-        .expect("Failed to detect replay");
-    assert!(replay.is_some(), "Replay nonce should exist");
+    client.database(&config.mongodb_database).drop().await.ok();
+}
 
-    // Cleanup
-    nonces_coll
-        .delete_one(doc! { "nonce": "test-nonce-123" })
-        .await
-        .expect("Failed to delete nonce");
+/// B9: a live nonce is a replay; an expired one may be used again.
+#[tokio::test]
+async fn test_claim_nonce_rejects_live_and_recycles_expired() {
+    use citadel::db::{NonceClaim, claim_nonce};
+    let (client, config, coll) = nonce_db().await;
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::seconds(300);
+
+    assert_eq!(
+        claim_nonce(&coll, "n1", later, now).await.unwrap(),
+        NonceClaim::Claimed
+    );
+    assert_eq!(
+        claim_nonce(&coll, "n1", later, now).await.unwrap(),
+        NonceClaim::Reused
+    );
+
+    // After expiry (TTL cleanup may not have run yet) the nonce is reusable,
+    // and the claim refreshes the window.
+    let after = later + chrono::Duration::seconds(1);
+    let next = after + chrono::Duration::seconds(300);
+    assert_eq!(
+        claim_nonce(&coll, "n1", next, after).await.unwrap(),
+        NonceClaim::Claimed
+    );
+    assert_eq!(
+        claim_nonce(&coll, "n1", next, after).await.unwrap(),
+        NonceClaim::Reused
+    );
+    assert_eq!(
+        coll.count_documents(doc! { "nonce": "n1" }).await.unwrap(),
+        1,
+        "the unique index keeps one row per nonce"
+    );
+
+    client.database(&config.mongodb_database).drop().await.ok();
+}
+
+/// B9: concurrent claims of one nonce get exactly one success (the old
+/// find_one + insert_one let several through).
+#[tokio::test]
+async fn test_concurrent_claims_have_one_winner() {
+    use citadel::db::{NonceClaim, claim_nonce};
+    let (client, config, coll) = nonce_db().await;
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::seconds(300);
+
+    let claims = (0..16).map(|_| {
+        let coll = coll.clone();
+        tokio::spawn(async move { claim_nonce(&coll, "race", later, now).await.unwrap() })
+    });
+    let mut claimed = 0;
+    for handle in claims {
+        if handle.await.unwrap() == NonceClaim::Claimed {
+            claimed += 1;
+        }
+    }
+    assert_eq!(claimed, 1);
+
+    client.database(&config.mongodb_database).drop().await.ok();
 }
 
 /// B4: the metadata poll finds the inbox by its `ObjectId` and reports its

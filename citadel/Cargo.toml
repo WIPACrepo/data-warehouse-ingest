@@ -14,6 +14,7 @@ path = "src/job_main.rs"
 [dependencies]
 async-trait = { workspace = true }
 axum = { workspace = true }
+bson = { workspace = true }
 chrono = { workspace = true }
 common = { workspace = true, features = ["auth"] }
 futures = { workspace = true }

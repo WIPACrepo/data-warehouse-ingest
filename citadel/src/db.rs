@@ -43,9 +43,9 @@ pub fn callback_nonces_collection(
 
 /// Build the TTL index spec on `callback_nonces.expires_at` (pure helper).
 ///
-/// A TTL index with `expire_after_seconds = 0` removes documents as soon as
-/// their `expires_at` passes, which keeps the nonce table bounded. Created
-/// idempotently at Citadel startup.
+/// A TTL index with `expire_after_seconds = 0` removes documents once their
+/// `expires_at` passes, which keeps the nonce table bounded. It only works
+/// because `expires_at` is a BSON date (see `CallbackNonceDB`).
 pub fn ensure_citadel_indexes_spec() -> IndexModel {
     IndexModel::builder()
         .keys(mongodb::bson::doc! { "expires_at": 1 })
@@ -58,35 +58,109 @@ pub fn ensure_citadel_indexes_spec() -> IndexModel {
         .build()
 }
 
-/// Ensure the callback-nonces collection has the TTL index (idempotent).
+/// Name of the unique index on `callback_nonces.nonce`.
+pub const NONCE_UNIQUE_INDEX: &str = "uniq_nonce";
+
+/// Unique index on `callback_nonces.nonce` (pure helper). Makes nonce
+/// lookups indexed and lets `claim_nonce` reject a live duplicate atomically
+/// (REVIEW.md rev. 2, B9).
+pub fn nonce_unique_index_spec() -> IndexModel {
+    IndexModel::builder()
+        .keys(mongodb::bson::doc! { "nonce": 1 })
+        .options(
+            IndexOptions::builder()
+                .unique(true)
+                .name(NONCE_UNIQUE_INDEX.to_string())
+                .build(),
+        )
+        .build()
+}
+
+/// Create the callback-nonce indexes (TTL on `expires_at`, unique `nonce`).
 ///
-/// Errors are logged and swallowed so service startup does not fail if the
-/// index already exists in a different shape (operators should recreate it
-/// manually in that case).
-pub async fn ensure_citadel_indexes(client: &Client, config: &CitadelConfig) {
+/// Idempotent. An error is returned, and Citadel does not start: without the
+/// unique index two requests with the same nonce could both be accepted.
+pub async fn ensure_citadel_indexes(
+    client: &Client,
+    config: &CitadelConfig,
+) -> Result<(), mongodb::error::Error> {
     let coll = callback_nonces_collection(client, config);
-    let spec = ensure_citadel_indexes_spec();
-    match coll.create_index(spec).await {
-        Ok(_) => {
-            tracing::info!(
-                "Ensured TTL index {} on callback_nonces.expires_at",
-                TTL_EXPIRES_AT_INDEX
-            );
-        }
-        Err(e) => {
-            tracing::warn!(
-                "Failed to ensure TTL index {} on callback_nonces.expires_at: {} \
-                 (if the index already exists with a different shape, recreate it manually)",
-                TTL_EXPIRES_AT_INDEX,
-                e
-            );
-        }
+    coll.create_index(ensure_citadel_indexes_spec()).await?;
+    coll.create_index(nonce_unique_index_spec()).await?;
+    tracing::info!(
+        "Ensured callback_nonces indexes {} and {}",
+        TTL_EXPIRES_AT_INDEX,
+        NONCE_UNIQUE_INDEX
+    );
+    Ok(())
+}
+
+/// Outcome of [`claim_nonce`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NonceClaim {
+    /// The nonce was unused (or its previous use has expired): recorded.
+    Claimed,
+    /// The nonce is in use and has not expired: a replay.
+    Reused,
+}
+
+/// Record `nonce` until `expires_at`, atomically (REVIEW.md rev. 2, B9).
+///
+/// One upsert filtered on `{nonce, expires_at <= now}`:
+/// - no document → inserted → `Claimed`;
+/// - an expired document (TTL cleanup not run yet) → refreshed → `Claimed`;
+/// - a live document → the filter does not match, the upsert's insert hits
+///   the unique index (duplicate key) → `Reused`.
+///
+/// Two concurrent claims of one nonce therefore get exactly one `Claimed`.
+/// This replaced a `find_one` + `insert_one` pair that both could pass.
+pub async fn claim_nonce(
+    coll: &Collection<CallbackNonceDB>,
+    nonce: &str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<NonceClaim, mongodb::error::Error> {
+    use mongodb::bson::{DateTime as BsonDateTime, doc};
+    let now_bson = BsonDateTime::from_chrono(now);
+    let result = coll
+        .update_one(
+            doc! { "nonce": nonce, "expires_at": { "$lte": now_bson } },
+            doc! { "$set": {
+                "created_at": now_bson,
+                "expires_at": BsonDateTime::from_chrono(expires_at),
+            } },
+        )
+        .upsert(true)
+        .await;
+    match result {
+        Ok(_) => Ok(NonceClaim::Claimed),
+        Err(e) if is_duplicate_key(&e) => Ok(NonceClaim::Reused),
+        Err(e) => Err(e),
+    }
+}
+
+/// True for a MongoDB duplicate-key error (code 11000).
+fn is_duplicate_key(e: &mongodb::error::Error) -> bool {
+    use mongodb::error::{ErrorKind, WriteFailure};
+    match &*e.kind {
+        ErrorKind::Write(WriteFailure::WriteError(w)) => w.code == 11000,
+        ErrorKind::Command(c) => c.code == 11000,
+        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_nonce_unique_index_spec() {
+        let spec = nonce_unique_index_spec();
+        assert_eq!(spec.keys.get("nonce"), Some(&mongodb::bson::Bson::Int32(1)));
+        let options = spec.options.unwrap();
+        assert_eq!(options.unique, Some(true));
+        assert_eq!(options.name.as_deref(), Some(NONCE_UNIQUE_INDEX));
+    }
 
     #[test]
     fn test_ensure_citadel_indexes_spec_is_ttl_on_expires_at() {

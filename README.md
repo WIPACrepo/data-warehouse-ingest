@@ -333,6 +333,10 @@ Breaking configuration changes in this release:
   and its `citadel-job` pods now read the inbox collection named here instead
   of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
+- **Callback nonces fixed.** Nonce dates are now stored as BSON dates, so
+  the TTL index finally removes old rows, and a unique index on `nonce` makes
+  lookups indexed and replay rejection atomic. Citadel exits at startup if it
+  cannot create these indexes.
 - **Callback secret required.** Citadel exits at startup if
   `CITADEL_JOB_CALLBACK_SECRET_FILE` is missing, unreadable or empty (any
   executor). Previously job callbacks were accepted without any secret check
