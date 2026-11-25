@@ -8,7 +8,8 @@
 //! Required:
 //! - `JOB_ID` - Unique job identifier
 //! - `JOB_TYPE` - Job type (publish_inbox, delete_inbox)
-//! - `INBOX_ID` - MongoDB ObjectId of the inbox
+//! - `INBOX_ID` - MongoDB ObjectId of the inbox (24 hex chars; anything else is
+//!   a startup error)
 //! - `INBOX_PATH` - Filesystem path to the inbox directory
 //! - `WAREHOUSE_PATH` - Filesystem path for protected storage target
 //!
@@ -20,16 +21,20 @@
 //! - `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` - 15
 //! - `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` - 30
 //! - `CITADEL_PROTECTED_BASE_PATH` - warehouse validation base (from CitadelConfig)
-//! - `CITADEL_MONGODB_URI` / `CITADEL_MONGODB_DATABASE` - shared Mongo (for the
-//!   metadata bail-out poll)
+//! - `CITADEL_MONGODB_URI` / `CITADEL_MONGODB_DATABASE` /
+//!   `CITADEL_MONGODB_INBOX_COLLECTION` (default `inboxes`) - shared Mongo
+//!   (for the metadata bail-out poll)
 //! - `CITADEL_INBOX_*` - inbox security settings (see citadel/src/docs/configuration.md)
 //!
 //! # Progress / metadata polling (P4.1)
 //!
 //! While a publish transfer runs, `citadel-job` polls the shared MongoDB
-//! `inboxes` collection every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`:
+//! inbox collection every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`, starting
+//! one interval after the transfer starts:
 //! - **Bail-out**: if the inbox is no longer `publishing`, the transfer is
 //!   cancelled via a `CancellationToken` (surfaced as `MetadataChanged`).
+//!   Not found or a read error only logs a warning
+//!   (`citadel::jobs::metadata_poll`, REVIEW.md rev. 2 B4).
 //! - **Progress**: every `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` the current
 //!   `ProgressTracker` snapshot is POSTed to Citadel's
 //!   `POST /api/v1/job/progress` (X-Callback-Secret auth), which forwards it
@@ -42,6 +47,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use citadel::jobs::metadata_poll::{self, PollDecision};
+use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -83,7 +90,7 @@ pub struct TransferResult {
 pub struct JobConfig {
     pub job_id: String,
     pub job_type: String,
-    pub inbox_id: String,
+    pub inbox_id: ObjectId,
     pub inbox_path: PathBuf,
     pub warehouse_path: PathBuf,
     pub callback_url: String,
@@ -94,6 +101,7 @@ pub struct JobConfig {
     pub progress_update_interval_secs: u64,
     pub mongodb_uri: String,
     pub mongodb_database: String,
+    pub mongodb_inbox_collection: String,
 }
 
 impl JobConfig {
@@ -128,7 +136,14 @@ impl JobConfig {
         Ok(Self {
             job_id: required("JOB_ID")?,
             job_type: required("JOB_TYPE")?,
-            inbox_id: required("INBOX_ID")?,
+            inbox_id: {
+                let raw = required("INBOX_ID")?;
+                ObjectId::parse_str(raw.trim()).map_err(|_| {
+                    JobError::ConfigError(format!(
+                        "INBOX_ID must be a MongoDB ObjectId, got '{raw}'"
+                    ))
+                })?
+            },
             inbox_path: PathBuf::from(required("INBOX_PATH")?),
             warehouse_path: PathBuf::from(required("WAREHOUSE_PATH")?),
             callback_url: lookup("CITADEL_CALLBACK_URL")
@@ -144,6 +159,15 @@ impl JobConfig {
                 .unwrap_or_else(|| "mongodb://localhost:27017".to_string()),
             mongodb_database: lookup("CITADEL_MONGODB_DATABASE")
                 .unwrap_or_else(|| "data_warehouse".to_string()),
+            mongodb_inbox_collection: match lookup("CITADEL_MONGODB_INBOX_COLLECTION") {
+                None => citadel::db::COLLECTION_INBOXES.to_string(),
+                Some(v) if v.trim().is_empty() => {
+                    return Err(JobError::ConfigError(
+                        "CITADEL_MONGODB_INBOX_COLLECTION must not be empty".to_string(),
+                    ));
+                }
+                Some(v) => v,
+            },
         })
     }
 
@@ -166,7 +190,7 @@ mod tests {
         JobConfig {
             job_id: "test-job".to_string(),
             job_type: "publish_inbox".to_string(),
-            inbox_id: "000000000000000000000000".to_string(),
+            inbox_id: ObjectId::parse_str("000000000000000000000000").unwrap(),
             inbox_path: PathBuf::from("/tmp/inbox"),
             warehouse_path: PathBuf::from("/tmp/warehouse"),
             callback_url: url.to_string(),
@@ -177,6 +201,7 @@ mod tests {
             progress_update_interval_secs: 30,
             mongodb_uri: "mongodb://localhost:27017".to_string(),
             mongodb_database: "data_warehouse".to_string(),
+            mongodb_inbox_collection: "inboxes".to_string(),
         }
     }
 
@@ -265,6 +290,39 @@ mod tests {
         vars.remove("INBOX_PATH");
         let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
         assert!(err.to_string().contains("INBOX_PATH"), "{err}");
+    }
+
+    /// B4: the id is parsed once at startup, so a bad id fails loudly instead
+    /// of making every metadata poll miss.
+    #[test]
+    fn test_job_config_parses_inbox_id_as_object_id() {
+        let vars = job_vars(&[("INBOX_ID", "65a1b2c3d4e5f6a7b8c9d0e1")]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(c.inbox_id.to_hex(), "65a1b2c3d4e5f6a7b8c9d0e1");
+
+        for bad in ["not-an-id", "", "123"] {
+            let vars = job_vars(&[("INBOX_ID", bad)]);
+            let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+            assert!(err.to_string().contains("INBOX_ID"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_job_config_inbox_collection() {
+        let vars = job_vars(&[]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(c.mongodb_inbox_collection, "inboxes");
+
+        let vars = job_vars(&[("CITADEL_MONGODB_INBOX_COLLECTION", "inbox_v2")]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(c.mongodb_inbox_collection, "inbox_v2");
+
+        let vars = job_vars(&[("CITADEL_MONGODB_INBOX_COLLECTION", " ")]);
+        let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+        assert!(
+            err.to_string().contains("CITADEL_MONGODB_INBOX_COLLECTION"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -519,39 +577,29 @@ fn spawn_progress_monitor(config: &JobConfig) -> ProgressMonitor {
         let mut report_interval = tokio::time::interval(Duration::from_secs(
             cfg.progress_update_interval_secs.max(1),
         ));
-        // The first `interval` tick fires immediately; consume it so the
-        // first report happens after `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`.
+        // The first `interval` tick fires immediately; consume both so the
+        // first report and the first metadata poll happen one interval in.
         report_interval.tick().await;
+        poll_interval.tick().await;
 
         loop {
             tokio::select! {
                 _ = poll_interval.tick() => {
                     let Some(client) = client.as_ref() else { continue };
                     let inbox_coll = common::db::db_collection::<common::InboxDB>(
-                        client, &cfg.mongodb_database, "inboxes",
+                        client, &cfg.mongodb_database, &cfg.mongodb_inbox_collection,
                     );
-                    let inbox = inbox_coll
-                        .find_one(mongodb::bson::doc! { "_id": &cfg.inbox_id })
-                        .await;
-                    match inbox {
-                        Ok(Some(inbox)) if matches!(inbox.status, common::InboxStatus::Publishing) => {
-                            // Still transferring; nothing to do.
-                        }
-                        Ok(Some(inbox)) => {
+                    let observation = metadata_poll::observe(&inbox_coll, &cfg.inbox_id).await;
+                    match metadata_poll::decide(observation) {
+                        PollDecision::Continue => {}
+                        PollDecision::Warn(msg) => warn!("Inbox {}: {}", cfg.inbox_id, msg),
+                        PollDecision::Cancel(status) => {
                             warn!(
                                 "Inbox {} status changed to {:?}; cancelling transfer",
-                                cfg.inbox_id, inbox.status
+                                cfg.inbox_id, status
                             );
                             cancel_for_loop.cancel();
                             return;
-                        }
-                        Ok(None) => {
-                            warn!("Inbox {} not found; cancelling transfer", cfg.inbox_id);
-                            cancel_for_loop.cancel();
-                            return;
-                        }
-                        Err(e) => {
-                            warn!("Metadata poll failed for inbox {}: {}; continuing", cfg.inbox_id, e);
                         }
                     }
                 }
@@ -646,7 +694,7 @@ async fn execute_publish(config: &JobConfig) -> TransferResult {
     };
 
     let audit_context = citadel::storage::transfer::AuditContext::new(
-        mongodb::bson::oid::ObjectId::parse_str(&config.inbox_id).ok(),
+        Some(config.inbox_id),
         Some(config.job_id.clone()),
     );
 

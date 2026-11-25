@@ -78,18 +78,20 @@ CITADEL_PROTECTED_BASE_PATH=/var/data/protected
 |----------|---------|-------------|
 | `CITADEL_MONGODB_URI` | `mongodb://localhost:27017` | MongoDB connection string |
 | `CITADEL_MONGODB_DATABASE` | `data_warehouse` | Database name |
+| `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` | Shared inbox collection. **Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`.** Also passed to `citadel-job` pods for the metadata poll. Blank is a startup error |
 
-Citadel uses three collections (names are constants in [`src/db.rs`](../db.rs)):
+Citadel uses three collections (`jobs` and `callback_nonces` are constants in [`src/db.rs`](../db.rs)):
 
 | Collection | Owner | Purpose |
 |------------|-------|---------|
-| `inboxes` | Barbican (shared) | Read-only access for Citadel |
+| `inboxes` (`CITADEL_MONGODB_INBOX_COLLECTION`) | Barbican (shared) | Read-only access for Citadel |
 | `jobs` | Citadel | Job queue storage |
 | `callback_nonces` | Citadel | Replay-attack prevention |
 
 ```bash
 CITADEL_MONGODB_URI=mongodb://localhost:27017
 CITADEL_MONGODB_DATABASE=data_warehouse
+CITADEL_MONGODB_INBOX_COLLECTION=inboxes
 ```
 
 ---
@@ -171,7 +173,7 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 
 **Memory bound**: `CITADEL_TRANSFER_CHUNK_SIZE_MB × CITADEL_TRANSFER_PARALLELISM` (e.g. 16 MB × 4 = 64 MB max per job).
 
-**Strict parsing (`citadel-job`)**: `JobConfig::from_lookup` ([`job_main.rs`](../job_main.rs)) requires `CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`, `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` and `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` to be positive integers when set; a malformed or zero value aborts the job at startup with an error naming the variable (previously such values silently fell back to the default, and a zero interval would panic `tokio::time::interval`). Unset → default.
+**Strict parsing (`citadel-job`)**: `JobConfig::from_lookup` ([`job_main.rs`](../job_main.rs)) requires `CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`, `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` and `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` to be positive integers when set; a malformed or zero value aborts the job at startup with an error naming the variable. `INBOX_ID` must be a MongoDB `ObjectId` and `CITADEL_MONGODB_INBOX_COLLECTION` must not be blank, or the job exits the same way (previously such values silently fell back to the default, and a zero interval would panic `tokio::time::interval`). Unset → default.
 
 ```bash
 CITADEL_TRANSFER_PARALLELISM=4
@@ -291,7 +293,7 @@ Three distinct knobs — one service-side, two passed to the job pod:
 | Variable | Default | Where it runs | Description |
 |----------|---------|---------------|-------------|
 | `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS` | `30` | Citadel service | Cadence of the background job-status poller (`polling/job_status.rs`): K8s job status, timeouts, missed-callback reconciliation. Must be `>= 1` (startup error otherwise) |
-| `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` | `15` | `citadel-job` (pod env) | Worker's bail-out poll of the `inboxes` collection during a publish. Positive integer (job startup error otherwise) |
+| `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` | `15` | `citadel-job` (pod env) | Worker's bail-out poll of the inbox collection (`CITADEL_MONGODB_INBOX_COLLECTION`) during a publish; first poll one interval after start. Cancels only if the inbox is no longer `publishing`; not found or a read error only warns ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)). Positive integer (job startup error otherwise) |
 | `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` | `30` | `citadel-job` (pod env) | Cadence at which the worker POSTs `POST /api/v1/job/progress`, forwarded to Barbican's `publish/progress`/`delete/progress` (P4.1). Positive integer (job startup error otherwise) |
 
 ```bash
@@ -461,6 +463,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_PROTECTED_BASE_PATH` | `./data/protected` |
 | `CITADEL_MONGODB_URI` | `mongodb://localhost:27017` |
 | `CITADEL_MONGODB_DATABASE` | `data_warehouse` |
+| `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` |
 | `CITADEL_KEYCLOAK_URL` | `http://localhost:8080` |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` |

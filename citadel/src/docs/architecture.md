@@ -166,6 +166,7 @@ Both binaries are built from the same `citadel` crate (see [`Cargo.toml`](../Car
 - One-shot command-line worker (`src/job_main.rs`)
 - Reads job parameters from environment variables (`JOB_ID`, `JOB_TYPE`, `INBOX_ID`, `INBOX_PATH`, `WAREHOUSE_PATH`, etc.)
 - Executes the file transfer via the shared `storage::transfer` module
+- During a publish, polls the shared inbox collection and stops the transfer if the inbox leaves `publishing` (decision 13)
 - Sends progress reports and a completion callback to the Citadel API (`CITADEL_CALLBACK_URL`), minting a fresh timestamp + nonce for every send attempt
 - Exits `0` on success, `1` on failure
 - In production runs as a Kubernetes Job; in development it can be run directly or by the mock executor
@@ -207,6 +208,7 @@ citadel/src/
 ├── jobs/                # Job model and execution
 │   ├── mod.rs           # Module exports
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, JobStatusDetail, Job
+│   ├── metadata_poll.rs # citadel-job bail-out poll: observe inbox status, decide continue/warn/cancel
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait (submit/cancel/status)
 │       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec + submit/cancel/status
@@ -452,6 +454,14 @@ Update job: Completed / Failed / TimedOut
 **Decision**: All Barbican↔Citadel JSON bodies, including Citadel's trigger responses (`JobStartedResponse`, `CreateStartedResponse`) and the `ErrorBody` both services return, are defined once in `common::api`.
 
 **Rationale**: Separate copies drifted: Barbican could not parse any successful Citadel response (REVIEW.md B2). See [common: API wire types](../../../common/src/docs/api.md).
+
+### 13. The Metadata Poll Cancels Only on a Confirmed Status Change
+
+**Decision**: During a publish, `citadel-job` re-reads its inbox every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` (first read one interval after the start) and cancels the transfer **only** when the inbox exists and is no longer `publishing`. Not found and read errors log a warning and the transfer continues. `INBOX_ID` is parsed as an `ObjectId` when the job starts (a bad id is a startup error), and the collection is `CITADEL_MONGODB_INBOX_COLLECTION`. Logic: `jobs/metadata_poll.rs` (`observe` + pure `decide`).
+
+**Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds (REVIEW.md rev. 2, B4). The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
+
+**Trade-off**: if the inbox really is gone, the transfer runs to the end and the completion callback then fails at Barbican; the job-status poller and compensation handle that path.
 
 The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
 

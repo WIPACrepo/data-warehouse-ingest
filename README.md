@@ -329,6 +329,14 @@ Breaking configuration changes in this release:
   `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`,
   `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`) now exit with an error naming the
   variable instead of silently using the default.
+- **New `CITADEL_MONGODB_INBOX_COLLECTION` (default `inboxes`).** Citadel
+  and its `citadel-job` pods now read the inbox collection named here instead
+  of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
+  set this to the same value.
+- **Publish no longer cancels itself.** The `citadel-job` metadata poll
+  looked the inbox up by a string id that never matched, and cancelled every
+  publish as soon as MongoDB was reachable. It now uses the `ObjectId`, and
+  only a confirmed status change cancels a transfer.
 - **Compensation.** When a create/publish/delete fails after Barbican's
   `*/start` transition (storage error, executor submission failure, Barbican
   rejecting the completing transition), Citadel calls Barbican's

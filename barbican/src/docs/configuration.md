@@ -129,7 +129,7 @@ Configuration for MongoDB connectivity.
 |----------|---------|-------------|
 | `BARBICAN_MONGODB_URI` | `mongodb://localhost:27017` | MongoDB connection string |
 | `BARBICAN_MONGODB_DATABASE` | `data_warehouse` | Database name |
-| `BARBICAN_MONGODB_INBOX_COLLECTION` | `inboxes` | Collection name for inbox metadata |
+| `BARBICAN_MONGODB_INBOX_COLLECTION` | `inboxes` | Collection name for inbox metadata. Citadel reads the same collection: set `CITADEL_MONGODB_INBOX_COLLECTION` to the same value |
 
 > The unique index on `warehouse_path` (`uniq_warehouse_path`, created
 > idempotently at startup — P1.5/D3) lives in this database's `inboxes`

@@ -176,6 +176,11 @@ impl KubernetesExecutor {
                 value: Some(config.mongodb_database.clone()),
                 value_from: None,
             },
+            EnvVar {
+                name: "CITADEL_MONGODB_INBOX_COLLECTION".to_string(),
+                value: Some(config.mongodb_inbox_collection.clone()),
+                value_from: None,
+            },
         ];
         for (name, value) in config.inbox_env_vars() {
             env.push(EnvVar {
@@ -497,6 +502,12 @@ mod tests {
                 assert_eq!(
                     env_map.get("CITADEL_MONGODB_DATABASE").map(String::as_str),
                     Some("data_warehouse")
+                );
+                assert_eq!(
+                    env_map
+                        .get("CITADEL_MONGODB_INBOX_COLLECTION")
+                        .map(String::as_str),
+                    Some("inboxes")
                 );
             }
         }

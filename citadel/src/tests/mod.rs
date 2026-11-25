@@ -10,6 +10,8 @@ mod compensate_tests;
 mod job_auth_tests;
 #[cfg(test)]
 mod job_start_tests;
+#[cfg(test)]
+mod metadata_poll_tests;
 
 /// Test the transfer module end-to-end
 #[cfg(test)]
@@ -1707,7 +1709,7 @@ mod progress_wiring_tests {
 /// job-status poller interval is its own knob.
 #[cfg(test)]
 mod config_tests {
-    use crate::config::{CitadelConfig, parse_job_status_poll_interval};
+    use crate::config::{CitadelConfig, parse_inbox_collection, parse_job_status_poll_interval};
 
     #[test]
     fn test_job_status_poll_interval_default_is_30() {
@@ -1731,6 +1733,16 @@ mod config_tests {
         assert!(parse_job_status_poll_interval("0").is_err());
         assert!(parse_job_status_poll_interval("-1").is_err());
         assert!(parse_job_status_poll_interval("soon").is_err());
+    }
+
+    /// B4: the inbox collection is configurable (default `inboxes`, matching
+    /// Barbican's default); a blank name is rejected.
+    #[test]
+    fn test_inbox_collection_default_and_parse() {
+        assert_eq!(CitadelConfig::default().mongodb_inbox_collection, "inboxes");
+        assert_eq!(parse_inbox_collection("inbox_v2").unwrap(), "inbox_v2");
+        assert!(parse_inbox_collection("").is_err());
+        assert!(parse_inbox_collection("  ").is_err());
     }
 
     /// Citadel's auth settings are read with the CITADEL prefix by common.

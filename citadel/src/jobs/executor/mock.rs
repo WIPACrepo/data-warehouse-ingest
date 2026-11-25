@@ -112,6 +112,10 @@ impl MockExecutor {
                 "CITADEL_MONGODB_DATABASE".to_string(),
                 self.config.mongodb_database.clone(),
             ),
+            (
+                "CITADEL_MONGODB_INBOX_COLLECTION".to_string(),
+                self.config.mongodb_inbox_collection.clone(),
+            ),
         ];
 
         // Add callback secret if file exists
@@ -362,6 +366,10 @@ mod tests {
         assert_eq!(
             env_map.get("CITADEL_MONGODB_DATABASE"),
             Some(&"data_warehouse".to_string())
+        );
+        assert_eq!(
+            env_map.get("CITADEL_MONGODB_INBOX_COLLECTION"),
+            Some(&"inboxes".to_string())
         );
     }
 }

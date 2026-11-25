@@ -9,7 +9,8 @@ use mongodb::{Client, Collection, IndexModel, options::IndexOptions};
 use crate::config::CitadelConfig;
 use crate::models::{CallbackNonceDB, JobDB};
 
-/// Collection names
+/// Collection names. `COLLECTION_INBOXES` is only the default; the inbox
+/// collection in use is `CitadelConfig::mongodb_inbox_collection`.
 pub const COLLECTION_INBOXES: &str = "inboxes";
 pub const COLLECTION_JOBS: &str = "jobs";
 pub const COLLECTION_CALLBACK_NONCES: &str = "callback_nonces";
@@ -17,9 +18,14 @@ pub const COLLECTION_CALLBACK_NONCES: &str = "callback_nonces";
 /// Name of the TTL index on `callback_nonces.expires_at`.
 pub const TTL_EXPIRES_AT_INDEX: &str = "ttl_expires_at";
 
-/// Get the inboxes collection (shared with Barbican, read-only for Citadel)
+/// Get the inboxes collection (shared with Barbican, read-only for Citadel),
+/// named by `CITADEL_MONGODB_INBOX_COLLECTION`.
 pub fn inboxes_collection(client: &Client, config: &CitadelConfig) -> Collection<common::InboxDB> {
-    common_db_collection(client, &config.mongodb_database, COLLECTION_INBOXES)
+    common_db_collection(
+        client,
+        &config.mongodb_database,
+        &config.mongodb_inbox_collection,
+    )
 }
 
 /// Get the jobs collection (Citadel-owned)

@@ -72,6 +72,10 @@ pub struct CitadelConfig {
     // MongoDB
     pub mongodb_uri: String,
     pub mongodb_database: String,
+    /// Shared inbox collection (`CITADEL_MONGODB_INBOX_COLLECTION`, default
+    /// `inboxes`). Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`;
+    /// also passed to `citadel-job` for its metadata poll (REVIEW.md B4).
+    pub mongodb_inbox_collection: String,
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
     // `common::AuthConfig::from_env_prefixed("CITADEL")` (decision D10), which
@@ -139,6 +143,7 @@ impl Default for CitadelConfig {
             protected_base_path: PathBuf::from("./data/protected"),
             mongodb_uri: "mongodb://localhost:27017".to_string(),
             mongodb_database: "data_warehouse".to_string(),
+            mongodb_inbox_collection: crate::db::COLLECTION_INBOXES.to_string(),
             job_executor: JobExecutorType::Kubernetes,
             kube_config_path: None,
             kube_namespace: "citadel-jobs".to_string(),
@@ -202,6 +207,9 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_MONGODB_DATABASE") {
             config.mongodb_database = val;
+        }
+        if let Ok(val) = std::env::var("CITADEL_MONGODB_INBOX_COLLECTION") {
+            config.mongodb_inbox_collection = parse_inbox_collection(&val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_EXECUTOR") {
             config.job_executor = match val.to_lowercase().as_str() {
@@ -464,6 +472,17 @@ fn parse_bool(val: &str) -> Result<bool, ConfigError> {
             val.to_string(),
         )),
     }
+}
+
+/// Parse `CITADEL_MONGODB_INBOX_COLLECTION`: a non-blank collection name.
+pub(crate) fn parse_inbox_collection(val: &str) -> Result<String, ConfigError> {
+    if val.trim().is_empty() {
+        return Err(ConfigError::InvalidValue(
+            "CITADEL_MONGODB_INBOX_COLLECTION".to_string(),
+            val.to_string(),
+        ));
+    }
+    Ok(val.to_string())
 }
 
 /// Parse `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`: a positive integer (a zero

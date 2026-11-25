@@ -92,3 +92,46 @@ async fn test_nonce_lifecycle() {
         .await
         .expect("Failed to delete nonce");
 }
+
+/// B4: the metadata poll finds the inbox by its `ObjectId` and reports its
+/// status. (The old query used the id as a string, which never matched a
+/// stored `_id`, so every publish was cancelled.)
+#[tokio::test]
+async fn test_metadata_poll_finds_inbox_by_object_id() {
+    use citadel::jobs::metadata_poll::{PollObservation, observe};
+    use common::InboxStatus;
+
+    let config = CitadelConfig::from_env().unwrap_or_default();
+    let client = common::db_setup(&config.mongodb_uri, &config.mongodb_database)
+        .await
+        .expect("Failed to connect to MongoDB");
+    // Private collection so parallel tests cannot interfere.
+    let coll = client
+        .database(&config.mongodb_database)
+        .collection::<common::InboxDB>(&format!("b4_poll_{}", ObjectId::new()));
+
+    let inbox = common::test_utils::create_test_inbox_with_status("b4", 1, InboxStatus::Publishing);
+    let id = inbox.id.unwrap();
+    coll.insert_one(&inbox).await.expect("insert inbox");
+
+    // The query that used to be issued: `_id` as a string never matches.
+    let by_string = coll
+        .find_one(doc! { "_id": id.to_hex() })
+        .await
+        .expect("query");
+    assert!(
+        by_string.is_none(),
+        "a string _id must not match an ObjectId"
+    );
+
+    assert_eq!(
+        observe(&coll, &id).await,
+        PollObservation::Found(InboxStatus::Publishing)
+    );
+    assert_eq!(
+        observe(&coll, &ObjectId::new()).await,
+        PollObservation::NotFound
+    );
+
+    coll.drop().await.expect("drop collection");
+}
