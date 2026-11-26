@@ -72,7 +72,7 @@ Boundaries:
 | F8 | Operators can inspect jobs | `GET /api/v1/job/{id}`, `GET /api/v1/jobs` (status, progress, errors, result) | Met |
 | F9 | Downstream systems learn about published data | Catalog then LTA notification after a successful publish (interfaces and call path exist; only no-op notifiers are wired in) | Partial |
 | F10 | Inbox lifetime: an inbox expires after its requested lifetime | `lifetime` is accepted and stored, but nothing acts on it | Not implemented |
-| F11 | An inbox belongs to a single user | Inboxes record no owner; any `write` user can publish or delete any inbox. Upload ownership is outside these services | Not implemented |
+| F11 | An inbox belongs to a single user | Owner (`preferred_username` + POSIX uid/gid from the token) recorded at create; only the owner and `admin` can see, publish or delete it (others get `404`). The inbox directory is owned by the user while open (setuid helper `citadel-mkinbox`) and taken over by the service account before a publish or delete | Met |
 
 ### 4.2 Data Integrity (G1)
 
@@ -80,7 +80,7 @@ Boundaries:
 |----|-------------|---------------|
 | D1 | No partial data at the destination | Atomic transfer: copy into `{leaf}.citadel-transfer-*`, verify, then a single `rename`; failures remove the temp directory. Required with the Kubernetes executor |
 | D2 | Every file is verified | SHA-512 of the bytes read is compared with the on-disk copy |
-| D3 | Only the file the scan approved is copied | The scan records each file's `(device, inode)`; the copy opens with `O_NOFOLLOW` and checks the opened descriptor; any swap fails the whole transfer |
+| D3 | Only the file the scan approved is copied | Before the scan the job takes ownership of the whole inbox, so the user can no longer change it; the scan records each file's `(device, inode)`; the copy opens with `O_NOFOLLOW` and checks the opened descriptor; any swap fails the whole transfer |
 | D4 | Data never leaves the protected area or the inbox | Warehouse paths: plain segments only (no `.`/`..`, no `.citadel-`), containment checked against the protected base; symlinks resolved and checked; external symlinks denied by default |
 | D5 | Existing warehouse data is never overwritten | A non-empty destination is refused at commit |
 | D6 | A published transfer is never reported as failed | Cleanup after the commit cannot fail the transfer; leftovers are reported (`inbox_cleanup_incomplete`) |
@@ -120,8 +120,9 @@ Boundaries:
 | S3 | Workers have no user identity, but every report is authenticated | Shared callback secret (required; startup fails without it) + fresh timestamp + single-use nonce |
 | S4 | Secure by default | Production mode unless `CI_TESTING` is set; production requires the Keycloak URL and client credentials |
 | S5 | Unusable or unexpected input fails closed | Unknown algorithms, empty values and malformed URLs stop startup; an empty role list admits `admin` only; unusable signing keys are `503` |
-| S6 | Uploaded content cannot reach outside data | D3, D4; job pods run non-root with a read-only root filesystem and no added capabilities |
-| S7 | Security incidents are visible | Audit events and metrics for rejected symlinks, swapped sources, loops and limit breaches |
+| S6 | Uploaded content cannot reach outside data | D3, D4; the take-over refuses entries owned by other users, hard-linked files and special files; job pods run as the service account with a read-only root filesystem and no capabilities, except a short init container (uid 0, only `CHOWN` + `DAC_READ_SEARCH`) that takes the inbox over |
+| S7 | Security incidents are visible | Audit events and metrics for rejected symlinks, swapped sources, loops and limit breaches; take-over refusals logged as security audit events and recorded as the job's error code |
+| S8 | Users can only reach their own inboxes | F11; the setuid helper accepts only ids, uid/gid ≥ a minimum, the inbox base from a root-owned file, and only the service account as caller |
 
 ### 4.6 Operability (G6, G7)
 
@@ -147,9 +148,10 @@ Boundaries:
 | Area | Requirement |
 |------|-------------|
 | Kubernetes | Version **≥ 1.26** (`podFailurePolicy`, `DisruptionTarget`) |
-| Storage | Inbox and protected areas on shared storage (e.g. CephFS or NFS), **ReadWriteMany**, mounted in the Citadel pod at `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH` (absolute) and provided to job pods as PVCs **in the job namespace** (`CITADEL_KUBE_INBOX_PVC`, `CITADEL_KUBE_PROTECTED_PVC`) |
-| Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); callback Secret `CITADEL_KUBE_CALLBACK_SECRET` in the job namespace; `CITADEL_INBOX_ATOMIC_TRANSFER=true` |
-| Keycloak | Audience mappers so each service's token contains the peer's client ID; Barbican's service account has Citadel's `write` role; Citadel's service account has Barbican's `citadel` role (and nothing else should) |
+| Storage | Inbox and protected areas on shared storage whose clients may chown (CephFS; **not** NFS with `root_squash`), **ReadWriteMany**, mounted in the Citadel pod at `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH` (absolute) and provided to job pods as PVCs **in the job namespace** (`CITADEL_KUBE_INBOX_PVC`, `CITADEL_KUBE_PROTECTED_PVC`) |
+| Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); callback Secret `CITADEL_KUBE_CALLBACK_SECRET` in the job namespace; `CITADEL_INBOX_ATOMIC_TRANSFER=true`; the job namespace must admit the take-ownership init container (uid 0, `CHOWN` + `DAC_READ_SEARCH`) |
+| Citadel pod | Runs as the service uid/gid (`CITADEL_SERVICE_UID`/`_GID`), `allowPrivilegeEscalation: true`, capabilities `drop: ALL`, `add: CHOWN` (for the setuid helper); image built with `citadel-mkinbox` mode `4755`; ConfigMap at `/etc/citadel/mkinbox.conf` with `inbox_base` = `CITADEL_INBOX_BASE_PATH`; inbox base owned by the service uid, mode `0711` |
+| Keycloak | User tokens carry `preferred_username` and the numeric uid/gid (LDAP mappers, claims `uidNumber`/`gidNumber` by default); audience mappers so each service's token contains the peer's client ID; Barbican's service account has Citadel's `write` role; Citadel's service account has Barbican's `citadel` role (and nothing else should) |
 | Secrets | Client secrets from the environment (Kubernetes `secretKeyRef`); callback secret file required |
 | MongoDB | Shared database; both services use the same inbox collection name |
 | Mode | `CI_TESTING` **unset** in every deployment |
@@ -158,8 +160,9 @@ Boundaries:
 
 - A root-level adversary on the storage or Kubernetes hosts.
 - The upload mechanism and its access control.
-- Changes made to an approved file **in place** during a publish, and hard
-  links made before the scan (both need access the uploader already has).
+- Writes during a publish through a file descriptor the uploader opened
+  **before** the take-over and still holds.
+- NFS with `root_squash` (clients cannot chown).
 - Filesystem snapshots.
 
 ## 7. Known Gaps
@@ -168,7 +171,8 @@ Boundaries:
 |-----|--------|
 | F9: catalog/LTA notifiers are no-ops | Published data is not announced downstream |
 | F10: inbox lifetime not enforced | Abandoned inboxes are never cleaned up |
-| F11: no inbox owner | Any `write` user can publish or delete any inbox |
+| Hard links inside one inbox | A publish refuses any file with more than one link, including links between two files of the same inbox (users must upload copies) |
+| Setuid helper on Citadel | Citadel needs `allowPrivilegeEscalation: true`; a privileged sidecar (Citadel decision 24, option 4) would remove that |
 | Cleanup leftovers of a published inbox | Recorded on the job (`inbox_cleanup_incomplete`) but must be removed by an operator |
 | Mock executor | Development only: no reruns, no real isolation |
 

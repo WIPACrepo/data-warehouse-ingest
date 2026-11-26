@@ -393,6 +393,32 @@ Breaking configuration changes in this release:
   `creating`/`publishing`/`deleting`; for publish/delete it also marks the
   job `failed` so it leaves the in-flight quota. Compensation is best-effort
   and the original error is still returned.
+- **Inbox ownership (required).** Every inbox now has an owner, and the
+  inbox directory belongs to that user ([DESIGN_GOALS](DESIGN_GOALS.md) F11):
+  - *Keycloak*: user tokens must carry `preferred_username` and the user's
+    numeric uid and gid (LDAP *User Attribute* mappers; claims `uidNumber` /
+    `gidNumber`, or set `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM`). Ids
+    below `BARBICAN_MIN_UID` (default 1000) are refused. Without them users
+    cannot create inboxes (`403`).
+  - *API*: users see and act only on their own inboxes; others get `404`.
+    `admin` sees all and may filter lists with `?owner=`.
+  - *Citadel pod*: run as the service uid/gid (`CITADEL_SERVICE_UID` /
+    `_GID`, default 1000) with `allowPrivilegeEscalation: true` and
+    capabilities `drop: [ALL]`, `add: [CHOWN]`; mount a ConfigMap at
+    `/etc/citadel/mkinbox.conf` with `inbox_base = <CITADEL_INBOX_BASE_PATH>`.
+    The image installs the setuid helper `citadel-mkinbox`; Citadel refuses
+    to start if it is missing or not setuid root. Make the inbox base owned
+    by the service uid with mode `0711`.
+  - *Job pods*: a `take-ownership` init container (uid 0, `CHOWN` +
+    `DAC_READ_SEARCH`) runs before each publish/delete; the job namespace's
+    Pod Security admission must allow it. Job pods no longer set `fsGroup`.
+  - *Storage*: clients must be able to chown (CephFS). NFS with
+    `root_squash` is not supported.
+  - *Behaviour*: a publish fails with `foreign_owner`, `hard_link` or
+    `special_file` if the inbox holds files of another user, hard-linked
+    files or FIFOs/sockets/devices. The `chmod 555` inbox lock is gone.
+  - *Development/CI*: `CITADEL_INBOX_OWNERSHIP=off` (only with `CI_TESTING`)
+    skips the chown steps.
 
 ## Testing
 

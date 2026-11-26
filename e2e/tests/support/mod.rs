@@ -221,10 +221,29 @@ impl Harness {
             .token("citadel", "citadel", &["admin"], TOKEN_TTL_SECS)
     }
 
-    /// Send a user request to Barbican; returns status and JSON body
-    /// (`Null` if the body is empty or not JSON).
+    /// A Barbican token for another person (`roles` on Barbican), with
+    /// POSIX ids `id`.
+    pub fn token_for(&self, username: &str, id: u32, roles: &[&str]) -> String {
+        self.kc
+            .user_token("barbican", "barbican", roles, TOKEN_TTL_SECS, username, id)
+    }
+
+    /// Send a user request to Barbican as the default user; returns status
+    /// and JSON body (`Null` if the body is empty or not JSON).
     pub async fn barbican(
         &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (reqwest::StatusCode, Value) {
+        self.barbican_as(&self.user_token(), method, path, body)
+            .await
+    }
+
+    /// Send a request to Barbican with `token`.
+    pub async fn barbican_as(
+        &self,
+        token: &str,
         method: reqwest::Method,
         path: &str,
         body: Option<Value>,
@@ -232,7 +251,7 @@ impl Harness {
         let mut req = self
             .http
             .request(method, format!("{}{}", self.barbican_url, path))
-            .bearer_auth(self.user_token());
+            .bearer_auth(token);
         if let Some(b) = body {
             req = req.json(&b);
         }

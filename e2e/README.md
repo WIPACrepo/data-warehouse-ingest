@@ -32,8 +32,19 @@ MongoDB.
 | `test_delete_through_barbican` | 202 with `job_id`, `deleting`, then `deleted` |
 | `test_failed_publish_then_delete` | A failed publish leaves the inbox `failed`; it can then be deleted |
 
+`tests/ownership.rs` (DESIGN_GOALS F11):
+
+| Test | Checks |
+|---|---|
+| `test_inbox_belongs_to_its_creator` | The owner comes from the token; another user gets 404 on get/publish/delete (no job is created), an empty list, and 403 for `?owner=`; an admin sees, filters by owner and deletes |
+| `test_create_needs_an_identity` | A token whose uid is below the minimum cannot create an inbox (403) |
+
 Every test starts by creating an inbox through Barbican and waiting for
-Citadel to make it `ready`, so the create path is covered too.
+Citadel to make it `ready`, so the create path is covered too. Requests are
+sent as the user `e2e-user` (uid/gid 5000) unless a test uses
+`Harness::barbican_as` with `Harness::token_for`. Citadel runs with
+`CITADEL_INBOX_OWNERSHIP=off`: the harness is unprivileged, so the chown
+steps are covered by the `citadel` crate's unit and process tests instead.
 
 ## How the Harness Works
 
