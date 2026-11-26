@@ -14,8 +14,11 @@ RUN if [ -n "$VERSION" ]; then \
       echo "VERSION not set, skipping cargo-set-version"; \
     fi
 
-# automatically find binary targets and put them in /usr/local/cargo/bin/
-RUN python3 -c 'import tomllib;[print(m) for m in tomllib.load(open("Cargo.toml", "rb"))["workspace"]["members"] if m != "common"]' > .build-objs && \
+# automatically find workspace packages with binary targets and put the
+# binaries in /usr/local/cargo/bin/ (library- and test-only crates such as
+# common and e2e are skipped)
+RUN cargo metadata --no-deps --format-version 1 | \
+    python3 -c 'import json,sys;[print(p["manifest_path"].rsplit("/",1)[0]) for p in json.load(sys.stdin)["packages"] if any("bin" in t["kind"] for t in p["targets"])]' > .build-objs && \
     echo "BUILDING TARGETS:" && cat .build-objs && \
     cat .build-objs | xargs -I{} cargo install -j 4 --path {}
 
