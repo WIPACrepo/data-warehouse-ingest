@@ -81,6 +81,7 @@ impl Fixture {
                 notify_catalog: false,
                 notify_lta: false,
                 warehouse_path: "/exp/run1".into(),
+                owner_uid: Some(5000),
             },
             "mock",
         );

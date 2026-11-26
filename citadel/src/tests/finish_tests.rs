@@ -45,6 +45,7 @@ impl Dirs {
                 notify_catalog: false,
                 notify_lta: false,
                 warehouse_path: warehouse_path.into(),
+                owner_uid: Some(5000),
             },
             "mock",
         )
@@ -55,6 +56,7 @@ impl Dirs {
             self.inbox_id,
             JobType::DeleteInbox {
                 inbox_id: self.inbox_id,
+                owner_uid: Some(5000),
             },
             "mock",
         )

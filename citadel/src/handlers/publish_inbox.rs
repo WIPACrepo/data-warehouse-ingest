@@ -103,6 +103,7 @@ pub async fn publish_inbox(
     // Job row, quota, Barbican publish/start, executor submit (job_start.rs).
     let op = JobOp::Publish {
         warehouse_path: inbox.warehouse_path,
+        owner_uid: inbox.owner.uid,
     };
     let (status, response) = start_job(app_state, op, object_id).await?;
     Ok((status, Json(response)))

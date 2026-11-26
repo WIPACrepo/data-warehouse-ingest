@@ -27,6 +27,7 @@ impl Default for JobBuilder {
                 notify_catalog: true,
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
+                owner_uid: Some(5000),
             },
             status: JobStatus::Queued,
             version: 0,
@@ -112,6 +113,7 @@ pub fn queued_publish_job() -> JobDB {
             notify_catalog: true,
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
+            owner_uid: Some(5000),
         })
         .build()
 }
@@ -126,6 +128,7 @@ pub fn running_publish_job() -> JobDB {
             notify_catalog: true,
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
+            owner_uid: Some(5000),
         })
         .build()
 }
@@ -139,6 +142,7 @@ pub fn completed_publish_job() -> JobDB {
             notify_catalog: true,
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
+            owner_uid: Some(5000),
         })
         .build()
 }
@@ -149,6 +153,7 @@ pub fn queued_delete_job() -> JobDB {
         .status(JobStatus::Queued)
         .job_type(JobType::DeleteInbox {
             inbox_id: ObjectId::new(),
+            owner_uid: Some(5000),
         })
         .build()
 }

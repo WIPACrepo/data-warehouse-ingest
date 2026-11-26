@@ -11,6 +11,7 @@ Complete guide to configuring Citadel via environment variables.
 - [Keycloak Authentication](#keycloak-authentication)
 - [Job Execution](#job-execution)
 - [Transfer Settings](#transfer-settings)
+- [Inbox Ownership](#inbox-ownership)
 - [Callback Authentication](#callback-authentication)
 - [Barbican API Coordination](#barbican-api-coordination)
 - [Polling & Progress](#polling--progress)
@@ -196,7 +197,15 @@ Deployment requirements:
   namespace to the same shared storage (for example NFS or CephFS).
 - **ReadWriteMany.** Citadel and several job pods use the storage at the
   same time.
-- **Ownership.** Job pods run as UID/GID 1000 with `fsGroup: 1000`.
+- **Ownership.** Job pods run as `CITADEL_SERVICE_UID`/`_GID` (default
+  1000), with no `fsGroup`: the kubelet would otherwise chgrp the whole
+  shared volume, users' files included, on every pod start. With
+  `CITADEL_INBOX_OWNERSHIP=enforce` each pod also has a `take-ownership`
+  init container running as uid 0 with only `CHOWN` + `DAC_READ_SEARCH`
+  (see [Inbox Ownership](#inbox-ownership)), so the job namespace's Pod
+  Security admission level must allow it (`baseline` does not allow added
+  capabilities other than its default set; use `privileged` for this
+  namespace or an exemption).
 
 Startup check (`CitadelConfig::validate_job_storage`, service only): with
 `CITADEL_JOB_EXECUTOR=kubernetes`, both claim names and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, both base
@@ -283,6 +292,29 @@ CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 > (`CitadelConfig::inbox_env_vars()`).
 
 ---
+
+## Inbox Ownership
+
+Inbox directories belong to their users while open; a job takes the inbox
+over before it publishes or deletes it ([architecture decision 23](architecture.md#23-inbox-ownership-on-the-storage-take-ownership-before-work)).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CITADEL_INBOX_OWNERSHIP` | `enforce` | `enforce` or `off`. `off` (no take-over; directories stay service-owned) is accepted only in testing mode (`CI_TESTING`); otherwise startup fails |
+| `CITADEL_SERVICE_UID` | `1000` | Service account uid: job pods' `runAsUser`, owner of taken-over inboxes and published data. Non-zero |
+| `CITADEL_SERVICE_GID` | `1000` | Service account gid (`runAsGroup`). Non-zero |
+
+Passed to jobs (both containers) with the inbox settings, plus
+`INBOX_OWNER_UID` (the owner's uid recorded on the job) and
+`CITADEL_OWNERSHIP_REPORT` (`/run/citadel/ownership.json`, a shared
+`emptyDir`). With `off` the job also receives `CI_TESTING=1`, since it must
+accept `off` too.
+
+The mock executor runs `citadel-job take-ownership` locally before the job
+(and waits for it); without root that only works with `off`.
+
+Storage: clients must be able to chown (CephFS). NFS with `root_squash`
+is not supported.
 
 ## Callback Authentication
 
@@ -557,6 +589,8 @@ RUST_LOG=info,citadel=info
 | `CITADEL_JOB_MAX_DURATION_SECS` | `86400` |
 | `CITADEL_TRANSFER_PARALLELISM` | `4` |
 | `CITADEL_TRANSFER_CHUNK_SIZE_MB` | `16` |
+| `CITADEL_INBOX_OWNERSHIP` | `enforce` (`off`: testing mode only) |
+| `CITADEL_SERVICE_UID` / `CITADEL_SERVICE_GID` | `1000` / `1000` |
 | `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` | `false` |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` |
@@ -618,8 +652,8 @@ Transfer security events surface two ways:
      `path_too_long`, `external_symlink_not_allowed`, `max_total_files_exceeded`,
      `max_total_symlinks_exceeded`, `max_symlink_references_exceeded`,
      `inbox_integrity_failed`, `insufficient_disk_space`, `file_transfer_failed`
-     (plus `warehouse_path_validation_failed` and `inbox_lock_failed` for the
-     corresponding early failures);
+     (plus `warehouse_path_validation_failed` for the corresponding early
+     failure);
    - security events (`citadel_security_events_total`): `symlink_loop_detected`,
      `external_symlink_rejected`, `inbox_integrity_check_failed`,
      `insufficient_disk_space`.

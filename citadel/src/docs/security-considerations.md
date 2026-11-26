@@ -80,11 +80,18 @@ plus the pre-transfer size sum + disk-space check. See
 Swap a checked file (or a directory on its path, or an approved link's
 target) between the scan and the copy, e.g. replace `sub/a.txt` with a
 symlink to a file outside the inbox. Submitters write directly on the
-filesystem and own their files, so they can do this while a transfer runs:
-the chmod-555 lock only covers the top-level directory, and an owner can
-change permissions back.
+filesystem and own their files while the inbox is open.
 
-**Mitigation (REVIEW.md rev. 2, B20):** the copy opens only the file the
+**Primary mitigation (DESIGN_GOALS F11, architecture decision 23):** before
+any scan, the job takes ownership of the whole inbox for the service
+account (init container, `storage::ownership`). Each directory is chowned
+before it is listed, so once the walk has reached it the user can no
+longer add, remove, rename or rewrite anything. The swap is then only
+possible through a file descriptor the user opened for writing **before**
+the take-over and still holds (residual risk: the content of that file
+may change during the copy; it cannot be swapped for another file).
+
+**Second line (REVIEW.md rev. 2, B20):** the copy opens only the file the
 scan approved (`open_verified_source`). The scan records each file's
 `(device, inode)` (for an approved symlink, its resolved target's); the
 copy opens regular entries with `O_NOFOLLOW` and checks the opened file
@@ -161,7 +168,7 @@ untouched); an existing *empty* directory is removed and replaced.
 | Symlink-farm inode reference counting | `count_symlink_reference` |
 | Pre-transfer integrity scan (fail fast) | `pre_transfer_integrity_scan` |
 | Disk space check with 10% buffer (`statvfs`) | `check_disk_space` |
-| Inbox lock (chmod 555 on the top-level directory, RAII restore; does not stop file owners) | `InboxLock` |
+| Take ownership of the inbox before work (init container; foreign owners, hard links and special files refused) | `storage::ownership` (F11) |
 | Copy only the scanned file (`O_NOFOLLOW` + `fstat` `(dev, ino)` check) | `open_verified_source` (B20) |
 | Warehouse containment validation | `validate_warehouse_path` |
 | Chunked copy + SHA-512 verify of on-disk target + atomic rename | `copy_file_worker` |
@@ -169,6 +176,24 @@ untouched); an existing *empty* directory is removed and replaced.
 | Bounded error collection + coordinated cancellation | `TransferContext`, `CancellationToken` |
 | Security audit events (every violation, incl. on failure) | `SecurityAuditEvent`, `TransferError::TransferFailed` |
 | Metrics without paths (privacy) | `CitadelMetrics` |
+
+## Inbox Take-Over (DESIGN_GOALS F11)
+
+The privileged part of a job is one init container (architecture decision
+23):
+
+| Control | Detail |
+|---------|--------|
+| Privileges | uid 0, capabilities `drop: ALL`, `add: [CHOWN, DAC_READ_SEARCH]`; no privilege escalation; read-only root filesystem |
+| Inputs | only `INBOX_PATH`, `INBOX_OWNER_UID`, service ids, job id/type; no callback secret, no MongoDB URI; mounts only the inbox volume and the report `emptyDir` |
+| Walk | top-down, each directory chowned before it is listed; `lchown` (never follows symlinks) |
+| Refused on publish | `foreign_owner` (owned by someone other than the inbox owner or service), `hard_link` (`nlink > 1`), `special_file` (FIFO, socket, device), `inbox_not_a_directory` |
+| Audit | refusals are logged on the `citadel::security_audit` target with the job id and code; the job records the code and Barbican receives it |
+| Result | always exit 0; verdict in `/run/citadel/ownership.json` (mode `0644`); a missing report fails the job with `ownership_not_taken` |
+
+The main container stays unprivileged and only continues with a
+successful report. Job pods have no `fsGroup` (the kubelet would chgrp the
+users' files recursively).
 
 ## Job Callback Replay Protection
 
@@ -188,15 +213,17 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
 
 ## Accepted Risks
 
-1. **chmod-based locking does not stop root.** `flock()` (advisory,
-   bypassable) and `inotify` (monitoring, not prevention) were explicitly
-   rejected; the compensating controls are the atomic pattern, the scan,
-   and audit logging. A root-level actor is out of scope.
-2. **Hard links** (see vector 4). A file hard-linked into the inbox before
-   the scan *is* the approved inode, so it is copied. Creating the link
-   needs read access to the file (Linux `protected_hardlinks`), so it does
-   not expose data the submitter could not already read. Files with more
-   than one link are not blocked, since that is also legitimate.
+1. **Ownership does not stop root**, and a file descriptor opened for
+   writing before the take-over still works afterwards. `flock()`
+   (advisory, bypassable) and `inotify` (monitoring, not prevention) were
+   explicitly rejected; the compensating controls are the atomic pattern,
+   the scan, checksums of what was read, and audit logging. A root-level
+   actor is out of scope.
+2. **Hard links** (see vector 4). A publish now **refuses** any
+   non-directory with more than one link (`hard_link`): taking ownership of
+   it would also take the other link's file. This also rejects legitimate
+   hard links inside one inbox; users must upload separate copies. A delete
+   leaves such entries alone and just unlinks them.
 3. **Same-filesystem bind mounts** are not distinguishable from ordinary
    directories by `(dev, ino)`/`st_dev` (see
    [Bind Mount Detection](symlink-limitations.md#bind-mount-detection)).
@@ -275,7 +302,7 @@ every security-relevant incident records a typed event
 (`SymlinkLoopDetected`, `ExternalSymlinkRejected`, `MaxRecursionDepthExceeded`,
 `MaxSymlinkDepthExceeded`, `InvalidSymlinkTarget`, `InboxIntegrityCheckFailed`,
 `AtomicRollbackTriggered`, `InsufficientDiskSpace`,
-`WarehousePathValidationFailed`, `InboxLockFailed`,
+`WarehousePathValidationFailed`,
 `MaxSymlinkReferencesExceeded`, `MaxTotalFilesExceeded`,
 `MaxTotalSymlinksExceeded`) with structured `details` (paths, dev/ino,
 counts) and optional `inbox_id` / `job_id` context. Events are collected in

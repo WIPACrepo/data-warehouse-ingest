@@ -18,10 +18,39 @@ pub enum JobType {
         /// this field existed; such jobs are never resubmitted.
         #[serde(default)]
         warehouse_path: String,
+        /// The inbox owner's uid (`InboxDB.owner.uid`) when the job was
+        /// created. The job's take-ownership step accepts entries owned by
+        /// this uid (DESIGN_GOALS F11). `None` only on job documents written
+        /// before ownership existed.
+        #[serde(default)]
+        owner_uid: Option<u32>,
     },
     DeleteInbox {
         inbox_id: ObjectId,
+        /// See `PublishInbox::owner_uid`.
+        #[serde(default)]
+        owner_uid: Option<u32>,
     },
+}
+
+impl JobType {
+    /// The inbox owner's uid recorded on the job (see `owner_uid`).
+    pub fn owner_uid(&self) -> Option<u32> {
+        match self {
+            JobType::PublishInbox { owner_uid, .. } | JobType::DeleteInbox { owner_uid, .. } => {
+                *owner_uid
+            }
+        }
+    }
+}
+
+/// Why a `citadel-job` run failed, sent in its callback so Citadel records
+/// a specific code instead of the generic `job_execution_failed` (e.g. the
+/// take-ownership codes in `storage::ownership`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerFailure {
+    pub code: String,
+    pub message: String,
 }
 
 /// Job status in the lifecycle

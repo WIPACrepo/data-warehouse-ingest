@@ -78,7 +78,7 @@ async fn test_delete_inbox_whose_create_failed() {
     assert_eq!(submitted.len(), 1);
     assert!(matches!(
         submitted[0].job_type,
-        JobType::DeleteInbox { inbox_id: id } if id == inbox_id
+        JobType::DeleteInbox { inbox_id: id, owner_uid } if id == inbox_id && owner_uid == Some(common::test_utils::TEST_OWNER_ID)
     ));
 
     client.database(&config.mongodb_database).drop().await.ok();

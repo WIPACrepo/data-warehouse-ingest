@@ -98,6 +98,7 @@ impl Fixture {
                 notify_catalog: false,
                 notify_lta: false,
                 warehouse_path: "/test/warehouse/cancel".into(),
+                owner_uid: Some(5000),
             },
             "mock",
         );
@@ -162,6 +163,29 @@ impl Fixture {
             "job_id": self.job_id,
             "status": status,
             "result": { "success": success, "files_transferred": 1, "total_bytes": 10 },
+        }))
+        .unwrap();
+        job_callback(
+            State(self.state.clone()),
+            Extension(JobCaller::Admin {
+                subject: "tester".into(),
+            }),
+            axum::http::HeaderMap::new(),
+            Json(request),
+        )
+        .await
+        .map(|(status, _)| status)
+    }
+
+    /// POST a `failed` callback carrying the worker's error code.
+    async fn failed_with_code(&self, code: &str, message: &str) -> Result<StatusCode> {
+        let request: JobCallbackRequest = serde_json::from_value(serde_json::json!({
+            "job_id": self.job_id,
+            "status": "failed",
+            "result": {
+                "success": false, "files_transferred": 0, "total_bytes": 0,
+                "error": { "code": code, "message": message },
+            },
         }))
         .unwrap();
         job_callback(
@@ -372,6 +396,43 @@ async fn test_too_many_interruptions_fail_the_job() {
             "publish_failure".to_string(),
             "too_many_interruptions".to_string()
         )]
+    );
+    f.drop_db().await;
+}
+
+/// F11: a run that fails with a known worker code (here from the
+/// take-ownership step) records that code on the job, and Barbican gets it
+/// as the inbox's failure code instead of the generic `publish_failed`.
+#[tokio::test]
+async fn test_worker_failure_code_reaches_barbican() {
+    let f = Fixture::new(JobStatus::Running, false).await;
+    f.failed_with_code("foreign_owner", "x is owned by uid 7")
+        .await
+        .unwrap();
+
+    let job = f.job().await;
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(job.errors.len(), 1);
+    assert_eq!(job.errors[0].code, "foreign_owner");
+    assert_eq!(job.errors[0].message, "x is owned by uid 7");
+    assert_eq!(
+        f.barbican.calls(),
+        vec![("publish_failure".to_string(), "foreign_owner".to_string())]
+    );
+    f.drop_db().await;
+}
+
+/// An unknown worker code is recorded on the job, but Barbican gets the
+/// generic code.
+#[tokio::test]
+async fn test_unknown_worker_failure_code_is_not_forwarded() {
+    let f = Fixture::new(JobStatus::Running, false).await;
+    f.failed_with_code("made_up", "m").await.unwrap();
+
+    assert_eq!(f.job().await.errors[0].code, "made_up");
+    assert_eq!(
+        f.barbican.calls(),
+        vec![("publish_failure".to_string(), "publish_failed".to_string())]
     );
     f.drop_db().await;
 }

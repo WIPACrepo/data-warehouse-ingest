@@ -63,7 +63,8 @@ START
 Validate warehouse path            // must stay inside CITADEL_PROTECTED_BASE_PATH
   │
   ▼
-Lock inbox (chmod 555)             // RAII InboxLock; original mode restored on drop
+(already done by the job: inbox taken over by the service account,
+ dirs 0700 / files 0600 — storage::ownership, architecture decision 23)
   │
   ▼
 Resolve inbox root                 // canonical path + (dev, ino) identity
@@ -341,9 +342,9 @@ With `atomic_transfer = true` (default):
 
 `.citadel-` is reserved: `warehouse_path` segments may not contain it
 (`common::warehouse`), so these sibling names always belong to the
-destination they sit next to. The inbox lock restores a directory it finds
-read-only (left by a stopped run) as writable, so the rerun can clean up.
-Only the atomic mode is rerun-safe, which is why the Kubernetes executor
+destination they sit next to. The job makes every inbox directory `0700`
+before the transfer (it owns them after the take-over), so a rerun can
+always clean up. Only the atomic mode is rerun-safe, which is why the Kubernetes executor
 requires `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
 Because consumers only write inside the temp tree until commit, observers of
@@ -539,8 +540,9 @@ std::os::unix::fs::symlink(inbox.join("link_a"), inbox.join("link_b")).unwrap();
 
 Notes when writing transfer tests:
 
-- Create **all** symlinks before calling `transfer_files` — the inbox is
-  locked (chmod 555) at start.
+- `transfer_files` no longer locks the inbox (the job takes ownership of
+  it first, see `storage::ownership`); tests that change the inbox during a
+  transfer test the source checks (B20), not a lock.
 - Do not pre-create the warehouse dir for atomic tests (or keep it empty);
   a non-empty existing warehouse path is rejected.
 - `Path::exists()` follows symlinks — use `fs::symlink_metadata` to check

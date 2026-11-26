@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::test_utils::TestFixture;
 use crate::storage::transfer::{AuditContext, RESERVED_INFIX, commit_marker_path, transfer_files};
@@ -60,10 +60,6 @@ impl Run {
     }
 }
 
-fn lock_read_only(dir: &Path) {
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
-}
-
 /// A normal run leaves no temp dir and no commit marker.
 #[tokio::test]
 async fn test_successful_run_leaves_no_bookkeeping() {
@@ -86,7 +82,6 @@ async fn test_rerun_after_stop_before_commit() {
         .join(format!("run1{RESERVED_INFIX}transfer-1-2"));
     fs::create_dir_all(stale.join("half")).unwrap();
     fs::write(stale.join("half/a.txt"), "a").unwrap();
-    lock_read_only(&r.inbox); // the stopped run never unlocked it
 
     let result = r.transfer().await.unwrap();
 
@@ -97,10 +92,7 @@ async fn test_rerun_after_stop_before_commit() {
         "bb"
     );
     assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
-    assert!(
-        !r.inbox.exists(),
-        "cleanup must work on a previously locked inbox"
-    );
+    assert!(!r.inbox.exists());
 }
 
 /// Stopped after the commit rename, during cleanup: the rerun does not copy
@@ -110,13 +102,13 @@ async fn test_rerun_after_stop_before_commit() {
 async fn test_rerun_after_stop_during_cleanup() {
     let r = Run::new();
     // What the stopped run left: committed destination, marker, a
-    // half-cleaned, still locked inbox.
+    // half-cleaned inbox (here also read-only: cleanup must cope).
     fs::create_dir_all(r.warehouse.join("sub")).unwrap();
     fs::write(r.warehouse.join("a.txt"), "aaa").unwrap();
     fs::write(r.warehouse.join("sub/b.txt"), "bb").unwrap();
     fs::remove_file(r.inbox.join("a.txt")).unwrap();
     fs::write(commit_marker_path(&r.warehouse), b"").unwrap();
-    lock_read_only(&r.inbox);
+    fs::set_permissions(&r.inbox, fs::Permissions::from_mode(0o555)).unwrap();
 
     let result = r.transfer().await.unwrap();
 

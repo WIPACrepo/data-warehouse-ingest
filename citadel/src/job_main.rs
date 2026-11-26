@@ -27,6 +27,21 @@
 //!   (for the metadata bail-out poll)
 //! - `CITADEL_INBOX_*` - inbox security settings (see citadel/src/docs/configuration.md)
 //!
+//! Inbox ownership (DESIGN_GOALS F11):
+//! - `CITADEL_INBOX_OWNERSHIP` - `enforce` (default) or `off` (testing mode only)
+//! - `CITADEL_OWNERSHIP_REPORT` - /run/citadel/ownership.json
+//! - `CITADEL_SERVICE_UID` / `CITADEL_SERVICE_GID` - 1000
+//!
+//! # `citadel-job take-ownership`
+//!
+//! Run as the job pod's init container (uid 0, `CAP_CHOWN` +
+//! `CAP_DAC_READ_SEARCH`): makes the inbox at `INBOX_PATH` owned by the
+//! service account (`citadel::storage::ownership`), checking entries against
+//! `INBOX_OWNER_UID`, and writes the verdict to `CITADEL_OWNERSHIP_REPORT`.
+//! It exits 0 whatever the verdict (non-zero only if it cannot write the
+//! report); the main run reads the report first and fails the job with its
+//! code if the take-over failed.
+//!
 //! # Progress / metadata polling (P4.1)
 //!
 //! While a publish transfer runs, `citadel-job` polls the shared MongoDB
@@ -48,7 +63,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use citadel::config::InboxOwnership;
 use citadel::jobs::metadata_poll::{self, PollDecision};
+use citadel::jobs::types::WorkerFailure;
+use citadel::storage::ownership::{self, OwnershipMode, OwnershipReport, OwnershipSpec};
 use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
 use thiserror::Error;
@@ -88,6 +106,22 @@ pub struct TransferResult {
     /// is published but files were left in the inbox; Citadel records it on
     /// the job (`inbox_cleanup_incomplete`).
     pub cleanup_complete: bool,
+    /// Why the run failed, when it is known (e.g. a take-ownership code).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<WorkerFailure>,
+}
+
+impl TransferResult {
+    /// A run that failed before doing any work, for `error`.
+    fn failed_with(error: WorkerFailure) -> Self {
+        Self {
+            success: false,
+            files_transferred: 0,
+            total_bytes: 0,
+            cleanup_complete: true,
+            error: Some(error),
+        }
+    }
 }
 
 /// Job configuration from environment
@@ -108,6 +142,34 @@ pub struct JobConfig {
     pub mongodb_uri: String,
     pub mongodb_database: String,
     pub mongodb_inbox_collection: String,
+    /// The take-ownership check (DESIGN_GOALS F11); `None` when
+    /// `CITADEL_INBOX_OWNERSHIP=off`.
+    pub ownership: Option<OwnershipCheck>,
+}
+
+/// What the main run needs to confirm that the inbox was taken over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnershipCheck {
+    /// The init container's report (`CITADEL_OWNERSHIP_REPORT`).
+    pub report_path: PathBuf,
+    /// This process's uid, the new owner (`CITADEL_SERVICE_UID`).
+    pub service_uid: u32,
+}
+
+/// Parse an optional service id variable (default 1000).
+fn service_id<F: Fn(&str) -> Option<String>>(lookup: &F, name: &str) -> Result<u32> {
+    match lookup(name) {
+        None => Ok(1000),
+        Some(raw) => citadel::config::parse_service_id(name, &raw)
+            .map_err(|e| JobError::ConfigError(e.to_string())),
+    }
+}
+
+/// `CITADEL_OWNERSHIP_REPORT`, or its default.
+fn report_path<F: Fn(&str) -> Option<String>>(lookup: &F) -> PathBuf {
+    lookup("CITADEL_OWNERSHIP_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(ownership::DEFAULT_REPORT_PATH))
 }
 
 impl JobConfig {
@@ -182,6 +244,21 @@ impl JobConfig {
                 }
                 Some(v) => v,
             },
+            ownership: {
+                let testing = common::config::is_testing_mode(&lookup);
+                let mode = match lookup("CITADEL_INBOX_OWNERSHIP") {
+                    None => InboxOwnership::Enforce,
+                    Some(v) => citadel::config::parse_inbox_ownership(&v, testing)
+                        .map_err(|e| JobError::ConfigError(e.to_string()))?,
+                };
+                match mode {
+                    InboxOwnership::Off => None,
+                    InboxOwnership::Enforce => Some(OwnershipCheck {
+                        report_path: report_path(&lookup),
+                        service_uid: service_id(&lookup, "CITADEL_SERVICE_UID")?,
+                    }),
+                }
+            },
         })
     }
 
@@ -216,6 +293,7 @@ mod tests {
             mongodb_uri: "mongodb://localhost:27017".to_string(),
             mongodb_database: "data_warehouse".to_string(),
             mongodb_inbox_collection: "inboxes".to_string(),
+            ownership: None,
         }
     }
 
@@ -225,6 +303,7 @@ mod tests {
             files_transferred: 1,
             total_bytes: 10,
             cleanup_complete: true,
+            error: None,
         }
     }
 
@@ -390,6 +469,145 @@ mod tests {
         assert_eq!(progress_retry_delay(2), Duration::from_secs(2));
     }
 
+    /// F11: ownership is enforced by default; `off` needs testing mode.
+    #[test]
+    fn test_job_config_ownership() {
+        let c = JobConfig::from_lookup(|n| job_vars(&[]).get(n).cloned()).unwrap();
+        assert_eq!(
+            c.ownership,
+            Some(OwnershipCheck {
+                report_path: PathBuf::from("/run/citadel/ownership.json"),
+                service_uid: 1000,
+            })
+        );
+
+        let vars = job_vars(&[
+            ("CITADEL_OWNERSHIP_REPORT", "/r.json"),
+            ("CITADEL_SERVICE_UID", "2001"),
+        ]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        let check = c.ownership.unwrap();
+        assert_eq!(
+            (check.report_path, check.service_uid),
+            (PathBuf::from("/r.json"), 2001)
+        );
+
+        let vars = job_vars(&[("CITADEL_INBOX_OWNERSHIP", "off")]);
+        let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+        assert!(err.to_string().contains("CITADEL_INBOX_OWNERSHIP"), "{err}");
+
+        let vars = job_vars(&[("CITADEL_INBOX_OWNERSHIP", "off"), ("CI_TESTING", "1")]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert!(c.ownership.is_none());
+    }
+
+    #[test]
+    fn test_take_ownership_config() {
+        let vars = job_vars(&[
+            ("INBOX_OWNER_UID", "5000"),
+            ("CITADEL_SERVICE_UID", "2001"),
+            ("CITADEL_SERVICE_GID", "2002"),
+        ]);
+        let c = TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(c.inbox_path, PathBuf::from("/i"));
+        assert_eq!(
+            (
+                c.spec.owner_uid,
+                c.spec.service_uid,
+                c.spec.service_gid,
+                c.spec.mode
+            ),
+            (5000, 2001, 2002, OwnershipMode::Publish)
+        );
+
+        // A publish must know the owner; a delete can do without.
+        let vars = job_vars(&[]);
+        let err = TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+        assert!(err.to_string().contains("INBOX_OWNER_UID"), "{err}");
+        let vars = job_vars(&[("JOB_TYPE", "delete_inbox")]);
+        let c = TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(
+            (c.spec.owner_uid, c.spec.mode),
+            (u32::MAX, OwnershipMode::Delete)
+        );
+
+        for (k, v) in [
+            ("INBOX_OWNER_UID", "x"),
+            ("CITADEL_SERVICE_UID", "0"),
+            ("JOB_TYPE", "other"),
+        ] {
+            let vars = job_vars(&[("INBOX_OWNER_UID", "5000"), (k, v)]);
+            assert!(
+                TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).is_err(),
+                "{k}={v}"
+            );
+        }
+    }
+
+    /// The main run continues only with a successful report, and then owns
+    /// the inbox's permissions.
+    #[cfg(unix)]
+    #[test]
+    fn test_verify_ownership() {
+        use citadel::storage::ownership::{OwnershipReport, write_report};
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { nix::libc::getuid() };
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        std::fs::write(inbox.join("f"), "x").unwrap();
+        std::fs::set_permissions(inbox.join("f"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let check = OwnershipCheck {
+            report_path: dir.path().join("ownership.json"),
+            service_uid: uid,
+        };
+
+        let failure = verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap_err();
+        assert_eq!(failure.code, "ownership_not_taken");
+
+        let refused = OwnershipReport {
+            ok: false,
+            code: Some("hard_link".into()),
+            message: Some("x has 2 hard links".into()),
+            summary: Default::default(),
+        };
+        write_report(&check.report_path, &refused).unwrap();
+        let failure = verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap_err();
+        assert_eq!(
+            failure,
+            WorkerFailure {
+                code: "hard_link".into(),
+                message: "x has 2 hard links".into()
+            }
+        );
+
+        let ok = OwnershipReport::from_result(&Ok(Default::default()));
+        write_report(&check.report_path, &ok).unwrap();
+        verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap();
+        assert_eq!(std::fs::read_to_string(inbox.join("f")).unwrap(), "x");
+    }
+
+    /// The failure code travels in the callback (`result.error`).
+    #[test]
+    fn test_failure_is_serialized_in_callback() {
+        let result = TransferResult::failed_with(WorkerFailure {
+            code: "foreign_owner".into(),
+            message: "m".into(),
+        });
+        let json = serde_json::to_value(build_callback_request(
+            "j",
+            "failed",
+            &result,
+            Utc::now(),
+            "n".into(),
+        ))
+        .unwrap();
+        assert_eq!(json["result"]["error"]["code"], "foreign_owner");
+        let ok = serde_json::to_value(sample_result()).unwrap();
+        assert!(ok.get("error").is_none());
+    }
+
     #[test]
     fn test_citadel_base_url_strips_callback_suffix() {
         let config = config_with_callback_url("http://localhost:8081/api/v1/job/callback");
@@ -410,6 +628,135 @@ mod tests {
             "http://citadel:8081/something/else"
         );
     }
+}
+
+/// Settings of `citadel-job take-ownership` (module docs).
+#[derive(Debug, Clone)]
+pub struct TakeOwnershipConfig {
+    pub inbox_path: PathBuf,
+    pub spec: OwnershipSpec,
+    pub report_path: PathBuf,
+}
+
+impl TakeOwnershipConfig {
+    /// Parse from `lookup`. `INBOX_OWNER_UID` is required for a publish (it
+    /// decides which entries are the user's); a delete without it only
+    /// takes over directories and service-owned entries.
+    pub fn from_lookup<F>(lookup: F) -> Result<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let required = |name: &str| -> Result<String> {
+            lookup(name).ok_or_else(|| JobError::ConfigError(format!("Missing {name}")))
+        };
+        let job_type = required("JOB_TYPE")?;
+        let mode = OwnershipMode::for_job_type(&job_type).ok_or_else(|| {
+            JobError::ConfigError(format!("JOB_TYPE '{job_type}' has no take-ownership step"))
+        })?;
+        let owner_uid = match (lookup("INBOX_OWNER_UID"), mode) {
+            (Some(raw), _) => raw.trim().parse::<u32>().map_err(|_| {
+                JobError::ConfigError(format!(
+                    "INBOX_OWNER_UID must be a numeric uid, got '{raw}'"
+                ))
+            })?,
+            (None, OwnershipMode::Publish) => {
+                return Err(JobError::ConfigError(
+                    "Missing INBOX_OWNER_UID (required for publish_inbox)".to_string(),
+                ));
+            }
+            // Matches no real user: only directories and entries the
+            // service already owns are taken over.
+            (None, OwnershipMode::Delete) => u32::MAX,
+        };
+        Ok(Self {
+            inbox_path: PathBuf::from(required("INBOX_PATH")?),
+            spec: OwnershipSpec {
+                owner_uid,
+                service_uid: service_id(&lookup, "CITADEL_SERVICE_UID")?,
+                service_gid: service_id(&lookup, "CITADEL_SERVICE_GID")?,
+                mode,
+            },
+            report_path: report_path(&lookup),
+        })
+    }
+}
+
+/// `citadel-job take-ownership`: walk, then write the report. Returns the
+/// process exit code: 0 whenever a report was written (the verdict is in the
+/// report), 1 if not even that was possible.
+fn run_take_ownership() -> i32 {
+    let lookup = |name: &str| env::var(name).ok();
+    let (report, report_path) = match TakeOwnershipConfig::from_lookup(lookup) {
+        Ok(config) => {
+            info!(
+                "Taking ownership of {:?} for uid {}:{} ({:?}, owner uid {})",
+                config.inbox_path,
+                config.spec.service_uid,
+                config.spec.service_gid,
+                config.spec.mode,
+                config.spec.owner_uid
+            );
+            let result = ownership::take_ownership(&config.inbox_path, &config.spec);
+            match &result {
+                Ok(summary) => info!("Took ownership: {:?}", summary),
+                Err(e) if e.is_security_event() => {
+                    // Audit trail: a user planted something they do not own.
+                    error!(
+                        target: "citadel::security_audit",
+                        job_id = %env::var("JOB_ID").unwrap_or_default(),
+                        code = e.code(),
+                        "Inbox take-over refused: {}", e
+                    );
+                }
+                Err(e) => error!("Taking ownership failed: {}", e),
+            }
+            (OwnershipReport::from_result(&result), config.report_path)
+        }
+        Err(e) => {
+            error!("Invalid take-ownership configuration: {}", e);
+            let report = OwnershipReport {
+                ok: false,
+                code: Some(ownership::OWNERSHIP_FAILED_CODE.to_string()),
+                message: Some(e.to_string()),
+                summary: Default::default(),
+            };
+            (report, report_path(&lookup))
+        }
+    };
+    match ownership::write_report(&report_path, &report) {
+        Ok(()) => 0,
+        Err(e) => {
+            error!("Cannot write ownership report {:?}: {}", report_path, e);
+            1
+        }
+    }
+}
+
+/// Before a publish/delete: confirm the init container took the inbox over,
+/// then fix modes as the new owner (`storage::ownership::normalize_modes`).
+fn verify_ownership(
+    check: &OwnershipCheck,
+    inbox: &std::path::Path,
+    mode: OwnershipMode,
+) -> std::result::Result<(), WorkerFailure> {
+    let report = ownership::read_report(&check.report_path).map_err(|e| WorkerFailure {
+        code: ownership::OWNERSHIP_NOT_TAKEN_CODE.to_string(),
+        message: format!("No take-ownership report: {e}"),
+    })?;
+    if !report.ok {
+        return Err(WorkerFailure {
+            code: report
+                .code
+                .unwrap_or_else(|| ownership::OWNERSHIP_FAILED_CODE.to_string()),
+            message: report
+                .message
+                .unwrap_or_else(|| "Taking ownership of the inbox failed".to_string()),
+        });
+    }
+    ownership::normalize_modes(inbox, mode, check.service_uid).map_err(|e| WorkerFailure {
+        code: ownership::OWNERSHIP_FAILED_CODE.to_string(),
+        message: format!("Cannot set inbox permissions: {e}"),
+    })
 }
 
 /// Callback request to Citadel API
@@ -728,9 +1075,21 @@ fn stop_on_sigterm() -> CancellationToken {
     stop
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt::init();
+    // The init-container step needs no runtime and no network.
+    if env::args().nth(1).as_deref() == Some("take-ownership") {
+        std::process::exit(run_take_ownership());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build the tokio runtime")
+        .block_on(run_job());
+}
+
+/// The publish/delete run (the main container).
+async fn run_job() {
     let stop = stop_on_sigterm();
 
     let config = match JobConfig::from_env() {
@@ -748,17 +1107,31 @@ async fn main() {
     info!("Inbox path: {:?}", config.inbox_path);
     info!("Warehouse path: {:?}", config.warehouse_path);
 
+    // The inbox must be the service account's before any work (F11).
+    let ownership_failure = match (
+        &config.ownership,
+        OwnershipMode::for_job_type(&config.job_type),
+    ) {
+        (Some(check), Some(mode)) => verify_ownership(check, &config.inbox_path, mode).err(),
+        _ => None,
+    };
+
     // Execute based on job type
-    let callback_result = match config.job_type.as_str() {
-        "publish_inbox" => execute_publish(&config, &stop).await,
-        "delete_inbox" => execute_delete(&config).await,
-        _ => {
+    let callback_result = match (ownership_failure, config.job_type.as_str()) {
+        (Some(failure), _) => {
+            error!("Inbox ownership: {} ({})", failure.message, failure.code);
+            TransferResult::failed_with(failure)
+        }
+        (None, "publish_inbox") => execute_publish(&config, &stop).await,
+        (None, "delete_inbox") => execute_delete(&config).await,
+        (None, _) => {
             error!("Unknown job type: {}", config.job_type);
             TransferResult {
                 success: false,
                 files_transferred: 0,
                 total_bytes: 0,
                 cleanup_complete: true,
+                error: None,
             }
         }
     };
@@ -814,6 +1187,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
             files_transferred: 0,
             total_bytes: 0,
             cleanup_complete: true,
+            error: None,
         };
     };
 
@@ -850,6 +1224,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
                 files_transferred: r.files_transferred.len(),
                 total_bytes: r.total_bytes,
                 cleanup_complete: r.partial_cleanup_completed,
+                error: None,
             }
         }
         Err(e) => {
@@ -866,6 +1241,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
                 files_transferred: 0,
                 total_bytes: 0,
                 cleanup_complete: true,
+                error: None,
             }
         }
     }
@@ -889,6 +1265,7 @@ async fn execute_delete(config: &JobConfig) -> TransferResult {
         files_transferred: 0,
         total_bytes: 0,
         cleanup_complete: true,
+        error: None,
     }
 }
 
@@ -896,8 +1273,9 @@ async fn execute_delete(config: &JobConfig) -> TransferResult {
 ///
 /// - Already gone → success: a rerun after the cluster stopped an earlier
 ///   pod must not fail on work that was done.
-/// - Left read-only by an interrupted publish (the inbox lock sets 555) →
-///   made owner-writable first, so its entries can be removed.
+/// - A read-only top directory → made owner-writable first, so its entries
+///   can be removed (`verify_ownership` already made every directory 0700
+///   when ownership is enforced; this covers `off`).
 async fn delete_inbox_dir(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Ok(metadata) = tokio::fs::metadata(path).await {

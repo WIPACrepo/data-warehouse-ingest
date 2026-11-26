@@ -1,7 +1,8 @@
 //! Recursive file transfer operations with copy-verify-delete pattern
 //!
-//! This module implements the core file transfer logic for citadel-job:
-//! 1. Lock inbox directory (chmod 555)
+//! This module implements the core file transfer logic for citadel-job
+//! (which has already taken ownership of the inbox, `storage::ownership`):
+//! 1. Validate the destination; resume an interrupted commit
 //! 2. Recursively walk the inbox tree, following symlinks safely
 //! 3. Detect symlink loops, external symlinks, and invalid targets
 //! 4. Pre-create directories in the target area (producer phase)
@@ -123,9 +124,6 @@ pub enum TransferError {
     #[error("Invalid warehouse path: {0} escapes protected base")]
     InvalidWarehousePath(PathBuf),
 
-    #[error("Inbox lock failed: {0}")]
-    InboxLockFailed(String),
-
     #[error("Maximum symlink references exceeded for inode {0}")]
     MaxSymlinkReferencesExceeded(u64),
 
@@ -159,7 +157,6 @@ pub enum SecurityEventType {
     AtomicRollbackTriggered,
     InsufficientDiskSpace,
     WarehousePathValidationFailed,
-    InboxLockFailed,
     MaxSymlinkReferencesExceeded,
     MaxTotalFilesExceeded,
     MaxTotalSymlinksExceeded,
@@ -340,77 +337,6 @@ impl TransferCounters {
 
     fn add_bytes(&self, bytes: u64) {
         self.byte_count.fetch_add(bytes, Ordering::SeqCst);
-    }
-}
-
-/// Inbox lock guard - sets directory to read-only during transfer
-pub struct InboxLock {
-    pub path: PathBuf,
-    #[cfg(unix)]
-    pub original_mode: u32,
-}
-
-impl InboxLock {
-    /// Lock inbox directory by setting read-only permissions (chmod 555)
-    pub async fn lock(path: &Path) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let metadata = fs::metadata(path).await.map_err(|e| {
-                TransferError::InboxLockFailed(format!("Failed to get metadata: {}", e))
-            })?;
-
-            // A directory without owner write was left locked by a run that
-            // was stopped before it could unlock (e.g. its pod was evicted).
-            // Restoring that read-only mode would make the rerun's cleanup
-            // fail, so restore it writable instead (REVIEW.md rev. 2, B16).
-            let found_mode = metadata.permissions().mode();
-            let original_mode = if found_mode & 0o200 == 0 {
-                found_mode | 0o700
-            } else {
-                found_mode
-            };
-            let mut permissions = metadata.permissions();
-            permissions.set_mode(0o555);
-
-            fs::set_permissions(path, permissions).await.map_err(|e| {
-                TransferError::InboxLockFailed(format!("Failed to set permissions: {}", e))
-            })?;
-
-            info!(
-                "Locked inbox directory: {:?} (mode {:o} -> 555)",
-                path, original_mode
-            );
-
-            Ok(Self {
-                path: path.to_path_buf(),
-                original_mode,
-            })
-        }
-
-        #[cfg(not(unix))]
-        {
-            info!("Locked inbox directory: {:?} (non-Unix platform)", path);
-            Ok(Self {
-                path: path.to_path_buf(),
-            })
-        }
-    }
-}
-
-impl Drop for InboxLock {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(metadata) = std::fs::metadata(&self.path) {
-                let mut permissions = metadata.permissions();
-                permissions.set_mode(self.original_mode);
-                let _ = std::fs::set_permissions(&self.path, permissions);
-                info!("Unlocked inbox directory: {:?}", self.path);
-            }
-        }
     }
 }
 
@@ -1530,7 +1456,6 @@ fn early_transfer_failure(
         SecurityEventType::InboxIntegrityCheckFailed
         | SecurityEventType::AtomicRollbackTriggered
         | SecurityEventType::WarehousePathValidationFailed
-        | SecurityEventType::InboxLockFailed
         | SecurityEventType::SymlinkLoopDetected => AuditSeverity::Error,
         SecurityEventType::InsufficientDiskSpace
         | SecurityEventType::ExternalSymlinkRejected
@@ -1625,18 +1550,9 @@ pub async fn transfer_files_with_metrics(
         return Ok(result);
     }
 
-    // Step 2: Lock inbox directory.
-    let lock = match InboxLock::lock(inbox_path).await {
-        Ok(l) => l,
-        Err(e) => {
-            if let Some(m) = metrics.as_ref() {
-                m.transfer_errors_total
-                    .with_label_values(&["inbox_lock_failed"])
-                    .inc();
-            }
-            return Err(e);
-        }
-    };
+    // Step 2 (removed): the inbox used to be locked with `chmod 555` here.
+    // The job now takes ownership of the whole inbox before it starts
+    // (`storage::ownership`), so the user can no longer change it at all.
 
     // Step 3: Resolve canonical inbox root and its filesystem identity.
     //
@@ -1670,7 +1586,6 @@ pub async fn transfer_files_with_metrics(
                         .with_label_values(&["inbox_integrity_check_failed"])
                         .inc();
                 }
-                drop(lock);
                 return Err(early_transfer_failure(
                     vec![e],
                     SecurityEventType::InboxIntegrityCheckFailed,
@@ -1703,7 +1618,6 @@ pub async fn transfer_files_with_metrics(
                     .with_label_values(&["insufficient_disk_space"])
                     .inc();
             }
-            drop(lock);
             return Err(early_transfer_failure(
                 vec![TransferError::InsufficientDiskSpace(
                     required_with_buffer,
@@ -1955,8 +1869,6 @@ pub async fn transfer_files_with_metrics(
             serde_json::json!({ "reason": "transfer failure" }),
         ));
 
-        drop(lock);
-
         error!(
             "Transfer failed: {} file(s) collected, {} error(s) recorded",
             transferred.len(),
@@ -2043,7 +1955,6 @@ pub async fn transfer_files_with_metrics(
 
     // Step 9: Cleanup source files and directories. Never fails the
     // transfer; an incomplete cleanup is reported in the result.
-    drop(lock);
     let cleanup_problems = cleanup_source(inbox_path, &transferred).await;
     if !cleanup_problems.is_empty() {
         warn!(

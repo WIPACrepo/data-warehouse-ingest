@@ -88,7 +88,9 @@ pub async fn job_progress(
         JobType::PublishInbox { inbox_id, .. } => {
             forward_publish(&app_state, inbox_id, &request).await
         }
-        JobType::DeleteInbox { inbox_id } => forward_delete(&app_state, inbox_id, &request).await,
+        JobType::DeleteInbox { inbox_id, .. } => {
+            forward_delete(&app_state, inbox_id, &request).await
+        }
     };
 
     match forward_result {

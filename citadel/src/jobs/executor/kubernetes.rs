@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::CitadelConfig;
+use crate::config::{CitadelConfig, InboxOwnership};
 use crate::error::{AppError, Result};
 use crate::jobs::executor::JobExecutor;
 use crate::jobs::types::ExecutorJobState;
@@ -247,50 +247,88 @@ impl KubernetesExecutor {
             ]),
             ..Default::default()
         };
+        let mut container = container;
+        let mut volumes = vec![
+            Volume {
+                name: "callback-secret".to_string(),
+                secret: Some(SecretVolumeSource {
+                    // Must exist in the job namespace (B8).
+                    secret_name: Some(config.kube_callback_secret.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            Volume {
+                name: "tmp".to_string(),
+                empty_dir: Some(EmptyDirVolumeSource::default()),
+                ..Default::default()
+            },
+            Volume {
+                name: "inboxes".to_string(),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: inbox_pvc.to_string(),
+                    read_only: Some(false),
+                }),
+                ..Default::default()
+            },
+            Volume {
+                name: "protected".to_string(),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: protected_pvc.to_string(),
+                    read_only: Some(false),
+                }),
+                ..Default::default()
+            },
+        ];
+        // Inbox ownership (DESIGN_GOALS F11): an init container takes the
+        // inbox over before the main container starts, and passes its result
+        // through a shared emptyDir.
+        let init_containers = if config.inbox_ownership == InboxOwnership::Enforce {
+            volumes.push(Volume {
+                name: OWNERSHIP_VOLUME.to_string(),
+                empty_dir: Some(EmptyDirVolumeSource::default()),
+                ..Default::default()
+            });
+            if let Some(mounts) = container.volume_mounts.as_mut() {
+                mounts.push(VolumeMount {
+                    name: OWNERSHIP_VOLUME.to_string(),
+                    mount_path: super::OWNERSHIP_REPORT_DIR.to_string(),
+                    read_only: Some(true),
+                    ..Default::default()
+                });
+            }
+            if let Some(env) = container.env.as_mut() {
+                env.push(EnvVar {
+                    name: "CITADEL_OWNERSHIP_REPORT".to_string(),
+                    value: Some(ownership_report_path()),
+                    value_from: None,
+                });
+            }
+            Some(vec![take_ownership_container(
+                config,
+                job,
+                job_type_str,
+                container.env.as_deref().unwrap_or_default(),
+            )])
+        } else {
+            None
+        };
 
         let pod_spec = PodSpec {
+            init_containers,
             containers: vec![container],
             restart_policy: Some("Never".to_string()),
             service_account_name: Some("citadel-job".to_string()),
             security_context: Some(PodSecurityContext {
                 run_as_non_root: Some(true),
-                run_as_user: Some(1000),
-                run_as_group: Some(1000),
-                fs_group: Some(1000),
+                run_as_user: Some(i64::from(config.service_uid)),
+                run_as_group: Some(i64::from(config.service_gid)),
+                // No `fs_group`: the kubelet would recursively chgrp the
+                // shared volumes (users' files included) on every pod start.
+                // The service account owns what the job writes.
                 ..Default::default()
             }),
-            volumes: Some(vec![
-                Volume {
-                    name: "callback-secret".to_string(),
-                    secret: Some(SecretVolumeSource {
-                        // Must exist in the job namespace (B8).
-                        secret_name: Some(config.kube_callback_secret.clone()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                Volume {
-                    name: "tmp".to_string(),
-                    empty_dir: Some(EmptyDirVolumeSource::default()),
-                    ..Default::default()
-                },
-                Volume {
-                    name: "inboxes".to_string(),
-                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                        claim_name: inbox_pvc.to_string(),
-                        read_only: Some(false),
-                    }),
-                    ..Default::default()
-                },
-                Volume {
-                    name: "protected".to_string(),
-                    persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                        claim_name: protected_pvc.to_string(),
-                        read_only: Some(false),
-                    }),
-                    ..Default::default()
-                },
-            ]),
+            volumes: Some(volumes),
             ..Default::default()
         };
 
@@ -433,6 +471,107 @@ impl JobExecutor for KubernetesExecutor {
 /// matches rule 1. Requires Kubernetes >= 1.26 (`podFailurePolicy` and
 /// `DisruptionTarget` beta, enabled by default; GA in 1.31). Citadel caps
 /// interruptions per job (`MAX_INTERRUPTIONS`), since `Ignore` has no limit.
+/// Name of the shared `emptyDir` carrying the take-ownership report.
+const OWNERSHIP_VOLUME: &str = "ownership";
+
+/// `CITADEL_OWNERSHIP_REPORT` in both containers.
+fn ownership_report_path() -> String {
+    format!("{}/ownership.json", super::OWNERSHIP_REPORT_DIR)
+}
+
+/// The init container that takes ownership of the inbox (DESIGN_GOALS F11,
+/// `storage::ownership`).
+///
+/// It is the job's only privileged step: uid 0 with just `CHOWN` (change
+/// owners) and `DAC_READ_SEARCH` (list the user's `0700` directories; read
+/// only, it grants no write access). No privilege escalation, read-only
+/// root filesystem, no callback secret, no MongoDB settings: it only sees
+/// the inbox volume and the report directory. It always exits 0 and leaves
+/// the verdict in the report, so the main container can report a failure
+/// with its code through the normal callback.
+fn take_ownership_container(
+    config: &CitadelConfig,
+    job: &JobDB,
+    job_type: &str,
+    main_env: &[EnvVar],
+) -> Container {
+    // Only what the walk needs, copied from the main container's values.
+    const NEEDED: [&str; 5] = [
+        "INBOX_PATH",
+        "INBOX_OWNER_UID",
+        "CITADEL_SERVICE_UID",
+        "CITADEL_SERVICE_GID",
+        common::config::TESTING_MODE_VAR,
+    ];
+    let mut env = vec![
+        EnvVar {
+            name: "JOB_ID".to_string(),
+            value: Some(job.job_id.clone()),
+            value_from: None,
+        },
+        EnvVar {
+            name: "JOB_TYPE".to_string(),
+            value: Some(job_type.to_string()),
+            value_from: None,
+        },
+        EnvVar {
+            name: "CITADEL_OWNERSHIP_REPORT".to_string(),
+            value: Some(ownership_report_path()),
+            value_from: None,
+        },
+    ];
+    env.extend(
+        main_env
+            .iter()
+            .filter(|e| NEEDED.contains(&e.name.as_str()))
+            .cloned(),
+    );
+
+    let mut resources = BTreeMap::new();
+    resources.insert("cpu".to_string(), Quantity("250m".to_string()));
+    resources.insert("memory".to_string(), Quantity("128Mi".to_string()));
+
+    Container {
+        name: "take-ownership".to_string(),
+        image: Some(config.job_image.clone()),
+        command: Some(vec![
+            "citadel-job".to_string(),
+            "take-ownership".to_string(),
+        ]),
+        env: Some(env),
+        resources: Some(ResourceRequirements {
+            limits: Some(resources.clone()),
+            requests: Some(resources),
+            ..Default::default()
+        }),
+        security_context: Some(SecurityContext {
+            run_as_user: Some(0),
+            run_as_group: Some(0),
+            run_as_non_root: Some(false),
+            allow_privilege_escalation: Some(false),
+            read_only_root_filesystem: Some(true),
+            capabilities: Some(Capabilities {
+                drop: Some(vec!["ALL".to_string()]),
+                add: Some(vec!["CHOWN".to_string(), "DAC_READ_SEARCH".to_string()]),
+            }),
+            ..Default::default()
+        }),
+        volume_mounts: Some(vec![
+            VolumeMount {
+                name: "inboxes".to_string(),
+                mount_path: config.inbox_base_path.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            VolumeMount {
+                name: OWNERSHIP_VOLUME.to_string(),
+                mount_path: super::OWNERSHIP_REPORT_DIR.to_string(),
+                ..Default::default()
+            },
+        ]),
+        ..Default::default()
+    }
+}
+
 fn pod_failure_policy() -> k8s_openapi::api::batch::v1::PodFailurePolicy {
     use k8s_openapi::api::batch::v1::{
         PodFailurePolicy, PodFailurePolicyOnExitCodesRequirement,
@@ -523,6 +662,7 @@ mod tests {
                 notify_catalog: true,
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
+                owner_uid: Some(5000),
             },
             "kubernetes",
         );
@@ -624,6 +764,7 @@ mod namespace_tests {
                 notify_catalog: true,
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
+                owner_uid: Some(5000),
             },
             "kubernetes",
         );
@@ -651,6 +792,7 @@ mod namespace_tests {
                 notify_catalog: false,
                 notify_lta: false,
                 warehouse_path: "/test/warehouse".to_string(),
+                owner_uid: Some(5000),
             },
             "kubernetes",
         );
@@ -715,6 +857,7 @@ pub(crate) mod storage_tests {
             notify_catalog: true,
             notify_lta: true,
             warehouse_path: warehouse_path.to_string(),
+            owner_uid: Some(5000),
         }
     }
 
@@ -767,7 +910,10 @@ pub(crate) mod storage_tests {
         let id = ObjectId::new();
         let env = env(&pod(
             &storage_config(),
-            JobType::DeleteInbox { inbox_id: id },
+            JobType::DeleteInbox {
+                inbox_id: id,
+                owner_uid: Some(5000),
+            },
             id,
         ));
         assert_eq!(env["INBOX_PATH"], format!("/srv/inboxes/{}", id.to_hex()));
@@ -895,5 +1041,111 @@ pub(crate) mod storage_tests {
         ] {
             assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
         }
+    }
+
+    /// DESIGN_GOALS F11: an init container takes the inbox over with just
+    /// `CHOWN` + `DAC_READ_SEARCH` as uid 0; the main container stays the
+    /// unprivileged service account and reads the init container's report.
+    #[test]
+    fn test_take_ownership_init_container() {
+        let id = ObjectId::new();
+        let config = CitadelConfig {
+            service_uid: 2001,
+            service_gid: 2002,
+            ..storage_config()
+        };
+        let pod = pod(&config, publish(id, "/a"), id);
+
+        let init = pod.init_containers.as_ref().expect("init container");
+        assert_eq!(init.len(), 1);
+        let init = &init[0];
+        assert_eq!(
+            init.command.as_deref(),
+            Some(&["citadel-job".to_string(), "take-ownership".to_string()][..])
+        );
+        let sec = init.security_context.as_ref().unwrap();
+        assert_eq!(sec.run_as_user, Some(0));
+        assert_eq!(sec.run_as_non_root, Some(false));
+        assert_eq!(sec.allow_privilege_escalation, Some(false));
+        assert_eq!(sec.read_only_root_filesystem, Some(true));
+        let caps = sec.capabilities.as_ref().unwrap();
+        assert_eq!(caps.drop.as_deref(), Some(&["ALL".to_string()][..]));
+        assert_eq!(
+            caps.add.as_deref(),
+            Some(&["CHOWN".to_string(), "DAC_READ_SEARCH".to_string()][..])
+        );
+
+        // Only what the walk needs: no MongoDB URI, no callback secret.
+        let init_env: BTreeMap<_, _> = init
+            .env
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.value.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            init_env["INBOX_PATH"],
+            format!("/srv/inboxes/{}", id.to_hex())
+        );
+        assert_eq!(init_env["INBOX_OWNER_UID"], "5000");
+        assert_eq!(init_env["CITADEL_SERVICE_UID"], "2001");
+        assert_eq!(init_env["CITADEL_SERVICE_GID"], "2002");
+        assert_eq!(init_env["JOB_TYPE"], "publish_inbox");
+        assert_eq!(
+            init_env["CITADEL_OWNERSHIP_REPORT"],
+            "/run/citadel/ownership.json"
+        );
+        assert!(!init_env.contains_key("CITADEL_MONGODB_URI"));
+        let init_mounts: Vec<_> = init
+            .volume_mounts
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(init_mounts, ["inboxes", "ownership"]);
+
+        // Main container: unprivileged service account, reads the report.
+        let main = &pod.containers[0];
+        let caps = main
+            .security_context
+            .as_ref()
+            .unwrap()
+            .capabilities
+            .as_ref()
+            .unwrap();
+        assert!(caps.add.is_none());
+        assert_eq!(
+            env(&pod)["CITADEL_OWNERSHIP_REPORT"],
+            "/run/citadel/ownership.json"
+        );
+        let report_mount = main
+            .volume_mounts
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| m.name == "ownership")
+            .expect("report mount");
+        assert_eq!(report_mount.read_only, Some(true));
+        let pod_sec = pod.security_context.as_ref().unwrap();
+        assert_eq!(pod_sec.run_as_user, Some(2001));
+        assert_eq!(pod_sec.run_as_group, Some(2002));
+        assert_eq!(pod_sec.run_as_non_root, Some(true));
+        // fsGroup would make the kubelet chgrp the users' files.
+        assert_eq!(pod_sec.fs_group, None);
+    }
+
+    /// Ownership off (testing mode): no init container, no report.
+    #[test]
+    fn test_no_init_container_when_ownership_off() {
+        let id = ObjectId::new();
+        let config = CitadelConfig {
+            inbox_ownership: crate::config::InboxOwnership::Off,
+            ..storage_config()
+        };
+        let pod = pod(&config, publish(id, "/a"), id);
+        assert!(pod.init_containers.is_none());
+        assert!(!env(&pod).contains_key("CITADEL_OWNERSHIP_REPORT"));
+        assert!(pod.volumes.unwrap().iter().all(|v| v.name != "ownership"));
     }
 }

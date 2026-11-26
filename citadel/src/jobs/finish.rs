@@ -220,8 +220,7 @@ pub async fn forward_terminal_transition(
     let code = job
         .errors
         .iter()
-        .any(|e| e.code == TOO_MANY_INTERRUPTIONS_CODE)
-        .then_some(TOO_MANY_INTERRUPTIONS_CODE);
+        .find_map(|e| forwarded_failure_code(&e.code));
     forward_terminal_transition_with(state, job, status, code, files_transferred, total_bytes).await
 }
 
@@ -269,7 +268,7 @@ async fn forward_terminal_transition_with(
                     .await
             }
         }
-        JobType::DeleteInbox { inbox_id } => {
+        JobType::DeleteInbox { inbox_id, .. } => {
             if success {
                 state
                     .barbican_client
@@ -521,6 +520,18 @@ pub const CANCELLED_CODE: &str = "cancelled";
 
 /// Barbican `*_failure` code and message for a terminal job status, per
 /// operation (`publish` / `delete`).
+/// Job error codes that Barbican receives as the inbox's failure code
+/// (instead of the generic `{op}_failed`), as the `'static` constant.
+///
+/// `too_many_interruptions` and the take-ownership codes
+/// (`storage::ownership::OWNERSHIP_FAILURE_CODES`): each tells the user
+/// something they can act on.
+pub fn forwarded_failure_code(code: &str) -> Option<&'static str> {
+    std::iter::once(TOO_MANY_INTERRUPTIONS_CODE)
+        .chain(crate::storage::ownership::OWNERSHIP_FAILURE_CODES)
+        .find(|c| *c == code)
+}
+
 pub(crate) fn failure_reason(status: &JobStatus, op: &str) -> (String, String) {
     match status {
         JobStatus::Cancelled => (

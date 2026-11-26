@@ -37,7 +37,7 @@ pub async fn delete_inbox(
         ObjectId::parse_str(&inbox_id).map_err(|_| AppError::InboxNotFound(inbox_id.clone()))?;
 
     // The inbox must exist (404 otherwise); read from the shared collection.
-    inboxes_collection(&app_state.db_client, &app_state.config)
+    let inbox = inboxes_collection(&app_state.db_client, &app_state.config)
         .find_one(doc! { "_id": object_id })
         .await
         .map_err(|e| {
@@ -54,6 +54,9 @@ pub async fn delete_inbox(
     // as deleted).
 
     // Job row, quota, Barbican delete/start, executor submit (job_start.rs).
-    let (status, response) = start_job(app_state, JobOp::Delete, object_id).await?;
+    let op = JobOp::Delete {
+        owner_uid: inbox.owner.uid,
+    };
+    let (status, response) = start_job(app_state, op, object_id).await?;
     Ok((status, Json(response)))
 }

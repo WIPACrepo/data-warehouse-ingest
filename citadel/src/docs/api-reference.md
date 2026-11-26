@@ -390,7 +390,7 @@ X-Callback-Secret: <shared-secret>
 }
 ```
 
-`timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards.
+`timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards. An unsuccessful run may carry `result.error: {"code": "...", "message": "..."}`, e.g. `{"code": "hard_link", "message": "... has 2 hard links"}` from the take-over step (architecture decision 23).
 
 **Behavior:**
 1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (B8; Citadel does not start without one).
@@ -398,7 +398,7 @@ X-Callback-Secret: <shared-secret>
 3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows (B9)
 4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed` (B11)
 5. On `completed` + `success`: sets `Completed`, records `JobResult` (with `cleanup_complete: false`, also an error entry `inbox_cleanup_incomplete` naming the inbox directory; the job stays `completed`); the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
-6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError`
+6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError` with `result.error`'s code and message when present (otherwise `job_execution_failed`). Codes Barbican should show the user (`too_many_interruptions` and the take-over codes `foreign_owner`, `hard_link`, `special_file`, `inbox_not_a_directory`, `ownership_failed`, `ownership_not_taken`) are also sent as the inbox's `*_failure` code instead of `publish_failed`/`delete_failed`
 7. On `timed_out`: sets `TimedOut`
 8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions` (B16)
 9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
@@ -478,7 +478,6 @@ set of error types and emits typed security audit events. These are the
 | `InboxIntegrityFailed` | Pre-transfer integrity scan failed (message) |
 | `InsufficientDiskSpace` | Warehouse filesystem too small (`required`, `available`) |
 | `InvalidWarehousePath` | Warehouse path escapes protected base (`PathBuf`) |
-| `InboxLockFailed` | chmod lock failed (message) |
 | `MaxSymlinkReferencesExceeded` | Symlink-farm inode reference limit (`ino`) |
 | `MaxTotalFilesExceeded` | Total file count limit (`u64`) |
 | `MaxTotalSymlinksExceeded` | Total symlink count limit (`u32`) |
@@ -489,7 +488,7 @@ set of error types and emits typed security audit events. These are the
 `SymlinkLoopDetected`, `ExternalSymlinkRejected`, `MaxRecursionDepthExceeded`,
 `MaxSymlinkDepthExceeded`, `InvalidSymlinkTarget`, `InboxIntegrityCheckFailed`,
 `AtomicRollbackTriggered`, `InsufficientDiskSpace`,
-`WarehousePathValidationFailed`, `InboxLockFailed`,
+`WarehousePathValidationFailed`,
 `MaxSymlinkReferencesExceeded`, `MaxTotalFilesExceeded`,
 `MaxTotalSymlinksExceeded` — each with a severity (`Info`/`Warning`/`Error`/`Critical`),
 structured `details`, and optional `inbox_id`/`job_id` context.

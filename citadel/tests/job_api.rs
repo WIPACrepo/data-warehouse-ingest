@@ -33,6 +33,7 @@ fn job(status: JobStatus) -> JobDB {
             notify_catalog: false,
             notify_lta: false,
             warehouse_path: "/w".into(),
+            owner_uid: Some(5000),
         },
         "mock",
     );

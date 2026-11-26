@@ -23,12 +23,18 @@ pub trait JobExecutor: Send + Sync {
 ///
 /// The paths are Citadel's own: the Kubernetes executor mounts the shared
 /// volumes at the same paths, so no translation is needed.
+///
+/// Also `INBOX_OWNER_UID` (the inbox owner's uid recorded on the job), which
+/// the take-ownership step needs (DESIGN_GOALS F11).
 pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(String, String)>> {
     let inbox_path = config.inbox_base_path.join(job.inbox_id.to_hex());
     let mut env = vec![(
         "INBOX_PATH".to_string(),
         inbox_path.to_string_lossy().to_string(),
     )];
+    if let Some(uid) = job.job_type.owner_uid() {
+        env.push(("INBOX_OWNER_UID".to_string(), uid.to_string()));
+    }
     if let JobType::PublishInbox { warehouse_path, .. } = &job.job_type {
         let relative = common::warehouse::relative_warehouse_path(warehouse_path)
             .map_err(AppError::InvalidPublishParameters)?;
@@ -43,6 +49,11 @@ pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(S
     }
     Ok(env)
 }
+
+/// Where the take-ownership step writes its report for the job
+/// (`CITADEL_OWNERSHIP_REPORT`); the Kubernetes executor mounts a shared
+/// `emptyDir` at its directory.
+pub const OWNERSHIP_REPORT_DIR: &str = "/run/citadel";
 
 pub mod kubernetes;
 pub mod mock;

@@ -46,6 +46,10 @@ pub struct CallbackResult {
     /// Absent (older workers) means complete.
     #[serde(default = "complete")]
     pub cleanup_complete: bool,
+    /// Why an unsuccessful run failed, when the worker knows (absent:
+    /// generic `job_execution_failed`).
+    #[serde(default)]
+    pub error: Option<crate::jobs::types::WorkerFailure>,
 }
 
 fn complete() -> bool {
@@ -323,6 +327,24 @@ pub async fn job_callback(
         barbican_code: None,
     };
 
+    // A failed run: the worker's own code when it sent one (e.g.
+    // `foreign_owner`), else the generic one. Codes Barbican should see are
+    // also used as the inbox's failure code.
+    let worker_failure = |error: Option<crate::jobs::types::WorkerFailure>, bytes: u64| {
+        let outcome = match error {
+            Some(e) => failed(JobStatus::Failed, &e.code, e.message),
+            None => failed(
+                JobStatus::Failed,
+                "job_execution_failed",
+                format!("Job failed with {} bytes transferred", bytes),
+            ),
+        };
+        match crate::jobs::finish::forwarded_failure_code(&outcome.errors[0].code) {
+            Some(code) => outcome.with_barbican_code(code),
+            None => outcome,
+        }
+    };
+
     // The pod stopped on SIGTERM without finishing (B16). Unless Citadel
     // asked for that (cancel), the cluster stopped it and Kubernetes starts a
     // replacement: not a final result.
@@ -358,22 +380,14 @@ pub async fn job_callback(
                 }
                 outcome
             }
-            Some(result) => failed(
-                JobStatus::Failed,
-                "job_execution_failed",
-                format!("Job failed with {} bytes transferred", result.total_bytes),
-            ),
+            Some(result) => worker_failure(result.error, result.total_bytes),
             None => failed(
                 JobStatus::Failed,
                 "missing_result",
                 "Callback completed without a result payload".to_string(),
             ),
         },
-        "failed" => failed(
-            JobStatus::Failed,
-            "job_execution_failed",
-            format!("Job failed with {} bytes transferred", reported_total_bytes),
-        ),
+        "failed" => worker_failure(request.result.and_then(|r| r.error), reported_total_bytes),
         "timed_out" => Outcome {
             status: JobStatus::TimedOut,
             result: None,

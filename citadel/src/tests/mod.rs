@@ -15,6 +15,8 @@ mod job_start_tests;
 #[cfg(test)]
 mod metadata_poll_tests;
 #[cfg(all(test, unix))]
+mod ownership_tests;
+#[cfg(all(test, unix))]
 mod rerun_tests;
 #[cfg(test)]
 mod secret_reloader_tests;

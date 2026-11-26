@@ -147,15 +147,19 @@ pub(crate) enum JobOp {
     /// `common::warehouse::relative_warehouse_path` in the handler.
     Publish {
         warehouse_path: String,
+        /// The inbox owner's uid, recorded on the job for its
+        /// take-ownership step (DESIGN_GOALS F11).
+        owner_uid: u32,
     },
-    Delete,
+    /// Delete the inbox owned by `owner_uid`.
+    Delete { owner_uid: u32 },
 }
 
 impl JobOp {
     fn operation(&self) -> Operation {
         match self {
             JobOp::Publish { .. } => Operation::Publish,
-            JobOp::Delete => Operation::Delete,
+            JobOp::Delete { .. } => Operation::Delete,
         }
     }
 
@@ -163,7 +167,7 @@ impl JobOp {
     fn type_tag(&self) -> &'static str {
         match self {
             JobOp::Publish { .. } => "publish_inbox",
-            JobOp::Delete => "delete_inbox",
+            JobOp::Delete { .. } => "delete_inbox",
         }
     }
 
@@ -171,26 +175,33 @@ impl JobOp {
     fn name(&self) -> &'static str {
         match self {
             JobOp::Publish { .. } => "publish",
-            JobOp::Delete => "delete",
+            JobOp::Delete { .. } => "delete",
         }
     }
 
     fn job_type(&self, inbox_id: ObjectId) -> JobType {
         match self {
-            JobOp::Publish { warehouse_path } => JobType::PublishInbox {
+            JobOp::Publish {
+                warehouse_path,
+                owner_uid,
+            } => JobType::PublishInbox {
                 inbox_id,
                 notify_catalog: true,
                 notify_lta: true,
                 warehouse_path: warehouse_path.clone(),
+                owner_uid: Some(*owner_uid),
             },
-            JobOp::Delete => JobType::DeleteInbox { inbox_id },
+            JobOp::Delete { owner_uid } => JobType::DeleteInbox {
+                inbox_id,
+                owner_uid: Some(*owner_uid),
+            },
         }
     }
 
     fn queue_limit(&self, state: &AppState) -> usize {
         match self {
             JobOp::Publish { .. } => state.config.queue_publish_rate_limit,
-            JobOp::Delete => state.config.queue_delete_rate_limit,
+            JobOp::Delete { .. } => state.config.queue_delete_rate_limit,
         }
     }
 }
@@ -261,7 +272,7 @@ async fn start_job_inner(
                 .publish_start(&inbox_id, &job_id)
                 .await
         }
-        JobOp::Delete => state.barbican_client.delete_start(&inbox_id, &job_id).await,
+        JobOp::Delete { .. } => state.barbican_client.delete_start(&inbox_id, &job_id).await,
     };
     if let Err(e) = start_result {
         if is_definite_rejection(&e) {

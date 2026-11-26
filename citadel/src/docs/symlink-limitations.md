@@ -25,8 +25,8 @@ The implementation is **Linux-only by design**:
   via `std::os::unix::fs::MetadataExt` (`dev_ino`).
 - External detection's device comparison uses `st_dev` (see
   [Bind Mount Detection](#bind-mount-detection)).
-- Inbox locking is `chmod 555` (Unix permissions); the non-Unix code path
-  degrades to a no-op lock.
+- Taking ownership of the inbox (`storage::ownership`) uses Unix
+  ownership (`lchown`) and modes; it has no non-Unix equivalent.
 - `statvfs` (disk space check) is a Unix call (`nix::sys::statvfs`); on
   non-Unix platforms the check is skipped.
 
@@ -88,9 +88,10 @@ nesting.
 
 Time-of-check-to-time-of-use gaps exist by nature: the scan checks a path,
 and a worker later opens it. Submitters write directly on the filesystem and
-own their files, so they can change the inbox while a transfer runs (the
-chmod-555 lock covers only the top-level directory, and an owner can undo
-it).
+own their files while the inbox is open. Before the scan, the job takes
+ownership of the whole inbox (architecture decision 23), after which the
+user cannot change it, except through a file descriptor opened for writing
+before the take-over.
 
 **Closed (REVIEW.md rev. 2, B20):** the copy reads only the file the scan
 approved. The scan records each file's `(device, inode)`; the worker opens
@@ -191,5 +192,5 @@ deleted. But the *content boundary* of the inbox is gone. **Default is
   counter treats them as two references to the same inode.
 - **Inode reuse**: `(dev, ino)` tracking is per-transfer; an inode recycled
   *during* the transfer (file deleted + recreated) could in theory collide
-  with an earlier identity. This would require modification under the
-  chmod lock (accepted risk, see TOCTOU).
+  with an earlier identity. This would require modification after the
+  take-over, which only root can do (accepted risk, see TOCTOU).

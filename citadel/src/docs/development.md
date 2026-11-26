@@ -282,8 +282,9 @@ The suite builds real inbox/warehouse trees in `tempfile::TempDir`s and
 exercises the full `storage::transfer::transfer_files` path. When adding a
 scenario:
 
-1. Build the fixture tree **before** calling `transfer_files` (the inbox is
-   locked chmod 555 at start — you cannot add symlinks mid-run).
+1. Build the fixture tree **before** calling `transfer_files` (in
+   production the job takes ownership of the inbox first, so the user can
+   no longer change it mid-run; see `storage::ownership`).
 2. Create symlinks with `std::os::unix::fs::symlink` (relative targets are
    fine and more realistic).
 3. Override only the config knobs under test via `cfg.inbox.*` (the

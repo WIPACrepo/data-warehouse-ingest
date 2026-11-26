@@ -43,6 +43,57 @@ pub enum ConfigError {
     InvalidValue(String, String),
 }
 
+/// Whether inboxes are owned by their users on the storage
+/// (`CITADEL_INBOX_OWNERSHIP`, DESIGN_GOALS F11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxOwnership {
+    /// Inbox directories are owned by their user; jobs take ownership of an
+    /// inbox before publishing or deleting it. The default, and the only
+    /// value allowed in production mode.
+    Enforce,
+    /// No ownership changes: directories stay owned by the service account
+    /// and jobs skip the take-over. Testing mode (`CI_TESTING`) only, for
+    /// development and CI without privileges.
+    Off,
+}
+
+impl InboxOwnership {
+    /// The value used in `CITADEL_INBOX_OWNERSHIP`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Enforce => "enforce",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Parse `CITADEL_INBOX_OWNERSHIP`; `off` only in testing mode.
+pub fn parse_inbox_ownership(val: &str, testing_mode: bool) -> Result<InboxOwnership, ConfigError> {
+    let invalid = |why: &str| {
+        Err(ConfigError::InvalidValue(
+            "CITADEL_INBOX_OWNERSHIP".to_string(),
+            format!("'{val}': {why}"),
+        ))
+    };
+    match val.trim().to_ascii_lowercase().as_str() {
+        "enforce" => Ok(InboxOwnership::Enforce),
+        "off" if testing_mode => Ok(InboxOwnership::Off),
+        "off" => invalid("'off' is only allowed in testing mode (CI_TESTING)"),
+        _ => invalid("expected 'enforce' or 'off'"),
+    }
+}
+
+/// Parse a service uid/gid: a number, not 0 (root must not own the data).
+pub fn parse_service_id(name: &str, val: &str) -> Result<u32, ConfigError> {
+    match val.trim().parse::<u32>() {
+        Ok(id) if id > 0 => Ok(id),
+        _ => Err(ConfigError::InvalidValue(
+            name.to_string(),
+            format!("'{val}' must be a non-zero numeric id"),
+        )),
+    }
+}
+
 /// Job executor type
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobExecutorType {
@@ -120,6 +171,17 @@ pub struct CitadelConfig {
     // Warehouse protection
     pub protected_base_path: PathBuf,
 
+    // Inbox ownership (DESIGN_GOALS F11)
+    /// `CITADEL_INBOX_OWNERSHIP` (default `enforce`; `off` only in testing
+    /// mode).
+    pub inbox_ownership: InboxOwnership,
+    /// uid of Citadel's service account (`CITADEL_SERVICE_UID`, default
+    /// 1000): owns inboxes taken over by a job, the published data, and is
+    /// the job pods' `runAsUser`.
+    pub service_uid: u32,
+    /// gid of the service account (`CITADEL_SERVICE_GID`, default 1000).
+    pub service_gid: u32,
+
     // Barbican API coordination
     pub barbican_api_url: String,
     pub barbican_api_retry_max: u32,
@@ -192,6 +254,9 @@ impl Default for CitadelConfig {
             transfer_chunk_size_mb: 16,
             inbox: InboxConfig::default(),
             job_callback_secret_file: PathBuf::from("/etc/citadel/secrets/callback-secret"),
+            inbox_ownership: InboxOwnership::Enforce,
+            service_uid: 1000,
+            service_gid: 1000,
             barbican_api_url: "http://barbican:8080".to_string(),
             // Retries and timeout are sized so Citadel's worst case for one
             // Barbican call, (2 + 1) x 5 s + 1 s + 2 s backoff ~= 18 s, stays
@@ -304,6 +369,16 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_CALLBACK_SECRET_FILE") {
             config.job_callback_secret_file = PathBuf::from(val);
+        }
+        if let Ok(val) = std::env::var("CITADEL_INBOX_OWNERSHIP") {
+            config.inbox_ownership =
+                parse_inbox_ownership(&val, common::config::testing_mode_from_env())?;
+        }
+        if let Ok(val) = std::env::var("CITADEL_SERVICE_UID") {
+            config.service_uid = parse_service_id("CITADEL_SERVICE_UID", &val)?;
+        }
+        if let Ok(val) = std::env::var("CITADEL_SERVICE_GID") {
+            config.service_gid = parse_service_id("CITADEL_SERVICE_GID", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_URL") {
             config.barbican_api_url = val;
@@ -581,10 +656,31 @@ impl CitadelConfig {
     /// Citadel service itself.
     pub fn inbox_env_vars(&self) -> Vec<(String, String)> {
         let inbox = &self.inbox;
-        vec![
+        let mut vars = Vec::new();
+        // `off` is only accepted in testing mode, so a job told `off` must
+        // run in testing mode too, or its own config load would reject it.
+        if self.inbox_ownership == InboxOwnership::Off {
+            vars.push((
+                common::config::TESTING_MODE_VAR.to_string(),
+                "1".to_string(),
+            ));
+        }
+        vars.extend([
             (
                 "CITADEL_PROTECTED_BASE_PATH".to_string(),
                 self.protected_base_path.to_string_lossy().to_string(),
+            ),
+            (
+                "CITADEL_INBOX_OWNERSHIP".to_string(),
+                self.inbox_ownership.as_str().to_string(),
+            ),
+            (
+                "CITADEL_SERVICE_UID".to_string(),
+                self.service_uid.to_string(),
+            ),
+            (
+                "CITADEL_SERVICE_GID".to_string(),
+                self.service_gid.to_string(),
             ),
             (
                 "CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS".to_string(),
@@ -641,7 +737,8 @@ impl CitadelConfig {
                 "CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN".to_string(),
                 inbox.pre_transfer_integrity_scan.to_string(),
             ),
-        ]
+        ]);
+        vars
     }
 }
 

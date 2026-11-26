@@ -285,7 +285,8 @@ START
 Validate warehouse path          // must stay inside CITADEL_PROTECTED_BASE_PATH
   │
   ▼
-Lock inbox (chmod 555)           // InboxLock::lock — RAII restore on drop
+(Before this pipeline starts, the job's init container has taken
+ ownership of the inbox and the job has made it 0700/0600 — decision 23.)
   │
   ▼
 Pre-transfer integrity scan?     // optional read-only security walk (fail fast)
@@ -535,7 +536,7 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 ### 20. Failed Runs Are Final; Cluster-Stopped Pods Are Rerun
 
-**Decision**: Kubernetes jobs use `backoffLimit: 0` and a `podFailurePolicy`: `Ignore` pods with the `DisruptionTarget` condition (eviction including node drains, preemption, taint eviction, pod GC after node loss), so a replacement pod continues the job; `FailJob` on any non-zero exit of `citadel-job`. On SIGTERM without success the job reports `interrupted`, which is not final: Citadel records an `interrupted` entry and leaves the job `running` (or ends it `cancelled` if it was `cancelling`). The fourth interruption (`MAX_INTERRUPTIONS = 3`) removes the Job and fails it with `too_many_interruptions`. Every run is safe to repeat: the atomic transfer removes stale temp dirs and uses a commit marker (`{leaf}.citadel-commit`) to finish an interrupted cleanup instead of copying again; delete treats a missing inbox as done; the inbox lock does not "restore" a read-only mode left by a stopped run. Requires Kubernetes >= 1.26 and `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
+**Decision**: Kubernetes jobs use `backoffLimit: 0` and a `podFailurePolicy`: `Ignore` pods with the `DisruptionTarget` condition (eviction including node drains, preemption, taint eviction, pod GC after node loss), so a replacement pod continues the job; `FailJob` on any non-zero exit of `citadel-job`. On SIGTERM without success the job reports `interrupted`, which is not final: Citadel records an `interrupted` entry and leaves the job `running` (or ends it `cancelled` if it was `cancelling`). The fourth interruption (`MAX_INTERRUPTIONS = 3`) removes the Job and fails it with `too_many_interruptions`. Every run is safe to repeat: the atomic transfer removes stale temp dirs and uses a commit marker (`{leaf}.citadel-commit`) to finish an interrupted cleanup instead of copying again; delete treats a missing inbox as done; taking ownership of the inbox accepts entries already owned by the service account, so it is repeatable too (decision 23). Requires Kubernetes >= 1.26 and `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
 **Rationale** (REVIEW.md rev. 2, B16): with `backoffLimit: 1`, a pod that exited 1 after reporting `failed` was run again, repeating a publish or delete that Barbican already considered failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
 
@@ -563,6 +564,68 @@ The full decision ledger lives in [Implementation Status](#implementation-status
 
 ---
 
+### 23. Inbox Ownership on the Storage: Take Ownership Before Work
+
+**Decision** (DESIGN_GOALS F11): an inbox directory is owned by its user
+(`InboxDB.owner.uid:gid`, from Barbican) while it is open. Before a publish
+or delete does anything, the job **takes ownership** of the whole inbox
+tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
+
+- An **init container** (`citadel-job take-ownership`) does it, as uid 0
+  with only `CAP_CHOWN` and `CAP_DAC_READ_SEARCH` (list the user's `0700`
+  directories; read only). It has no callback secret, no MongoDB settings,
+  and only the inbox volume and a shared `emptyDir`. It always exits 0 and
+  writes its verdict to `/run/citadel/ownership.json`.
+- The **main container** keeps its old privileges (service uid, no
+  capabilities). It reads the report; a failed or missing report fails the
+  job with the report's code, sent in the callback (`result.error`) and
+  forwarded to Barbican as the inbox's failure code. Otherwise it makes
+  directories `0700` and files `0600` (as the owner, no capability needed)
+  and starts the transfer or delete.
+- The walk is top-down and **chowns each directory before listing it**, so
+  the user cannot add, remove or rename anything the walk has reached.
+  Symlinks are `lchown`ed, never followed.
+- **Publish is strict**: an entry owned by anyone but the inbox owner or the
+  service account (`foreign_owner`), a non-directory with several hard links
+  (`hard_link`), or a FIFO/socket/device (`special_file`) fails the publish.
+  **Delete is lenient**: it takes over every directory (needed to remove
+  their entries) and leaves such entries alone, since unlinking them only
+  needs the directory.
+- Entries already owned by the service account pass, so a rerun (decision
+  20) continues where the stopped pod was.
+- The job records the owner's uid at creation (`JobType.owner_uid`), passed
+  as `INBOX_OWNER_UID`.
+- `CITADEL_INBOX_OWNERSHIP=off` skips all of it (and leaves directories
+  service-owned); allowed only in testing mode.
+
+**Rationale**:
+
+- *Closes the in-place change gap*: the user could previously rewrite an
+  approved file during the copy, because they owned it; the `chmod 555`
+  lock on the top directory did not stop them. After the take-over they
+  own nothing in the inbox. Only a file descriptor opened for writing
+  before the take-over survives (accepted residual risk).
+- *One mechanism*: the `InboxLock` (`chmod 555`) is removed.
+- *Smallest privilege*: Kubernetes cannot give a non-root process a
+  capability (no ambient capabilities), so the privileged step is a
+  separate, short-lived container rather than the whole job running as root
+  or a privilege drop inside one process. Published files stay owned by the
+  service account.
+- *Foreign owners and hard links* are the two ways an uploader could make
+  the walk take over a file that is not theirs. Chowning such a file would
+  hand another user's data to the service account (and publish it).
+- *Verdict in a file, exit 0*: the main container reports the code through
+  the normal callback; a failing init container would only show up as a
+  failed pod.
+
+**Requirements**: storage whose clients may chown (CephFS; NFS only without
+`root_squash`, which is not supported). Job pods no longer set `fsGroup`:
+the kubelet would recursively change the group of the users' files on every
+pod start.
+
+**Not covered**: data a user wrote through a file descriptor opened before
+the take-over and still open; a root-level actor.
+
 ## Implementation Status
 
 The source tree implements the full core framework plus the recursive,
@@ -582,7 +645,8 @@ today.
 - Job model (`JobDB`); per-type in-flight quota (`count_in_flight_jobs`, 429 when saturated — D8)
 - Barbican client (`InboxTransitioner`) with exponential-backoff retry, 409 conflict handling, and a circuit breaker (30 s cooldown, then a single half-open test call)
 - Storage manager with path traversal validation
-- **Recursive file transfer engine**: chmod-555 lock, recursive tree walk with
+- **Inbox take-over** before every publish/delete (init container, decision 23)
+- **Recursive file transfer engine**: recursive tree walk with
   symlink loop detection (active-chain `(dev, ino)`), multi-layer external
   symlink validation, TOCTOU-safe chain resolution, producer/consumer
   pipeline over a bounded channel, parallel chunked copy, SHA-512 verify,

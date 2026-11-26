@@ -3,7 +3,7 @@
 //! Spawns local processes instead of Kubernetes Jobs.
 //! Tracks running processes for cancellation.
 
-use crate::config::CitadelConfig;
+use crate::config::{CitadelConfig, InboxOwnership};
 use crate::error::Result;
 use crate::jobs::executor::JobExecutor;
 use crate::jobs::types::{ExecutorJobState, JobStatus};
@@ -55,6 +55,39 @@ impl MockExecutor {
         }
 
         None
+    }
+
+    /// The init-container step of a Kubernetes job pod, run locally
+    /// (DESIGN_GOALS F11): `citadel-job take-ownership`, waited for, with
+    /// its report in the temp directory. Returns the report path for the
+    /// main run, which checks it (a failed or missing report fails the job
+    /// with its code). Taking ownership needs `CAP_CHOWN`, so outside root
+    /// this only works with `CITADEL_INBOX_OWNERSHIP=off` (testing mode),
+    /// which skips it.
+    async fn take_ownership(
+        &self,
+        binary: &std::path::Path,
+        job: &JobDB,
+        env: &[(String, String)],
+    ) -> String {
+        let report = std::env::temp_dir().join(format!("citadel-ownership-{}.json", job.job_id));
+        let _ = std::fs::remove_file(&report);
+        let report = report.to_string_lossy().to_string();
+        match tokio::process::Command::new(binary)
+            .arg("take-ownership")
+            .envs(env.iter().cloned())
+            .env("CITADEL_OWNERSHIP_REPORT", &report)
+            .status()
+            .await
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => warn!(
+                "take-ownership for job {} exited with {}",
+                job.job_id, status
+            ),
+            Err(e) => warn!("Cannot run take-ownership for job {}: {}", job.job_id, e),
+        }
+        report
     }
 
     /// Build environment variables for the job process
@@ -140,6 +173,15 @@ impl JobExecutor for MockExecutor {
 
         // Try to spawn the binary
         let binary_path = self.get_job_binary();
+        let mut env_vars = env_vars;
+        if let Some(ref path) = binary_path
+            && self.config.inbox_ownership == InboxOwnership::Enforce
+        {
+            env_vars.push((
+                "CITADEL_OWNERSHIP_REPORT".to_string(),
+                self.take_ownership(path, job, &env_vars).await,
+            ));
+        }
         let _spawn_result = if let Some(ref path) = binary_path {
             match tokio::process::Command::new(path)
                 .envs(env_vars.clone())
@@ -323,6 +365,7 @@ mod tests {
                 notify_catalog: true,
                 notify_lta: true,
                 warehouse_path: "/exp/run1".to_string(),
+                owner_uid: Some(5000),
             },
             "mock",
         );
@@ -377,7 +420,10 @@ mod tests {
         let job = JobDB::new(
             "del".to_string(),
             inbox_id,
-            crate::jobs::types::JobType::DeleteInbox { inbox_id },
+            crate::jobs::types::JobType::DeleteInbox {
+                inbox_id,
+                owner_uid: Some(5000),
+            },
             "mock",
         );
         let env: HashMap<String, String> =
@@ -401,6 +447,7 @@ mod tests {
                     notify_catalog: true,
                     notify_lta: true,
                     warehouse_path: bad.to_string(),
+                    owner_uid: Some(5000),
                 },
                 "mock",
             );
@@ -427,7 +474,10 @@ mod tests {
         let job = JobDB::new(
             "cancel-me".to_string(),
             inbox_id,
-            crate::jobs::types::JobType::DeleteInbox { inbox_id },
+            crate::jobs::types::JobType::DeleteInbox {
+                inbox_id,
+                owner_uid: Some(5000),
+            },
             "mock",
         );
         executor.submit(&job).await.unwrap();
