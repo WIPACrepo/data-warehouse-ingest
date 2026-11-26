@@ -11,6 +11,12 @@ path = "src/main.rs"
 name = "citadel-job"
 path = "src/job_main.rs"
 
+# Setuid-root helper that chowns a new inbox directory to its user
+# (storage::mkinbox, DESIGN_GOALS F11).
+[[bin]]
+name = "citadel-mkinbox"
+path = "src/mkinbox_main.rs"
+
 [dependencies]
 async-trait = { workspace = true }
 axum = { workspace = true }

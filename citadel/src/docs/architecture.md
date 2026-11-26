@@ -109,7 +109,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 4. Handler reads inbox metadata directly from MongoDB
 5. Handler validates the inbox has no `inbox_path` yet
 6. Handler calls Barbican `create_start` (inbox → `creating`); from here on the work runs in a detached task (D-B1.3). A definite rejection is returned unchanged; an ambiguous failure is compensated with `create_failure`
-7. `StorageManager::create_inbox` creates the physical directory
+7. `StorageManager::create_inbox` creates the physical directory (`0700`) and, with ownership enforced, runs the setuid helper `citadel-mkinbox` to give it to the inbox owner (decision 24)
 8. Handler calls Barbican `create_complete`; if step 7 or 8 fails it compensates with `create_failure` (see [Barbican Integration](barbican-integration.md#compensation))
 9. Handler returns `201 Created` with the `inbox_id` and `inbox_path`
 
@@ -152,7 +152,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 
 ## Binaries
 
-Both binaries are built from the same `citadel` crate (see [`Cargo.toml`](../Cargo.toml)).
+All three binaries are built from the same `citadel` crate (see [`Cargo.toml`](../Cargo.toml)).
 
 ### `citadel` — HTTP Service
 
@@ -170,6 +170,13 @@ Both binaries are built from the same `citadel` crate (see [`Cargo.toml`](../Car
 - Sends progress reports and a completion callback to the Citadel API (`CITADEL_CALLBACK_URL`), minting a fresh timestamp + nonce for every send attempt
 - Exits `0` on success, `1` on failure
 - In production runs as a Kubernetes Job; in development it can be run directly or by the mock executor
+- `citadel-job take-ownership`: the job pod's init container; takes the inbox over for the service account and writes a report for the main run (decision 23)
+
+### `citadel-mkinbox` — Setuid Helper
+
+- `citadel-mkinbox <inbox-id-hex> <uid> <gid>` (`src/mkinbox_main.rs`, logic in `storage::mkinbox`)
+- Installed setuid root; the Citadel service runs it to give a new inbox directory to its user (decision 24)
+- Reads only `/etc/citadel/mkinbox.conf` (root-owned); no environment
 
 ---
 
@@ -625,6 +632,47 @@ pod start.
 
 **Not covered**: data a user wrote through a file descriptor opened before
 the take-over and still open; a root-level actor.
+
+### 24. A Setuid Helper Gives New Inboxes to Their Users
+
+**Decision** (DESIGN_GOALS F11): the Citadel service runs as its
+unprivileged service account. To make a new inbox directory the user's, it
+creates `{inbox_base}/{id}` itself (mode `0700`) and runs
+`citadel-mkinbox <id> <uid> <gid>`, a small binary installed **setuid
+root** (`storage::mkinbox`), which chowns that one directory. The helper:
+
+- reads the inbox base only from the root-owned, not group/other-writable
+  `/etc/citadel/mkinbox.conf` (fixed in code; no environment, no argument);
+- accepts only a 24-hex-character id and ids of at least `min_id`;
+- runs only for the owner of the inbox base (the service account);
+- opens the entry `O_PATH | O_NOFOLLOW`, requires a directory owned by the
+  caller (new) or already by the target (retry), and chowns that
+  descriptor (`AT_EMPTY_PATH`);
+- needs only `CAP_CHOWN` (the Citadel pod's bounding set keeps nothing
+  else).
+
+Citadel checks at startup (production, ownership enforced) that the helper
+is root-owned with the setuid bit and that its config names
+`CITADEL_INBOX_BASE_PATH`.
+
+**Options considered** (the user favoured 3 or 4; 3 was the least work):
+
+| Option | How | Pros | Cons |
+|--------|-----|------|------|
+| 1. POSIX ACL | Citadel owns the directory (`0700`) and grants the user `rwx` with an access + default ACL | No privilege at all; fast; the user cannot change the top directory | Needs ACL support on the storage; mask semantics are subtle; the user does not own the top directory |
+| 2. Create as a job | A `create` job whose init container does mkdir + chown | Citadel stays fully unprivileged; reuses job tracking, callback and poller | Pod scheduling latency (seconds); create becomes asynchronous with new callback/poller cases; most code |
+| **3. Setuid helper** (chosen) | This decision | Small, fast, no new protocol or process to run | Citadel needs `allowPrivilegeEscalation: true`; a setuid binary in the image is attack surface (hence the checks above) |
+| 4. Privileged sidecar | A root container with `CHOWN` answering requests on a Unix socket in a shared `emptyDir` | Main process keeps `no_new_privs`; fast | Another process to deploy and monitor; an IPC protocol to design and secure |
+
+**Consequences**: the Citadel pod runs with `runAsUser` = the service uid,
+`allowPrivilegeEscalation: true`, capabilities `drop: [ALL]`,
+`add: [CHOWN]` (for a non-root process `CHOWN` is not effective; it only
+keeps the capability in the bounding set for the setuid helper). The inbox
+base must be owned by the service uid with mode `0711` or `0755`, so users
+can reach their inbox and the helper can search the base. Job pods use the
+same image but run with `allowPrivilegeEscalation: false`, so the setuid
+bit has no effect there. Option 4 remains the way to drop
+`allowPrivilegeEscalation` from Citadel later.
 
 ## Implementation Status
 

@@ -195,6 +195,24 @@ The main container stays unprivileged and only continues with a
 successful report. Job pods have no `fsGroup` (the kubelet would chgrp the
 users' files recursively).
 
+## Inbox Creation Helper (`citadel-mkinbox`)
+
+The only setuid binary in the image (architecture decision 24). It must
+not let a compromised Citadel process hand out directories it should not:
+
+| Threat | Control |
+|--------|---------|
+| Chown something outside the inbox base (e.g. the protected warehouse) | Base read only from root-owned `/etc/citadel/mkinbox.conf` (must not be group/other-writable); no environment, no path argument |
+| Path tricks in the id (`..`, `/`) | Id must be exactly 24 lowercase hex characters |
+| Hand a directory to root or a system account | uid and gid must be ≥ `min_id` (default 1000) |
+| Use by anyone but the service account | Caller's real uid must own the inbox base |
+| Swap the inbox for a symlink or another file between checks | Opened once with `O_PATH | O_NOFOLLOW`; `fstat` and `fchownat(AT_EMPTY_PATH)` act on that descriptor; only directories (cannot be hard links) |
+| Take over another user's inbox | Entry must be owned by the caller (new) or already by the target (retry, no-op) |
+| Broader privilege | Needs only `CAP_CHOWN`, which is all the Citadel pod's bounding set keeps |
+
+Exit codes: 0 done, 2 usage, 3 configuration, 4 refused, 5 I/O; the
+message goes to stderr and into Citadel's create error.
+
 ## Job Callback Replay Protection
 
 The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/callback` (terminal result) and `POST /api/v1/job/progress` (periodic counts). Both routes accept two credentials (D11, [`middleware/job_auth.rs`](../middleware/job_auth.rs)): a Bearer JWT with Citadel `admin` (manual operator action; the JWT signature and `exp` are its replay protection, and the caller's `sub` is logged), or — with **no** `Authorization` header — the worker credentials below. A present `Authorization` header is authoritative: an invalid (`401`) or non-admin (`403`) token is rejected even if a valid `X-Callback-Secret` accompanies it, so a leaked low-privilege JWT cannot be combined with the secret. On the worker path, both routes are protected against replay by the same checks in [`handlers/job_callback.rs`](../handlers/job_callback.rs) (`timestamp` and `nonce` are mandatory there; missing → `401 auth_error`):

@@ -2,6 +2,7 @@
 
 pub mod checksum;
 pub mod manager;
+pub mod mkinbox;
 pub mod ownership;
 pub mod progress;
 pub mod transfer;

@@ -15,6 +15,8 @@ mod job_start_tests;
 #[cfg(test)]
 mod metadata_poll_tests;
 #[cfg(all(test, unix))]
+mod mkinbox_tests;
+#[cfg(all(test, unix))]
 mod ownership_tests;
 #[cfg(all(test, unix))]
 mod rerun_tests;
@@ -224,12 +226,77 @@ mod storage_manager_tests {
         let manager = fixture.storage_manager();
 
         let inbox_id = ObjectId::new();
-        let result = manager.create_inbox(&inbox_id).await;
+        let result = manager
+            .create_inbox(&inbox_id, &common::test_utils::test_owner())
+            .await;
 
         assert!(result.is_ok());
         let path = result.unwrap();
         assert!(path.exists());
         assert!(path.is_dir());
+        // Private until given to the owner; created again on a retry.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert_eq!(
+            manager
+                .create_inbox(&inbox_id, &common::test_utils::test_owner())
+                .await
+                .unwrap(),
+            path
+        );
+    }
+
+    /// F11: with ownership enforced, create runs the setuid helper with
+    /// `<id> <uid> <gid>` and no environment; a helper failure (with its
+    /// stderr) fails the create.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_create_inbox_runs_mkinbox_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = TestFixture::new();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let helper = dir.path().join("fake-mkinbox");
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\necho \"$@ env=$(env | wc -l)\" > {}\n[ \"$3\" = 6000 ] && {{ echo nope >&2; exit 4; }}\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = crate::config::CitadelConfig {
+            inbox_ownership: crate::config::InboxOwnership::Enforce,
+            mkinbox_path: helper,
+            ..fixture.config.clone()
+        };
+        let manager = crate::storage::manager::StorageManager::new(&config);
+
+        let inbox_id = ObjectId::new();
+        let owner = common::InboxOwner {
+            username: "alice".into(),
+            uid: 5001,
+            gid: 5002,
+        };
+        manager.create_inbox(&inbox_id, &owner).await.unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.starts_with(&format!("{} 5001 5002", inbox_id.to_hex())),
+            "{logged}"
+        );
+        // `env | wc -l` in an empty environment prints a handful of
+        // shell-provided variables at most (PWD etc.), never ours.
+        let env_count: usize = logged.trim().rsplit('=').next().unwrap().parse().unwrap();
+        assert!(env_count < 5, "{logged}");
+
+        let refused = common::InboxOwner { gid: 6000, ..owner };
+        let err = manager.create_inbox(&inbox_id, &refused).await.unwrap_err();
+        assert!(err.to_string().contains("nope"), "{err}");
     }
 
     #[tokio::test]
@@ -238,7 +305,10 @@ mod storage_manager_tests {
         let manager = fixture.storage_manager();
 
         let inbox_id = ObjectId::new();
-        let path = manager.create_inbox(&inbox_id).await.unwrap();
+        let path = manager
+            .create_inbox(&inbox_id, &common::test_utils::test_owner())
+            .await
+            .unwrap();
 
         // Write a file
         std::fs::write(path.join("data.txt"), "test").unwrap();

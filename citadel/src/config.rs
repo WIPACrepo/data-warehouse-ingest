@@ -181,6 +181,10 @@ pub struct CitadelConfig {
     pub service_uid: u32,
     /// gid of the service account (`CITADEL_SERVICE_GID`, default 1000).
     pub service_gid: u32,
+    /// The setuid helper that chowns a new inbox to its owner
+    /// (`CITADEL_MKINBOX_PATH`, default `/usr/local/bin/citadel-mkinbox`;
+    /// `storage::mkinbox`). Used only with ownership enforced.
+    pub mkinbox_path: PathBuf,
 
     // Barbican API coordination
     pub barbican_api_url: String,
@@ -257,6 +261,7 @@ impl Default for CitadelConfig {
             inbox_ownership: InboxOwnership::Enforce,
             service_uid: 1000,
             service_gid: 1000,
+            mkinbox_path: PathBuf::from("/usr/local/bin/citadel-mkinbox"),
             barbican_api_url: "http://barbican:8080".to_string(),
             // Retries and timeout are sized so Citadel's worst case for one
             // Barbican call, (2 + 1) x 5 s + 1 s + 2 s backoff ~= 18 s, stays
@@ -379,6 +384,9 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_SERVICE_GID") {
             config.service_gid = parse_service_id("CITADEL_SERVICE_GID", &val)?;
+        }
+        if let Ok(val) = std::env::var("CITADEL_MKINBOX_PATH") {
+            config.mkinbox_path = PathBuf::from(val);
         }
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_URL") {
             config.barbican_api_url = val;
@@ -646,6 +654,23 @@ impl CitadelConfig {
             }
         }
         Ok(())
+    }
+
+    /// With ownership enforced, the create path needs the setuid helper and
+    /// its root-owned configuration for this inbox base
+    /// (`storage::mkinbox::check_installation`). Called by the service at
+    /// startup (main.rs), so a broken image or deployment fails the deploy,
+    /// not every create.
+    pub fn validate_inbox_ownership(&self) -> Result<(), ConfigError> {
+        if self.inbox_ownership != InboxOwnership::Enforce {
+            return Ok(());
+        }
+        crate::storage::mkinbox::check_installation(
+            &self.mkinbox_path,
+            std::path::Path::new(crate::storage::mkinbox::CONFIG_PATH),
+            &self.inbox_base_path,
+        )
+        .map_err(|reason| ConfigError::InvalidValue("CITADEL_MKINBOX_PATH".to_string(), reason))
     }
 
     /// Environment variables that carry the warehouse base path and inbox

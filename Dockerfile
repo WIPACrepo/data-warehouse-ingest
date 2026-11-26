@@ -19,6 +19,14 @@ RUN python3 -c 'import tomllib;[print(m) for m in tomllib.load(open("Cargo.toml"
     echo "BUILDING TARGETS:" && cat .build-objs && \
     cat .build-objs | xargs -I{} cargo install -j 4 --path {}
 
+# citadel-mkinbox is installed setuid root (DESIGN_GOALS F11, Citadel
+# decision 24): the Citadel service runs unprivileged and uses it only to
+# chown a new inbox directory to its user. It reads its settings from the
+# root-owned /etc/citadel/mkinbox.conf, never from its caller. Job pods run
+# with allowPrivilegeEscalation=false, where the setuid bit has no effect.
+RUN chown root:root /usr/local/cargo/bin/citadel-mkinbox && \
+    chmod 4755 /usr/local/cargo/bin/citadel-mkinbox
+
 # Stage 2: Runtime (Minimal glibc environment)
 FROM gcr.io/distroless/cc-debian13
 # Copy everything from the standard cargo bin directory

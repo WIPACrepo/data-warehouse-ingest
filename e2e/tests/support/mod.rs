@@ -154,6 +154,8 @@ impl Harness {
             barbican_api_timeout_secs: 5,
             queue_publish_rate_limit: opts.publish_queue_limit,
             queue_delete_rate_limit: opts.delete_queue_limit,
+            // Directories stay the test user's (no chown without privilege).
+            inbox_ownership: citadel::config::InboxOwnership::Off,
             ..citadel::config::CitadelConfig::default()
         };
         std::fs::create_dir_all(&c_config.inbox_base_path).unwrap();

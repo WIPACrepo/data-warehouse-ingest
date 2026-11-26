@@ -55,7 +55,7 @@ pub async fn create_inbox(
 
     // Barbican create/start → directory → create/complete, in a task that
     // survives a client disconnect (D-B1.3).
-    run_detached(create_steps(state, object_id, inbox_id)).await
+    run_detached(create_steps(state, object_id, inbox_id, inbox.owner)).await
 }
 
 /// The state-changing part of create. Runs detached; see `job_start.rs`.
@@ -63,6 +63,7 @@ async fn create_steps(
     state: AppState,
     object_id: ObjectId,
     inbox_id: String,
+    owner: common::InboxOwner,
 ) -> Result<(StatusCode, Json<CreateStartedResponse>)> {
     // Create a job_id for tracking this create operation
     let job_id = uuid::Uuid::new_v4().to_string();
@@ -90,9 +91,10 @@ async fn create_steps(
         return Err(e);
     }
 
-    // Create inbox directory. On failure, move the inbox out of `creating`
-    // (compensate) and return the original error.
-    let inbox_path = match state.storage_manager.create_inbox(&object_id).await {
+    // Create the inbox directory and give it to the owner (F11). On
+    // failure, move the inbox out of `creating` (compensate) and return the
+    // original error.
+    let inbox_path = match state.storage_manager.create_inbox(&object_id, &owner).await {
         Ok(path) => path,
         Err(e) => {
             compensate(
@@ -109,7 +111,7 @@ async fn create_steps(
     };
 
     // Signal completion to Barbican. If that fails the directory stays
-    // (`create_dir_all` is idempotent, so a retried create reuses it) and the
+    // (creating it is idempotent, so a retried create reuses it) and the
     // inbox is moved to `failed`.
     if let Err(e) = state
         .barbican_client

@@ -303,6 +303,22 @@ over before it publishes or deletes it ([architecture decision 23](architecture.
 | `CITADEL_INBOX_OWNERSHIP` | `enforce` | `enforce` or `off`. `off` (no take-over; directories stay service-owned) is accepted only in testing mode (`CI_TESTING`); otherwise startup fails |
 | `CITADEL_SERVICE_UID` | `1000` | Service account uid: job pods' `runAsUser`, owner of taken-over inboxes and published data. Non-zero |
 | `CITADEL_SERVICE_GID` | `1000` | Service account gid (`runAsGroup`). Non-zero |
+| `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` | Setuid helper that gives a new inbox to its owner ([decision 24](architecture.md#24-a-setuid-helper-gives-new-inboxes-to-their-users)); with `enforce`, startup fails unless it is root-owned with the setuid bit |
+
+**`/etc/citadel/mkinbox.conf`** (fixed path; mount a ConfigMap there,
+read-only, so it is root-owned and not writable): the helper's own
+settings. `inbox_base` must equal `CITADEL_INBOX_BASE_PATH` (checked at
+startup).
+
+```text
+inbox_base = /srv/inboxes
+min_id = 1000
+```
+
+**Citadel pod** (with `enforce`): `runAsUser`/`runAsGroup` = the service
+ids, `allowPrivilegeEscalation: true` (setuid needs it), capabilities
+`drop: [ALL]`, `add: [CHOWN]`. The inbox base directory: owned by the
+service uid, mode `0711` (or `0755`).
 
 Passed to jobs (both containers) with the inbox settings, plus
 `INBOX_OWNER_UID` (the owner's uid recorded on the job) and
@@ -591,6 +607,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_TRANSFER_CHUNK_SIZE_MB` | `16` |
 | `CITADEL_INBOX_OWNERSHIP` | `enforce` (`off`: testing mode only) |
 | `CITADEL_SERVICE_UID` / `CITADEL_SERVICE_GID` | `1000` / `1000` |
+| `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` |
 | `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` | `false` |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` |

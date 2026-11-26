@@ -45,6 +45,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         error!("Invalid job storage configuration: {}", e);
         e
     })?;
+    // Inbox ownership (F11): the setuid helper and its configuration.
+    config.validate_inbox_ownership().map_err(|e| {
+        error!("Inbox ownership cannot be enforced: {}", e);
+        e
+    })?;
+    info!("Inbox ownership: {}", config.inbox_ownership.as_str());
 
     info!("Starting Citadel service");
     info!("Bind address: {}", config.bind_address);

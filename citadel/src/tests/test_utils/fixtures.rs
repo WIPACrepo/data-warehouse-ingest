@@ -45,6 +45,8 @@ impl TestFixture {
             mongodb_uri: "mongodb://localhost:27017".to_string(),
             mongodb_database: "citadel_test".to_string(),
             barbican_api_url: "http://localhost:9999".to_string(),
+            // Unprivileged tests cannot chown; ownership tests opt in.
+            inbox_ownership: crate::config::InboxOwnership::Off,
             ..CitadelConfig::default()
         };
 

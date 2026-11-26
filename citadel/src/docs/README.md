@@ -120,6 +120,7 @@ citadel/src/
 │   ├── manager.rs       # create_inbox, delete_inbox, transfer_files, validate_path
 │   ├── transfer.rs      # copy-verify-delete transfer engine
 │   ├── ownership.rs     # take ownership of an inbox before publish/delete (F11)
+│   ├── mkinbox.rs       # citadel-mkinbox setuid helper: give a new inbox to its user (F11)
 │   ├── checksum.rs      # SHA-512 checksum utilities
 │   └── progress.rs      # ProgressTracker: wired into citadel-job + submitted through Citadel (P4.1)
 ├── integrations/
