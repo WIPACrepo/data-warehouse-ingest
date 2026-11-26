@@ -163,7 +163,11 @@ impl ServiceTokenSource {
 #[derive(Debug)]
 struct CachedToken {
     token: String,
+    /// When to start refreshing (a margin before expiry).
     refresh_at: Instant,
+    /// When the token stops being valid. Between `refresh_at` and this, the
+    /// token is still used while one caller refreshes it (B25).
+    expires_at: Instant,
 }
 
 /// Successful client-credentials response (the fields we use).
@@ -177,8 +181,11 @@ struct TokenResponse {
 pub struct ServiceTokenProvider {
     source: ServiceTokenSource,
     client: reqwest::Client,
-    /// Held across a refresh so concurrent callers trigger a single fetch.
+    /// The cached token. Held only to read or replace it, never across a
+    /// fetch.
     cache: Mutex<Option<CachedToken>>,
+    /// Held across a fetch: one fetch at a time.
+    refresh_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for ServiceTokenProvider {
@@ -199,6 +206,7 @@ impl ServiceTokenProvider {
                 .build()
                 .unwrap_or_default(),
             cache: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
         }
     }
 
@@ -206,18 +214,59 @@ impl ServiceTokenProvider {
         &self.source
     }
 
-    /// A currently valid Bearer token (cached; refreshed near expiry).
+    /// A currently valid Bearer token (REVIEW.md rev. 2, B25).
+    ///
+    /// - Before `refresh_at`: the cached token.
+    /// - Between `refresh_at` and expiry: the cached token **immediately**;
+    ///   one caller (whoever gets the refresh lock without waiting) fetches a
+    ///   new one. If that fetch fails, the still-valid token is returned and
+    ///   the next call tries again.
+    /// - No token, or expired: callers wait for a single shared fetch.
+    ///
+    /// The lock used to be held across the HTTP request, so while Keycloak
+    /// was slow every call waited, although the cached token was still valid.
     pub async fn bearer(&self) -> Result<String, AuthError> {
-        let mut cache = self.cache.lock().await;
-        if let Some(cached) = cache.as_ref()
-            && Instant::now() < cached.refresh_at
+        let now = Instant::now();
+        let still_valid = {
+            let cache = self.cache.lock().await;
+            match cache.as_ref() {
+                Some(c) if now < c.refresh_at => return Ok(c.token.clone()),
+                Some(c) if now < c.expires_at => Some(c.token.clone()),
+                _ => None,
+            }
+        };
+
+        if let Some(valid) = still_valid {
+            // Refresh early, without making anyone else wait.
+            if let Ok(_refreshing) = self.refresh_lock.try_lock() {
+                match self.fetch().await {
+                    Ok(fresh) => return Ok(self.store(fresh).await),
+                    Err(e) => {
+                        warn!("Early service-token refresh failed; using the current token: {e}")
+                    }
+                }
+            }
+            return Ok(valid);
+        }
+
+        // No usable token: one fetch, shared by everyone waiting here.
+        let _refreshing = self.refresh_lock.lock().await;
         {
-            return Ok(cached.token.clone());
+            let cache = self.cache.lock().await;
+            if let Some(c) = cache.as_ref()
+                && Instant::now() < c.expires_at
+            {
+                return Ok(c.token.clone()); // fetched while we waited
+            }
         }
         let fresh = self.fetch().await?;
+        Ok(self.store(fresh).await)
+    }
+
+    async fn store(&self, fresh: CachedToken) -> String {
         let token = fresh.token.clone();
-        *cache = Some(fresh);
-        Ok(token)
+        *self.cache.lock().await = Some(fresh);
+        token
     }
 
     /// Drop the cached token so the next [`Self::bearer`] fetches a new one
@@ -257,9 +306,11 @@ impl ServiceTokenProvider {
                     AuthError::TokenRequestFailed(format!("invalid token response: {e}"))
                 })?;
                 info!(client_id = %client_id, expires_in = body.expires_in, "Obtained service token");
+                let lifetime = Duration::from_secs(body.expires_in);
                 Ok(CachedToken {
                     token: body.access_token,
-                    refresh_at: refresh_at(Duration::from_secs(body.expires_in)),
+                    refresh_at: refresh_at(lifetime),
+                    expires_at: Instant::now() + lifetime,
                 })
             }
             ServiceTokenSource::StaticFile(path) => {
@@ -273,18 +324,24 @@ impl ServiceTokenProvider {
                     })?
                     .trim()
                     .to_string();
-                let refresh_at = match unverified_expiry(&token) {
-                    Some(remaining) => refresh_at(remaining),
+                let (refresh_at, expires_at) = match unverified_expiry(&token) {
+                    Some(remaining) => (refresh_at(remaining), Instant::now() + remaining),
                     None => {
                         warn!(
                             "Service token in {} has no readable exp; re-reading every {}s",
                             path.display(),
                             STATIC_FALLBACK_TTL.as_secs()
                         );
-                        Instant::now() + STATIC_FALLBACK_TTL
+                        // Expiry unknown: do not use it past the re-read.
+                        let at = Instant::now() + STATIC_FALLBACK_TTL;
+                        (at, at)
                     }
                 };
-                Ok(CachedToken { token, refresh_at })
+                Ok(CachedToken {
+                    token,
+                    refresh_at,
+                    expires_at,
+                })
             }
         }
     }

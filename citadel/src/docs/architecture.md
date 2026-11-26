@@ -404,7 +404,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 5. Fail-Fast Barbican Coordination
 
-**Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `RETRY_MAX` consecutive failed calls the breaker fails calls fast for 30 s. See [Barbican Integration](barbican-integration.md#response-handling).
+**Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls the breaker fails calls fast for 30 s, then lets a single test call through (B25). See [Barbican Integration](barbican-integration.md#response-handling).
 
 **Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. Retrying a 4xx used to cost ~30 s and trip the breaker on harmless rejections (REVIEW.md B6), which then dropped terminal transitions and compensation calls.
 
@@ -580,7 +580,7 @@ today.
 - Compensation (`*_failure` + job `failed`) after post-start failures in create/publish/delete
 - MongoDB connectivity and `jobs` / `callback_nonces` collection helpers
 - Job model (`JobDB`); per-type in-flight quota (`count_in_flight_jobs`, 429 when saturated — D8)
-- Barbican client (`InboxTransitioner`) with exponential-backoff retry, 409 conflict handling, and a circuit breaker (30 s half-open)
+- Barbican client (`InboxTransitioner`) with exponential-backoff retry, 409 conflict handling, and a circuit breaker (30 s cooldown, then a single half-open test call)
 - Storage manager with path traversal validation
 - **Recursive file transfer engine**: chmod-555 lock, recursive tree walk with
   symlink loop detection (active-chain `(dev, ino)`), multi-layer external

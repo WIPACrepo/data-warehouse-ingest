@@ -15,7 +15,7 @@ use common::api::{
 use common::models::InboxDB;
 use mongodb::bson::oid::ObjectId;
 use std::sync::Arc;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 /// Trait abstracting the Barbican state-coordination endpoints.
 ///
@@ -113,8 +113,12 @@ pub struct BarbicanClient {
     client: reqwest::Client,
     /// Optional metrics handle (set via [`BarbicanClient::with_metrics`]).
     metrics: Option<Arc<crate::metrics::CitadelMetrics>>,
-    /// Circuit-breaker state (P4.4): `0 = closed`, `1 = open`.
+    /// Circuit-breaker state (P4.4): `0 = closed`, `1 = open`. After the
+    /// cooldown an open breaker is half-open: a single test call is let
+    /// through (`probe_in_flight`), the rest still fail fast (B25).
     breaker_open: std::sync::atomic::AtomicU8,
+    /// A half-open test call is running.
+    probe_in_flight: std::sync::atomic::AtomicBool,
     /// Consecutive `post_action` failures while closed.
     breaker_failures: std::sync::atomic::AtomicU32,
     /// When the breaker was tripped (used to auto half-open).
@@ -127,6 +131,31 @@ pub struct BarbicanClient {
     /// [`BarbicanClient::with_token_provider`]). `None` sends no
     /// `Authorization` header (local/mock setups only).
     token_provider: Option<Arc<common::ServiceTokenProvider>>,
+}
+
+/// Whether a call may go to Barbican (circuit breaker).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    /// Breaker closed.
+    Closed,
+    /// Breaker half-open: this call is the single test call.
+    Probe,
+    /// Breaker open: fail fast.
+    Rejected,
+}
+
+/// Releases the half-open test-call slot when the call ends, however it
+/// ends (also if the caller's future is dropped), so a lost test call can
+/// never keep the breaker open for good. The outcome itself is recorded by
+/// `record_success` / `record_rejection` / `record_failure`.
+struct ProbeGuard<'a>(&'a BarbicanClient);
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .probe_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[async_trait::async_trait]
@@ -454,6 +483,7 @@ impl BarbicanClient {
             config,
             metrics: None,
             breaker_open: std::sync::atomic::AtomicU8::new(0),
+            probe_in_flight: std::sync::atomic::AtomicBool::new(false),
             breaker_failures: std::sync::atomic::AtomicU32::new(0),
             breaker_opened_at: std::sync::Mutex::new(None),
             token_provider: None,
@@ -485,18 +515,36 @@ impl BarbicanClient {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn is_breaker_open(&self) -> bool {
-        if self.breaker_open.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            return false;
+    /// May a call go to Barbican now? (REVIEW.md rev. 2, B25)
+    ///
+    /// - closed → yes;
+    /// - open, within the cooldown → no;
+    /// - open, cooldown over (half-open) → yes for **one** caller, the test
+    ///   call; everyone else still fails fast until it resolves. It used to
+    ///   let every caller through at once.
+    fn admit(&self) -> Admission {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.breaker_open.load(SeqCst) == 0 {
+            return Admission::Closed;
         }
-        // Auto half-open after the cooldown window.
-        let opened = self.lock_opened_at();
-        if let Some(opened_at) = *opened
-            && opened_at.elapsed().as_secs() >= Self::HALF_OPEN_AFTER_SECS
+        let cooled_down = self
+            .lock_opened_at()
+            .is_none_or(|at| at.elapsed().as_secs() >= Self::HALF_OPEN_AFTER_SECS);
+        if cooled_down
+            && self
+                .probe_in_flight
+                .compare_exchange(false, true, SeqCst, SeqCst)
+                .is_ok()
         {
-            return false;
+            return Admission::Probe;
         }
-        true
+        Admission::Rejected
+    }
+
+    /// True when a call now would fail fast.
+    #[cfg(test)]
+    fn is_breaker_open(&self) -> bool {
+        matches!(self.admit(), Admission::Rejected)
     }
 
     fn trip_breaker(&self) {
@@ -512,6 +560,8 @@ impl BarbicanClient {
     fn close_breaker(&self) {
         self.breaker_failures
             .store(0, std::sync::atomic::Ordering::SeqCst);
+        self.probe_in_flight
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.breaker_open
             .store(0, std::sync::atomic::Ordering::SeqCst);
         *self.lock_opened_at() = None;
@@ -527,12 +577,18 @@ impl BarbicanClient {
         if let Some(m) = self.metrics.as_ref() {
             m.barbican_api_errors_total.inc();
         }
-        let failures = self
-            .breaker_failures
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        if failures >= self.config.barbican_api_retry_max.max(1) {
+        if self.breaker_open.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            // The half-open test call failed: open again, new cooldown.
             self.trip_breaker();
+        } else {
+            let failures = self
+                .breaker_failures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            // Its own threshold, no longer `barbican_api_retry_max` (B25).
+            if failures >= self.config.barbican_breaker_threshold.max(1) {
+                self.trip_breaker();
+            }
         }
         error!("Barbican {} failed: {}", label, err);
     }
@@ -544,6 +600,9 @@ impl BarbicanClient {
         if let Some(m) = self.metrics.as_ref() {
             m.barbican_api_errors_total.inc();
         }
+        // Barbican answered, so it is up: a half-open test call that gets a
+        // 4xx closes the breaker, and a failure streak is broken.
+        self.close_breaker();
         warn!("Barbican {} rejected: {}", label, err);
     }
 
@@ -570,13 +629,24 @@ impl BarbicanClient {
         body: &impl serde::Serialize,
         label: &str,
     ) -> Result<InboxDB> {
-        // Fail fast while the breaker is open.
-        if self.is_breaker_open() {
-            warn!("Barbican circuit breaker open; failing fast for {}", label);
-            return Err(AppError::ServiceUnavailable(
-                "Barbican circuit breaker open".to_string(),
-            ));
-        }
+        // Fail fast while the breaker is open; after the cooldown one caller
+        // is the half-open test call.
+        let _probe = match self.admit() {
+            Admission::Closed => None,
+            Admission::Probe => {
+                info!(
+                    "Barbican circuit breaker half-open; {} is the test call",
+                    label
+                );
+                Some(ProbeGuard(self))
+            }
+            Admission::Rejected => {
+                warn!("Barbican circuit breaker open; failing fast for {}", label);
+                return Err(AppError::ServiceUnavailable(
+                    "Barbican circuit breaker open".to_string(),
+                ));
+            }
+        };
 
         let mut retries = 0;
         let mut backoff_ms = self.config.barbican_api_retry_backoff_ms;
@@ -983,5 +1053,115 @@ mod breaker_tests {
         assert!(client.is_breaker_open());
         client.close_breaker();
         assert!(!client.is_breaker_open());
+    }
+
+    /// Open the breaker as if it had tripped `secs_ago` seconds ago.
+    fn opened(client: &BarbicanClient, secs_ago: u64) {
+        client.trip_breaker();
+        *client.lock_opened_at() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(secs_ago));
+    }
+
+    /// B25: after the cooldown exactly one caller is admitted as the test
+    /// call; it used to be every caller.
+    #[test]
+    fn test_half_open_admits_a_single_test_call() {
+        let client = BarbicanClient::new(CitadelConfig::default());
+        opened(&client, 1);
+        assert_eq!(client.admit(), Admission::Rejected, "within the cooldown");
+
+        opened(&client, BarbicanClient::HALF_OPEN_AFTER_SECS + 1);
+        let admitted: Vec<Admission> = (0..10).map(|_| client.admit()).collect();
+        assert_eq!(
+            admitted.iter().filter(|a| **a == Admission::Probe).count(),
+            1,
+            "{admitted:?}"
+        );
+    }
+
+    /// The test call's outcome: success or a 4xx closes; failure re-opens
+    /// with a fresh cooldown.
+    #[test]
+    fn test_half_open_outcomes() {
+        let err = AppError::BadGateway("down".into());
+        for (outcome, closed) in [("success", true), ("rejection", true), ("failure", false)] {
+            let client = BarbicanClient::new(CitadelConfig::default());
+            opened(&client, BarbicanClient::HALF_OPEN_AFTER_SECS + 1);
+            assert_eq!(client.admit(), Admission::Probe);
+            match outcome {
+                "success" => client.record_success(),
+                "rejection" => client.record_rejection("t", &err),
+                _ => client.record_failure("t", &err),
+            }
+            client
+                .probe_in_flight
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            let next = client.admit();
+            if closed {
+                assert_eq!(next, Admission::Closed, "{outcome}");
+            } else {
+                assert_eq!(next, Admission::Rejected, "{outcome}: new cooldown");
+            }
+        }
+    }
+
+    /// A test call whose future is dropped releases the slot, so the breaker
+    /// cannot stay open for good.
+    #[test]
+    fn test_dropped_test_call_releases_the_slot() {
+        let client = BarbicanClient::new(CitadelConfig::default());
+        opened(&client, BarbicanClient::HALF_OPEN_AFTER_SECS + 1);
+        assert_eq!(client.admit(), Admission::Probe);
+        drop(ProbeGuard(&client));
+        assert_eq!(client.admit(), Admission::Probe, "slot released");
+    }
+
+    /// End to end: with the cooldown over, 10 concurrent calls send exactly
+    /// one request to a still-failing Barbican.
+    #[tokio::test]
+    async fn test_half_open_sends_one_request() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().route(
+            "/api/v1/inbox/{id}/publish/start",
+            post(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = Arc::new(BarbicanClient::new(CitadelConfig {
+            barbican_api_url: url,
+            barbican_api_retry_max: 0,
+            ..CitadelConfig::default()
+        }));
+        opened(&client, BarbicanClient::HALF_OPEN_AFTER_SECS + 1);
+        let calls: Vec<_> = (0..10)
+            .map(|_| {
+                let c = client.clone();
+                tokio::spawn(async move { c.publish_start(&ObjectId::new(), "job").await })
+            })
+            .collect();
+        let mut fast_fails = 0;
+        for call in calls {
+            if matches!(call.await.unwrap(), Err(AppError::ServiceUnavailable(_))) {
+                fast_fails += 1;
+            }
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(fast_fails, 9);
+        assert_eq!(
+            client.admit(),
+            Admission::Rejected,
+            "failed test call re-opened it"
+        );
     }
 }

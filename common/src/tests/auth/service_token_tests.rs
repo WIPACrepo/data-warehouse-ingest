@@ -196,3 +196,140 @@ mod provider_tests {
             .as_nanos()
     }
 }
+
+/// B25: refreshing the service token does not block callers while the
+/// cached token is still valid.
+#[cfg(test)]
+mod refresh_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+    use serde_json::json;
+
+    use crate::auth::service_token::{SecretString, ServiceTokenProvider, ServiceTokenSource};
+
+    /// A token endpoint whose delay, status and token lifetime the test sets.
+    #[derive(Clone)]
+    struct Endpoint {
+        delay: Arc<Mutex<Duration>>,
+        fail: Arc<Mutex<bool>>,
+        requests: Arc<AtomicUsize>,
+        url: String,
+    }
+
+    impl Endpoint {
+        /// Tokens live `lifetime_secs`; with the 30 s margin capped at half
+        /// the lifetime, refresh starts half-way through.
+        async fn start(lifetime_secs: u64) -> Self {
+            let mut ep = Endpoint {
+                delay: Arc::new(Mutex::new(Duration::ZERO)),
+                fail: Arc::new(Mutex::new(false)),
+                requests: Arc::new(AtomicUsize::new(0)),
+                url: String::new(),
+            };
+            let app = Router::new()
+                .route(
+                    "/token",
+                    post(move |State(ep): State<Endpoint>| async move {
+                        let n = ep.requests.fetch_add(1, Ordering::SeqCst) + 1;
+                        let delay = *ep.delay.lock().unwrap();
+                        tokio::time::sleep(delay).await;
+                        if *ep.fail.lock().unwrap() {
+                            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+                        }
+                        (
+                            StatusCode::OK,
+                            Json(json!({ "access_token": format!("token-{n}"), "expires_in": lifetime_secs })),
+                        )
+                    }),
+                )
+                .with_state(ep.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            ep.url = format!("http://{}/token", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            ep
+        }
+
+        fn provider(&self) -> Arc<ServiceTokenProvider> {
+            Arc::new(ServiceTokenProvider::new(
+                ServiceTokenSource::ClientCredentials {
+                    token_url: self.url.clone(),
+                    client_id: "svc".into(),
+                    client_secret: SecretString::new("secret"),
+                },
+            ))
+        }
+    }
+
+    /// Past the refresh point but before expiry, a slow Keycloak delays at
+    /// most the one caller that refreshes; the others get the valid token at
+    /// once. (The lock used to be held across the request, so all waited.)
+    #[tokio::test]
+    async fn test_slow_refresh_does_not_block_while_token_valid() {
+        let ep = Endpoint::start(4).await; // refresh after 2 s, expires at 4 s
+        let provider = ep.provider();
+        assert_eq!(provider.bearer().await.unwrap(), "token-1");
+
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        *ep.delay.lock().unwrap() = Duration::from_millis(1500);
+
+        let started = Instant::now();
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                let p = provider.clone();
+                tokio::spawn(async move {
+                    let token = p.bearer().await.unwrap();
+                    (token, started.elapsed())
+                })
+            })
+            .collect();
+        let mut fast = 0;
+        for c in calls {
+            let (token, took) = c.await.unwrap();
+            if took < Duration::from_millis(500) {
+                assert_eq!(token, "token-1", "fast callers use the still-valid token");
+                fast += 1;
+            }
+        }
+        assert!(
+            fast >= 7,
+            "only the refreshing caller may wait, {fast} were fast"
+        );
+        assert_eq!(ep.requests.load(Ordering::SeqCst), 2, "a single refresh");
+    }
+
+    /// A failed early refresh keeps the still-valid token.
+    #[tokio::test]
+    async fn test_failed_early_refresh_keeps_valid_token() {
+        let ep = Endpoint::start(4).await;
+        let provider = ep.provider();
+        assert_eq!(provider.bearer().await.unwrap(), "token-1");
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        *ep.fail.lock().unwrap() = true;
+
+        assert_eq!(provider.bearer().await.unwrap(), "token-1");
+    }
+
+    /// Once expired, callers wait for one shared fetch and get the new token.
+    #[tokio::test]
+    async fn test_expired_token_is_fetched_once_for_all_waiters() {
+        let ep = Endpoint::start(1).await;
+        let provider = ep.provider();
+        provider.bearer().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        *ep.delay.lock().unwrap() = Duration::from_millis(300);
+
+        let calls: Vec<_> = (0..10)
+            .map(|_| {
+                let p = provider.clone();
+                tokio::spawn(async move { p.bearer().await.unwrap() })
+            })
+            .collect();
+        for c in calls {
+            assert_eq!(c.await.unwrap(), "token-2");
+        }
+        assert_eq!(ep.requests.load(Ordering::SeqCst), 2);
+    }
+}

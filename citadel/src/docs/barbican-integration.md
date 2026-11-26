@@ -185,12 +185,12 @@ Retry 2:   after 2x
 
 ### Circuit Breaker
 
-`BarbicanClient` has an in-process circuit breaker (`is_breaker_open` / `trip_breaker` / `close_breaker`):
+`BarbicanClient` has an in-process circuit breaker (`admit` / `trip_breaker` / `close_breaker`), with three states: closed, open, and half-open (one test call running):
 
-- **Failure counting**: a call whose retries are exhausted, or that got an unparsable 2xx, increments a failure counter. Any successful call resets the counter and closes the breaker.
-- **Trip threshold**: the breaker opens when the counter reaches `max(CITADEL_BARBICAN_API_RETRY_MAX, 1)` (default 2) consecutive failed calls. Each counted call has already been retried, so this means Barbican failed about 6 attempts in a row. Rejections (4xx) never count.
+- **Failure counting**: a call whose retries are exhausted, or that got an unparsable 2xx, increments a failure counter. A successful call, or a 4xx (Barbican answered, so it is up), resets the counter and closes the breaker.
+- **Trip threshold**: the breaker opens after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls. Each counted call has already been retried (`CITADEL_BARBICAN_API_RETRY_MAX`, default 2), so with the defaults Barbican failed 15 attempts in a row. The threshold used to be the retry count, so lowering retries for the timeout budget made the breaker trip after 2 failed calls (B25). Rejections (4xx) never count.
 - **Open**: calls fail fast with `AppError::ServiceUnavailable("Barbican circuit breaker open")`; the `citadel_circuit_breaker_state` gauge is `1`.
-- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) calls are let through again. A success closes the breaker (gauge `0`); a failure leaves the counter above the threshold, so the breaker re-trips immediately.
+- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) **one** caller is let through as a test call; all others keep failing fast until it ends (B25: every caller used to be let through at once, hitting a Barbican that might still be down). A success or a 4xx closes the breaker (gauge `0`); a retryable failure re-opens it with a fresh 30 s cooldown. The test-call slot is released by a guard when the call ends however it ends (also if the caller's future is dropped), so a lost test call cannot keep the breaker open for good.
 
 The breaker state is per-process (not shared across Citadel replicas).
 

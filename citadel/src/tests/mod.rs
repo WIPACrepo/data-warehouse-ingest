@@ -1859,6 +1859,15 @@ mod config_tests {
         assert_eq!(slow.barbican_call_budget_secs(), 6 + 20 + 30 + 30 + 30 + 30);
     }
 
+    /// B25: the breaker threshold is its own setting (default 5), no longer
+    /// the retry count (default 2).
+    #[test]
+    fn test_breaker_threshold_is_independent_of_retries() {
+        let c = CitadelConfig::default();
+        assert_eq!(c.barbican_breaker_threshold, 5);
+        assert_eq!(c.barbican_api_retry_max, 2);
+    }
+
     /// B19: the executor name is checked; anything else used to mean
     /// Kubernetes silently.
     #[test]

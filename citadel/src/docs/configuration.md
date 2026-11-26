@@ -305,7 +305,8 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
-| `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Max retries for Barbican API calls (transport errors, timeouts, 429, 5xx only; 4xx is never retried); also the circuit-breaker threshold |
+| `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Max retries for Barbican API calls (transport errors, timeouts, 429, 5xx only; 4xx is never retried) |
+| `CITADEL_BARBICAN_BREAKER_THRESHOLD` | `5` | Consecutive failed Barbican calls (each after its retries) that open the circuit breaker; must be `>= 1`. It used to be the retry count (B25) |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, max 30s) |
 | `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |
 

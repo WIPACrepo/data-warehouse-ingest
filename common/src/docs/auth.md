@@ -223,7 +223,12 @@ env:
 ### Fetching and caching (`ServiceTokenProvider`)
 
 - `ServiceTokenProvider::new(source)`; `source()` returns the configuration.
-- `bearer().await` returns a cached token, fetching a new one when due. The cache mutex is held during a refresh, so concurrent callers trigger a single fetch.
+- `bearer().await` returns a valid token (REVIEW.md rev. 2, B25):
+  - before the refresh point: the cached token;
+  - between the refresh point and expiry: the cached token **at once**, while one caller (the one that takes the refresh lock without waiting) fetches a new one; if that fetch fails the still-valid token is used and the next call tries again;
+  - no token, or expired: callers wait for **one** shared fetch.
+
+  The lock used to be held across the HTTP request, so while Keycloak was slow every outgoing call waited although the cached token was still valid for another 30 s. The cache lock is now held only to read or replace the token.
 - **Client credentials**: `POST token_url` with `grant_type=client_credentials`, `client_id`, `client_secret` (10 s HTTP timeout). Refresh is scheduled 30 s before `expires_in` runs out, capped at half the lifetime for short-lived tokens.
 - **Static file**: the token's `exp` is decoded **without signature verification**, only to schedule the next re-read (same 30 s / half-lifetime rule); the peer still verifies the token. Without a readable `exp`, the file is re-read every 60 s.
 - `invalidate().await` drops the cached token. Both service clients call it after a `401` from the peer and retry once.

@@ -125,6 +125,11 @@ pub struct CitadelConfig {
     pub barbican_api_retry_max: u32,
     pub barbican_api_retry_backoff_ms: u64,
     pub barbican_api_timeout_secs: u64,
+    /// Consecutive failed Barbican calls (each after its retries) that open
+    /// the circuit breaker (`CITADEL_BARBICAN_BREAKER_THRESHOLD`, default 5).
+    /// It used to be `barbican_api_retry_max`, so lowering retries for the
+    /// timeout budget also made the breaker trip after 2 failures (B25).
+    pub barbican_breaker_threshold: u32,
     /// Request timeout for Citadel's HTTP routes
     /// (`CITADEL_REQUEST_TIMEOUT_SECS`, default 25). Must exceed the worst
     /// case of a Barbican call (`barbican_call_budget_secs`), since the
@@ -196,6 +201,7 @@ impl Default for CitadelConfig {
             barbican_api_retry_max: 2,
             barbican_api_retry_backoff_ms: 1000,
             barbican_api_timeout_secs: 5,
+            barbican_breaker_threshold: 5,
             request_timeout_secs: 25,
             job_metadata_poll_interval_secs: 15,
             job_status_poll_interval_secs: 30,
@@ -326,6 +332,11 @@ impl CitadelConfig {
             config.barbican_api_timeout_secs = val.parse().map_err(|_| {
                 ConfigError::InvalidValue("CITADEL_BARBICAN_API_TIMEOUT_SECS".to_string(), val)
             })?;
+        }
+        if let Ok(val) = std::env::var("CITADEL_BARBICAN_BREAKER_THRESHOLD") {
+            config.barbican_breaker_threshold =
+                parse_positive_secs("CITADEL_BARBICAN_BREAKER_THRESHOLD", &val)?
+                    .min(u64::from(u32::MAX)) as u32;
         }
         if let Ok(val) = std::env::var("CITADEL_REQUEST_TIMEOUT_SECS") {
             config.request_timeout_secs =

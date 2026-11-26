@@ -200,21 +200,35 @@ async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
     }
 }
 
-/// 5xx is retried `retry_max` times, then counts toward the breaker; once the
-/// breaker is open, calls fail fast without reaching Barbican.
+/// 5xx is retried `retry_max` times, then counts toward the breaker; after
+/// `barbican_breaker_threshold` such failures (independent of the retry
+/// count, B25) the breaker is open and calls fail fast without reaching
+/// Barbican.
 #[tokio::test]
 async fn test_5xx_is_retried_and_trips_breaker() {
     let (url, counter) = start_status_stub(StatusCode::SERVICE_UNAVAILABLE).await;
-    let client = plain_client(&url, 1);
+    let client = BarbicanClient::new(CitadelConfig {
+        barbican_api_url: url.clone(),
+        barbican_api_retry_max: 1,
+        barbican_api_retry_backoff_ms: 1,
+        barbican_breaker_threshold: 2,
+        ..CitadelConfig::default()
+    });
 
-    let err = client
-        .publish_start(&ObjectId::new(), "job-1")
-        .await
-        .unwrap_err();
-    assert!(matches!(err, common::AppError::BadGateway(_)), "{err:?}");
-    assert_eq!(hits(&counter), 2, "1 attempt + retry_max (1) retries");
+    for call in 1..=2 {
+        let err = client
+            .publish_start(&ObjectId::new(), "job-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, common::AppError::BadGateway(_)), "{err:?}");
+        assert_eq!(
+            hits(&counter),
+            2 * call,
+            "1 attempt + retry_max (1) retries"
+        );
+    }
 
-    // Breaker threshold is max(retry_max, 1) = 1 failure: now open.
+    // Threshold 2 reached: now open.
     let err = client
         .publish_start(&ObjectId::new(), "job-1")
         .await
@@ -223,7 +237,7 @@ async fn test_5xx_is_retried_and_trips_breaker() {
         matches!(err, common::AppError::ServiceUnavailable(_)),
         "{err:?}"
     );
-    assert_eq!(hits(&counter), 2, "open breaker must not send");
+    assert_eq!(hits(&counter), 4, "open breaker must not send");
 }
 
 /// 429 is retryable (Barbican is overloaded, not refusing).
