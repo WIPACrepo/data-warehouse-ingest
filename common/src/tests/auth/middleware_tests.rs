@@ -31,6 +31,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         };
 
         let mut req = Request::builder().body(Body::empty()).unwrap();
@@ -297,6 +298,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         }
     }
 

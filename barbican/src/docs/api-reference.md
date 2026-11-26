@@ -87,6 +87,10 @@ Content-Type: application/json
 
 **Required Role:** `write` or `admin`
 
+**Owner:** the caller becomes the inbox's owner: the token's
+`preferred_username` and its uid/gid claims ([Inbox Ownership](authentication.md#inbox-ownership)).
+A token without them gets `403 forbidden`; the body cannot set an owner.
+
 **Request Body:**
 ```json
 {
@@ -140,6 +144,8 @@ Authorization: Bearer <jwt_token>
 
 **Required Role:** `read`, `write`, or `admin`
 
+**Ownership:** only the inbox's owner or an `admin`; anyone else gets `404 inbox_not_found` ([Inbox Ownership](authentication.md#inbox-ownership)).
+
 **Response (200 OK):**
 ```json
 {
@@ -148,6 +154,7 @@ Authorization: Bearer <jwt_token>
   "size": 1048576,
   "status": "ready",
   "warehouse_path": "/data/warehouse/example",
+  "owner": { "username": "alice", "uid": 20123, "gid": 20000 },
   "inbox_path": "/data/inboxes/507f1f77bcf86cd799439011",
   "created_at": "2024-01-01T00:00:00Z",
   "updated_at": "2024-01-01T00:00:00Z"
@@ -168,8 +175,11 @@ Authorization: Bearer <jwt_token>
 
 **Required Role:** `read`, `write`, or `admin`
 
+**Visibility:** non-admins see only their own inboxes; `admin` sees all.
+
 **Query Parameters:**
 - `status` - Filter by status (optional)
+- `owner` - Only inboxes owned by this username (optional, **`admin` only**; anyone else gets `403 forbidden`)
 - `limit` - Maximum results (default: 100). Must be at least 1 (`limit=0` → `400 validation_error`; MongoDB would treat 0 as "no limit"). Values above 1000 are clamped to 1000
 - `offset` - Pagination offset (default: 0); at most `9223372036854775807`, otherwise `400 validation_error`
 
@@ -184,7 +194,7 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-`total` is the count matching the same `status` filter (`count_documents`);
+`total` is the count matching the same `status` (and owner) filter (`count_documents`);
 `has_more = offset + len(inboxes) < total`. `offset` replaces the previously
 documented `skip` parameter (P1.4). `limit=0` used to remove the 1000 cap and
 a huge `offset` overflowed (REVIEW.md rev. 2, B22).
@@ -203,6 +213,8 @@ Authorization: Bearer <jwt_token>
 ```
 
 **Required Role:** `write` or `admin`
+
+**Ownership:** only the inbox's owner or an `admin`; anyone else gets `404 inbox_not_found` ([Inbox Ownership](authentication.md#inbox-ownership)).
 
 Allowed from `ready` or `failed`.
 
@@ -224,7 +236,7 @@ any error the inbox is **unchanged**:
 
 | Status | `error` | When |
 |---|---|---|
-| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel) |
+| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel), or the caller is neither owner nor `admin` |
 | 409 | `inbox_not_deletable` / `conflict` | Not `ready`/`failed` (Barbican's check), or another job already owns the inbox (Citadel) |
 | 422 | `invalid_state_transition` | Citadel's `delete/start` found the inbox in a state it cannot leave (e.g. changed since Barbican's check) |
 | 429 | `too_many_requests` | Citadel's delete queue is full; retry later |
@@ -246,6 +258,8 @@ Authorization: Bearer <jwt_token>
 ```
 
 **Required Role:** `write` or `admin`
+
+**Ownership:** only the inbox's owner or an `admin`; anyone else gets `404 inbox_not_found` ([Inbox Ownership](authentication.md#inbox-ownership)).
 
 **No request body** — the publish operation takes no payload (the request
 must simply be `POST`ed; `Content-Type` is not required).
@@ -270,7 +284,7 @@ any error the inbox is **unchanged**:
 
 | Status | `error` | When |
 |---|---|---|
-| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel) |
+| 404 | `inbox_not_found` | Unknown inbox (Barbican or Citadel), or the caller is neither owner nor `admin` |
 | 409 | `inbox_already_publishing` / `conflict` | Already `publishing` (Barbican's check), or another job already owns the inbox (Citadel) |
 | 422 | `invalid_state_transition` | Wrong state (checked by Barbican, then authoritatively by Citadel's `publish/start`) |
 | 429 | `too_many_requests` | Citadel's publish queue is full; retry later |

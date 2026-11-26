@@ -1,6 +1,20 @@
-use crate::models::{CreateInbox, InboxDB, InboxProgress, InboxStatus};
+use crate::models::{CreateInbox, InboxDB, InboxOwner, InboxProgress, InboxStatus};
 use chrono::Utc;
 use mongodb::bson::oid::ObjectId;
+
+/// Username of the default test inbox owner (see [`test_owner`]).
+pub const TEST_OWNER_USERNAME: &str = "test-user";
+/// uid/gid of the default test inbox owner.
+pub const TEST_OWNER_ID: u32 = 5000;
+
+/// The owner every test inbox gets unless a test sets another.
+pub fn test_owner() -> InboxOwner {
+    InboxOwner {
+        username: TEST_OWNER_USERNAME.to_string(),
+        uid: TEST_OWNER_ID,
+        gid: TEST_OWNER_ID,
+    }
+}
 
 /// Builder pattern for creating test InboxDB instances
 #[derive(Debug, Clone)]
@@ -10,6 +24,7 @@ pub struct InboxBuilder {
     size: u64,
     status: InboxStatus,
     warehouse_path: String,
+    owner: InboxOwner,
     inbox_path: Option<String>,
     lifetime: Option<u64>,
     archive_enabled: bool,
@@ -28,6 +43,7 @@ impl InboxBuilder {
             size: 100,
             status: InboxStatus::Active,
             warehouse_path: "/test/warehouse/path".to_string(),
+            owner: test_owner(),
             inbox_path: None,
             lifetime: None,
             archive_enabled: false,
@@ -71,6 +87,12 @@ impl InboxBuilder {
     /// Sets the warehouse path
     pub fn with_warehouse_path(mut self, path: &str) -> Self {
         self.warehouse_path = path.to_string();
+        self
+    }
+
+    /// Sets the owner
+    pub fn with_owner(mut self, owner: InboxOwner) -> Self {
+        self.owner = owner;
         self
     }
 
@@ -119,6 +141,7 @@ impl InboxBuilder {
             size: self.size,
             status: self.status,
             warehouse_path: self.warehouse_path,
+            owner: self.owner,
             inbox_path: self.inbox_path,
             lifetime: self.lifetime,
             archive_enabled: self.archive_enabled,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 /// JWT claims structure (generic, works for any service)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Claims {
     pub sub: String,
     pub iss: String,
@@ -17,6 +17,32 @@ pub struct Claims {
     pub exp: usize,
     pub iat: usize,
     pub resource_access: Option<HashMap<String, ResourceAccess>>,
+    /// The user's login name. Identifies an inbox's owner (Barbican) and
+    /// matches the user's POSIX account on the shared storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_username: Option<String>,
+    /// Every other claim, kept so deployment-specific claims (e.g. the
+    /// POSIX `uidNumber`/`gidNumber` from an LDAP mapper, whose names are
+    /// configurable) can be read by name. See [`Claims::posix_identity`].
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
+}
+
+/// Why a token cannot identify an inbox owner (see [`Claims::posix_identity`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IdentityError {
+    /// `preferred_username` is missing or empty.
+    #[error("token has no preferred_username")]
+    MissingUsername,
+    /// The named uid/gid claim is missing.
+    #[error("token has no '{0}' claim")]
+    MissingClaim(String),
+    /// The named claim is not a non-negative integer (number or numeric string).
+    #[error("token claim '{0}' is not a valid numeric id")]
+    InvalidClaim(String),
+    /// The id is below the configured minimum (this also rejects root, 0).
+    #[error("token claim '{claim}' value {value} is below the minimum {min}")]
+    BelowMinimum { claim: String, value: u32, min: u32 },
 }
 
 /// Deserialize a JWT claim that may be a single string or a list of strings.
@@ -81,5 +107,58 @@ impl Claims {
     /// Check if claims have internal permission for a service
     pub fn is_internal(&self, service: &str) -> bool {
         self.is_admin(service) || self.has_role(service, "internal")
+    }
+
+    /// The token's user as an inbox owner: `preferred_username` plus the
+    /// numeric uid/gid read from the claims named `uid_claim`/`gid_claim`.
+    ///
+    /// Ids may be JSON numbers or numeric strings (LDAP mappers often emit
+    /// strings). Ids below `min_id` are rejected, so a token can never make
+    /// root (0) or a system account the owner of an inbox directory.
+    pub fn posix_identity(
+        &self,
+        uid_claim: &str,
+        gid_claim: &str,
+        min_id: u32,
+    ) -> Result<crate::models::InboxOwner, IdentityError> {
+        let username = self
+            .preferred_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .ok_or(IdentityError::MissingUsername)?
+            .to_string();
+        let uid = self.numeric_claim(uid_claim, min_id)?;
+        let gid = self.numeric_claim(gid_claim, min_id)?;
+        Ok(crate::models::InboxOwner { username, uid, gid })
+    }
+
+    /// Read claim `name` as a `u32` id that is at least `min_id`.
+    fn numeric_claim(&self, name: &str, min_id: u32) -> Result<u32, IdentityError> {
+        let value = self
+            .extra
+            .get(name)
+            .ok_or_else(|| IdentityError::MissingClaim(name.to_string()))?;
+        let id = match value {
+            serde_json::Value::Number(n) => n.as_u64(),
+            serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+            // Some mappers emit a single-valued attribute as a list.
+            serde_json::Value::Array(items) if items.len() == 1 => match &items[0] {
+                serde_json::Value::Number(n) => n.as_u64(),
+                serde_json::Value::String(s) => s.trim().parse::<u64>().ok(),
+                _ => None,
+            },
+            _ => None,
+        }
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| IdentityError::InvalidClaim(name.to_string()))?;
+        if id < min_id {
+            return Err(IdentityError::BelowMinimum {
+                claim: name.to_string(),
+                value: id,
+                min: min_id,
+            });
+        }
+        Ok(id)
     }
 }

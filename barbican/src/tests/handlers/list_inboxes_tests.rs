@@ -18,7 +18,8 @@ mod tests {
     async fn list(store: MockInboxStore, query: &str) -> (StatusCode, serde_json::Value) {
         let app = Router::new()
             .route("/api/v1/inbox", get(list_inboxes))
-            .with_state(create_test_state(Arc::new(store)));
+            .with_state(create_test_state(Arc::new(store)))
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
         let response = app
             .oneshot(
                 Request::builder()

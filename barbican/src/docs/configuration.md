@@ -11,6 +11,7 @@ Complete guide to configuring Barbican via environment variables.
 - [Keycloak Authentication](#keycloak-authentication)
 - [Citadel Integration](#citadel-integration)
 - [Warehouse-path containment](#warehouse-path-containment)
+- [Inbox Ownership](#inbox-ownership)
 - [Observability](#observability)
 - [Security Settings](#security-settings)
 - [Example Configurations](#example-configurations)
@@ -387,6 +388,17 @@ reject any target outside the protected base. Barbican's duplicate-path guard
 is the unique `warehouse_path` index (see [MongoDB](#mongodb)).
 
 ---
+
+## Inbox Ownership
+
+The owner's POSIX ids are read from the user's token
+([Inbox Ownership](authentication.md#inbox-ownership)).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `BARBICAN_UID_CLAIM` | `uidNumber` | Claim with the user's numeric uid; must not be empty |
+| `BARBICAN_GID_CLAIM` | `gidNumber` | Claim with the user's numeric primary gid; must not be empty |
+| `BARBICAN_MIN_UID` | `1000` | Lowest uid/gid accepted as an owner (≥ 1); keeps root and system accounts from owning inbox directories |
 
 ## Observability
 

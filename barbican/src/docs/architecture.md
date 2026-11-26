@@ -408,6 +408,43 @@ design (operator repair). Keycloak role assignment is the trust boundary:
 granting `citadel` to anything other than Citadel's service account reopens
 B3.
 
+### 13. Inbox Ownership (DESIGN_GOALS F11)
+
+**Decision**: Every inbox has an owner, `InboxDB.owner { username, uid,
+gid }`, taken from the creating token: `preferred_username` plus the numeric
+POSIX ids in the claims named by `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM`
+(defaults `uidNumber` / `gidNumber`, from a Keycloak LDAP mapper). The
+request body cannot set it. Access rules, all in
+`handlers/ownership.rs`:
+
+| Who | Get / publish / delete | List |
+|-----|------------------------|------|
+| Owner (`preferred_username` = `owner.username`) | yes | own inboxes |
+| `admin` | any inbox | all, or `?owner=` |
+| Anyone else | `404 inbox_not_found` | own inboxes; `?owner=` is `403` |
+
+A token without a username, or without valid uid/gid claims (missing, not a
+number, below `BARBICAN_MIN_UID`), cannot create an inbox (`403`).
+
+**Rationale**:
+
+- *Username, not `sub`*: the owner must map to a POSIX account, because
+  Citadel makes the inbox directory owned by `uid:gid`; the username is the
+  same name the user has on the storage.
+- *uid/gid from the token*: no user lookup (LDAP/NSS) inside the services;
+  Keycloak, usually LDAP-backed already, is the one source.
+- *404 for non-owners*: does not confirm that another user's inbox id
+  exists, and is the answer the user would get for a wrong id anyway.
+- *One loader* (`load_owned_inbox`) for every per-inbox handler, so a new
+  handler cannot forget the check.
+- *Minimum id*: keeps a mis-mapped token from making root (0) or a system
+  account the owner of a directory.
+
+**Not covered**: the owner is fixed at creation; there is no transfer or
+sharing. `admin` acts on any inbox by design (operator repair). Barbican
+compares usernames only; filesystem ownership is Citadel's part (Citadel
+architecture, "Inbox ownership on the storage").
+
 ---
 
 ## Scalability Considerations
@@ -423,7 +460,7 @@ B3.
 
 - **JWKS Caching**: Reduces Keycloak load; `BARBICAN_JWKS_REFRESH_SECS` (default/minimum 60 s)
 - **Async Citadel Calls**: Non-blocking HTTP requests
-- **MongoDB Indexes**: Optimized for common query patterns
+- **MongoDB Indexes**: unique `warehouse_path`; `owner.username` + `created_at` for per-user lists
 - **Connection Pooling**: MongoDB and HTTP client connection reuse
 
 ### Failure Handling

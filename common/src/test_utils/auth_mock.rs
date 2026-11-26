@@ -189,6 +189,25 @@ impl TestKeycloak {
         sign_test_jwt(&test_claims(&self.issuer(), aud, service, roles, ttl_secs))
     }
 
+    /// Sign a token for a person: like [`Self::token`] plus
+    /// `preferred_username` and the POSIX ids (`uidNumber`/`gidNumber`,
+    /// both `id`) that inbox ownership needs.
+    pub fn user_token(
+        &self,
+        aud: &str,
+        service: &str,
+        roles: &[&str],
+        ttl_secs: i64,
+        username: &str,
+        id: u32,
+    ) -> String {
+        let mut claims = test_claims(&self.issuer(), aud, service, roles, ttl_secs);
+        claims["preferred_username"] = json!(username);
+        claims["uidNumber"] = json!(id);
+        claims["gidNumber"] = json!(id);
+        sign_test_jwt(&claims)
+    }
+
     /// Sign a token whose `aud` is a **list**, as Keycloak issues when a
     /// token has more than one audience (REVIEW.md rev. 2, B10).
     pub fn token_with_audiences(

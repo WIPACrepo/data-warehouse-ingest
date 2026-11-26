@@ -12,7 +12,7 @@ pub mod metrics;
 pub mod middleware;
 pub mod service_token;
 
-pub use claims::{Claims, ResourceAccess};
+pub use claims::{Claims, IdentityError, ResourceAccess};
 pub use config::{AuthConfig, build_auth_state};
 pub use error::{AuthError, ConfigError};
 pub use jwks_cache::{Jwk, Jwks, JwksCache};

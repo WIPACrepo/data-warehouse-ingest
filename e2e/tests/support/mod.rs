@@ -29,6 +29,10 @@ use citadel::jobs::types::ExecutorJobState;
 use citadel::models::JobDB;
 
 const TOKEN_TTL_SECS: i64 = 3600;
+/// Username of the user the harness acts as (owner of the inboxes it creates).
+pub const E2E_USER: &str = "e2e-user";
+/// POSIX uid/gid of [`E2E_USER`].
+pub const E2E_USER_ID: u32 = 5000;
 
 /// Executor that records submitted job ids and never runs anything.
 #[derive(Default)]
@@ -197,9 +201,17 @@ impl Harness {
         self.mongo.database(&self.db_name).drop().await.ok();
     }
 
+    /// Token of the default test user, who owns the inboxes this harness
+    /// creates.
     fn user_token(&self) -> String {
-        self.kc
-            .token("barbican", "barbican", &["read", "write"], TOKEN_TTL_SECS)
+        self.kc.user_token(
+            "barbican",
+            "barbican",
+            &["read", "write"],
+            TOKEN_TTL_SECS,
+            E2E_USER,
+            E2E_USER_ID,
+        )
     }
 
     fn citadel_admin_token(&self) -> String {

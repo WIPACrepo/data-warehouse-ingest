@@ -54,6 +54,7 @@ async fn test_full_inbox_lifecycle() {
         size: create_inbox_data.size,
         status: InboxStatus::Creating,
         warehouse_path: create_inbox_data.warehouse_path.clone(),
+        owner: common::test_utils::test_owner(),
         inbox_path: None,
         lifetime: None,
         archive_enabled: false,
@@ -93,7 +94,8 @@ async fn test_full_inbox_lifecycle() {
     let app = Router::new()
         .route("/api/v1/inbox", post(create_inbox))
         .route("/api/v1/inbox/{id}", get(get_inbox))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::Extension(crate::test_utils::owner_claims()));
 
     // Step 1: Create inbox
     let create_response = app
@@ -151,6 +153,7 @@ async fn test_delete_inbox() {
         size: 100,
         status: InboxStatus::Ready,
         warehouse_path: "/test/delete".to_string(),
+        owner: common::test_utils::test_owner(),
         inbox_path: None,
         lifetime: None,
         archive_enabled: false,
@@ -184,7 +187,8 @@ async fn test_delete_inbox() {
     );
     let app = Router::new()
         .route("/api/v1/inbox/{id}", delete(delete_inbox))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::Extension(crate::test_utils::owner_claims()));
 
     let response = app
         .oneshot(
@@ -223,6 +227,7 @@ async fn test_publish_inbox() {
         size: 100,
         status: InboxStatus::Ready,
         warehouse_path: "/test/publish".to_string(),
+        owner: common::test_utils::test_owner(),
         inbox_path: None,
         lifetime: None,
         archive_enabled: false,
@@ -256,7 +261,8 @@ async fn test_publish_inbox() {
     );
     let app = Router::new()
         .route("/api/v1/inbox/{id}/publish", post(publish_inbox))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::Extension(crate::test_utils::owner_claims()));
 
     let response = app
         .oneshot(

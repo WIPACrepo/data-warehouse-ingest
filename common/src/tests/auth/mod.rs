@@ -4,6 +4,7 @@
 pub mod claims_tests;
 #[cfg(test)]
 pub mod config_tests;
+mod identity_tests;
 #[cfg(test)]
 pub mod jwks_cache_tests;
 #[cfg(test)]

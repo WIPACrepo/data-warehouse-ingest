@@ -9,6 +9,7 @@ Comprehensive guide to JWT authentication, role-based access control, and securi
 - [Token Validation](#token-validation)
 - [JWKS Management](#jwks-management)
 - [Role-Based Access Control](#role-based-access-control)
+- [Inbox Ownership](#inbox-ownership)
 - [Service Accounts](#service-accounts)
 - [Security Considerations](#security-considerations)
 - [Implementation Details](#implementation-details)
@@ -69,6 +70,9 @@ Barbican expects JWT tokens with the following structure:
   "aud": "barbican",
   "exp": 1640000000,
   "iat": 1639996400,
+  "preferred_username": "alice",
+  "uidNumber": 20123,
+  "gidNumber": 20000,
   "resource_access": {
     "barbican": {
       "roles": ["read", "write"]
@@ -96,6 +100,8 @@ audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
 | `exp` | Must be in future (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms) | Expiration check |
 | `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (B23; was not checked) |
 | `resource_access.barbican.roles` | Must contain required role | Authorization check |
+| `preferred_username` | Required to create an inbox; identifies its owner | Ownership |
+| `uidNumber` / `gidNumber` (names configurable) | Required to create an inbox: integer or numeric string, ≥ `BARBICAN_MIN_UID` | Owner's POSIX ids |
 
 ---
 
@@ -296,6 +302,38 @@ there is no `BARBICAN_INTERNAL_ROLES` variable.
 
 ---
 
+## Inbox Ownership
+
+An inbox belongs to the user who created it ([architecture decision 13](architecture.md#13-inbox-ownership-designgoals-f11)).
+Roles decide *which routes* a caller may use; ownership decides *which
+inboxes*:
+
+| Caller | `GET`/`DELETE /inbox/{id}`, `POST /inbox/{id}/publish` | `GET /inbox` |
+|--------|-------------------------------------------------------|--------------|
+| Owner | allowed | own inboxes |
+| `admin` | allowed for any inbox | all inboxes; `?owner=<username>` filters |
+| Other user | `404 inbox_not_found` (same as a missing id) | own inboxes; `?owner=` → `403` |
+
+`POST /inbox` records the caller as owner: `preferred_username` and the
+uid/gid claims. Missing or invalid identity → `403 forbidden`, and nothing
+is written. The request body cannot choose the owner.
+
+### Keycloak setup
+
+On the Barbican client (or a client scope it uses), add mappers so user
+tokens carry:
+
+- `preferred_username` (Keycloak's default `profile` scope already does);
+- the user's numeric uid and primary gid, e.g. *User Attribute* mappers for
+  the LDAP attributes `uidNumber` and `gidNumber` (claim JSON type `long`
+  or `String`; both are accepted, as is a one-element list).
+
+If the claim names differ, set `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM`.
+These ids become the owner of the inbox directory on the storage, so they
+must be the user's real POSIX ids there.
+
+---
+
 ## Service Accounts
 
 Both directions between Barbican and Citadel use Keycloak service accounts.
@@ -458,12 +496,15 @@ only.
 
 ### Claims (`common/src/auth/claims.rs`)
 
-Role helpers take the service name, which selects
+`preferred_username` is a typed field; every other claim not named in the
+struct is kept in `Claims.extra` (so deployment-specific claim names can be
+read). Role helpers take the service name, which selects
 `resource_access.<service>.roles`:
 
 | Method | Meaning |
 |--------|---------|
 | `get_roles(service)` | roles listed for `service` |
+| `posix_identity(uid_claim, gid_claim, min_id)` | the caller as an `InboxOwner` (`preferred_username` + numeric ids); `IdentityError` names what is missing or invalid |
 | `has_role(service, role)` | `role` is listed |
 | `is_admin(service)` | has `admin` |
 | `can_write(service)` | `admin` or `write` |
@@ -515,6 +556,8 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `CI_TESTING` *(global)* | unset | Any non-empty value selects testing mode: `BARBICAN_KEYCLOAK_URL` may be unset (localhost default) and the Citadel service token may be missing or a static file. Unset = production mode ([details](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
 | `BARBICAN_CITADEL_CLIENT_ID` / `BARBICAN_CITADEL_CLIENT_SECRET` | *(unset)* | Barbican → Citadel service-account credentials (read by `ServiceTokenSource::from_env`, not `AuthConfig`); required in production mode |
 | `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` | *(unset)* | Development-only static Citadel token, re-read on every refresh |
+| `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM` | `uidNumber` / `gidNumber` | Claims holding the owner's POSIX ids ([Inbox Ownership](#inbox-ownership)); read by Barbican's `Config`; empty is a startup error |
+| `BARBICAN_MIN_UID` | `1000` | Lowest uid/gid accepted for an owner; must be ≥ 1 |
 
 Malformed numbers are a startup error naming the variable. Derived values:
 issuer `{URL}/realms/{realm}`, JWKS `{URL}/realms/{realm}/protocol/openid-connect/certs`.

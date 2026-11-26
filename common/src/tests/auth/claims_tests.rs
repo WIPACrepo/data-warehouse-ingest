@@ -21,6 +21,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         }
     }
 
@@ -141,6 +142,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         };
 
         assert!(claims.has_role("barbican", "read"));
@@ -158,6 +160,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: None,
+            ..Default::default()
         };
 
         assert!(claims.get_roles("barbican").is_empty());

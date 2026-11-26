@@ -33,7 +33,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", get(get_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
@@ -66,7 +67,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", get(get_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
@@ -107,7 +109,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", get(get_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
@@ -130,7 +133,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", get(get_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
@@ -164,7 +168,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", get(get_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(

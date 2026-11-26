@@ -59,6 +59,7 @@ mod tests {
         };
         let response = router
             .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()))
             .oneshot(
                 Request::builder()
                     .method(method)

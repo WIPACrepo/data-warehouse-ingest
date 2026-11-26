@@ -33,6 +33,19 @@ pub struct Config {
 
     // Observability
     pub prometheus_port: u16,
+
+    // Inbox ownership (DESIGN_GOALS F11). The owner's POSIX ids come from
+    // these token claims (an LDAP mapper in Keycloak).
+    /// Claim holding the user's numeric uid (`BARBICAN_UID_CLAIM`, default
+    /// `uidNumber`).
+    pub uid_claim: String,
+    /// Claim holding the user's numeric primary gid (`BARBICAN_GID_CLAIM`,
+    /// default `gidNumber`).
+    pub gid_claim: String,
+    /// Lowest uid/gid accepted for an owner (`BARBICAN_MIN_UID`, default
+    /// 1000, at least 1). Keeps root and system accounts from owning inbox
+    /// directories.
+    pub min_uid: u32,
 }
 
 impl Default for Config {
@@ -48,6 +61,9 @@ impl Default for Config {
             request_timeout_secs: 45,
             citadel_api_retry_max: 3,
             prometheus_port: 9091,
+            uid_claim: "uidNumber".to_string(),
+            gid_claim: "gidNumber".to_string(),
+            min_uid: 1000,
         }
     }
 }
@@ -102,6 +118,33 @@ impl Config {
         }
         if let Some(v) = lookup("BARBICAN_REQUEST_TIMEOUT_SECS") {
             config.request_timeout_secs = parse("BARBICAN_REQUEST_TIMEOUT_SECS", v)?;
+        }
+        if let Some(v) = lookup("BARBICAN_UID_CLAIM") {
+            config.uid_claim = v.trim().to_string();
+        }
+        if let Some(v) = lookup("BARBICAN_GID_CLAIM") {
+            config.gid_claim = v.trim().to_string();
+        }
+        if let Some(v) = lookup("BARBICAN_MIN_UID") {
+            config.min_uid = parse("BARBICAN_MIN_UID", v)?;
+        }
+        for (name, value) in [
+            ("BARBICAN_UID_CLAIM", &config.uid_claim),
+            ("BARBICAN_GID_CLAIM", &config.gid_claim),
+        ] {
+            if value.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    name.to_string(),
+                    "must name a token claim".to_string(),
+                ));
+            }
+        }
+        // 0 would let a token make root the owner of an inbox directory.
+        if config.min_uid == 0 {
+            return Err(ConfigError::InvalidValue(
+                "BARBICAN_MIN_UID".to_string(),
+                "must be at least 1".to_string(),
+            ));
         }
         // A trigger must finish before the request carrying it is cut off,
         // or the user gets a 500 while the operation starts.

@@ -1,15 +1,16 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use mongodb::bson::{doc, oid::ObjectId};
+use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
 use std::sync::Arc;
 
 use crate::AppState;
+use crate::handlers::ownership::load_owned_inbox;
 use crate::handlers::trigger::{TriggerOp, trigger_job};
-use common::{AppError, InboxStatus};
+use common::{AppError, Claims, InboxStatus};
 
 /// Response body for inbox publish (202 Accepted)
 #[derive(Debug, Serialize)]
@@ -30,15 +31,11 @@ pub struct PublishInboxResponse {
 /// inbox here. Returns `202 Accepted` once the transfer job is submitted.
 pub async fn publish_inbox(
     State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<ObjectId>,
 ) -> Result<(StatusCode, Json<PublishInboxResponse>), AppError> {
-    // Find the inbox first
-    let inbox = state
-        .store
-        .find_one(doc! { "_id": id })
-        .await
-        .map_err(|e| AppError::DatabaseError(e.to_string()))?
-        .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
+    // Owner or admin only; anyone else gets 404 (ownership.rs).
+    let inbox = load_owned_inbox(&state, &claims, &id).await?;
 
     // Check if inbox is already publishing
     if matches!(inbox.status, InboxStatus::Publishing) {

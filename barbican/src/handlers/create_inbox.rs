@@ -1,4 +1,5 @@
 use axum::{
+    Extension,
     extract::{Json, State},
     http::StatusCode,
 };
@@ -7,7 +8,8 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use crate::AppState;
-use common::{AppError, AppJson, CreateInbox, InboxStatus};
+use crate::handlers::ownership::owner_from_claims;
+use common::{AppError, AppJson, Claims, CreateInbox, InboxStatus};
 
 /// Response body for inbox creation (202 Accepted)
 #[derive(Debug, Serialize)]
@@ -25,10 +27,19 @@ pub struct CreateInboxResponse {
 /// (`/a/b`). A duplicate
 /// `warehouse_path` is rejected: the fast in-process check returns 400, and
 /// the unique index on `warehouse_path` turns a concurrent race into a 409.
+///
+/// The caller becomes the inbox's owner: `preferred_username` and the POSIX
+/// uid/gid from the configured token claims (never from the request body).
+/// A token without them gets `403` (see `handlers::ownership`).
 pub async fn create_inbox(
     State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<CreateInbox>,
 ) -> Result<(StatusCode, AppJson<CreateInboxResponse>), AppError> {
+    // Identity first: a caller who cannot own an inbox learns that before
+    // anything about warehouse paths.
+    let owner = owner_from_claims(&state, &claims)?;
+
     // Validate the path and store its one canonical spelling, so `/a//b/`
     // and `/a/b` collide on the unique index (REVIEW.md rev. 2, B12).
     let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
@@ -54,6 +65,7 @@ pub async fn create_inbox(
         size: input.size,
         status: InboxStatus::Active,
         warehouse_path,
+        owner,
         inbox_path: None,
         lifetime: input.lifetime,
         archive_enabled: input.archive_enabled,

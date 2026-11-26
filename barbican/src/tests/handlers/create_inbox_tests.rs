@@ -43,7 +43,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let request_body = create_test_request("test-inbox", 100);
         let response = app
@@ -87,7 +88,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let request_body = create_test_request("minimal-inbox", 0);
         let response = app
@@ -129,7 +131,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let request_body = create_test_request("test-inbox", 100);
         let response = app
@@ -154,7 +157,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
@@ -188,7 +192,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let request_body = create_test_request("test-inbox", 100);
         let response = app
@@ -213,7 +218,8 @@ mod tests {
         let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         // Send request with empty warehouse_path
         let request_body = r#"{"name": "test", "size": 100, "warehouse_path": ""}"#;
@@ -256,7 +262,8 @@ mod tests {
             let state = create_test_state(Arc::new(MockInboxStore::new()));
             let app = Router::new()
                 .route("/api/v1/inbox", post(create_inbox))
-                .with_state(state);
+                .with_state(state)
+                .layer(axum::Extension(crate::test_utils::owner_claims()));
             assert_eq!(
                 post_create(app, bad).await,
                 StatusCode::BAD_REQUEST,
@@ -283,7 +290,8 @@ mod tests {
         let state = create_test_state(Arc::new(mock_store));
         let app = Router::new()
             .route("/api/v1/inbox", post(create_inbox))
-            .with_state(state);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
         assert_eq!(post_create(app, "exp//run1/").await, StatusCode::ACCEPTED);
     }
 }

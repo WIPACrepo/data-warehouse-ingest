@@ -90,3 +90,33 @@ fn test_request_timeout_must_exceed_citadel_timeout() {
     }
     assert!(load(&[("BARBICAN_REQUEST_TIMEOUT_SECS", "31")]).is_ok());
 }
+
+/// Inbox ownership settings (DESIGN_GOALS F11).
+#[test]
+fn test_ownership_settings() {
+    let c = load(&[]).unwrap();
+    assert_eq!(
+        (c.uid_claim.as_str(), c.gid_claim.as_str(), c.min_uid),
+        ("uidNumber", "gidNumber", 1000)
+    );
+    let c = load(&[
+        ("BARBICAN_UID_CLAIM", "uid"),
+        ("BARBICAN_GID_CLAIM", "gid"),
+        ("BARBICAN_MIN_UID", "500"),
+    ])
+    .unwrap();
+    assert_eq!(
+        (c.uid_claim.as_str(), c.gid_claim.as_str(), c.min_uid),
+        ("uid", "gid", 500)
+    );
+
+    for (name, value) in [
+        ("BARBICAN_UID_CLAIM", " "),
+        ("BARBICAN_GID_CLAIM", ""),
+        ("BARBICAN_MIN_UID", "0"),
+        ("BARBICAN_MIN_UID", "x"),
+    ] {
+        let err = load(&[(name, value)]).unwrap_err();
+        assert!(err.to_string().contains(name), "{name}={value:?}: {err}");
+    }
+}

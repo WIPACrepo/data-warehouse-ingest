@@ -23,6 +23,10 @@ pub struct InboxDB {
     pub size: u64,
     pub status: InboxStatus,
     pub warehouse_path: String,
+    /// The user who owns the inbox (set from the creator's token; never
+    /// from the request body). Barbican restricts access to the owner and
+    /// `admin`; Citadel makes the inbox directory owned by `uid:gid`.
+    pub owner: InboxOwner,
     #[serde(default)]
     pub inbox_path: Option<String>,
     #[serde(default)]
@@ -41,6 +45,18 @@ pub struct InboxDB {
     pub error: Option<InboxError>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Owner of an inbox: the user's login name and POSIX ids.
+///
+/// `username` is the token's `preferred_username` and is what access checks
+/// compare. `uid`/`gid` come from configurable token claims and are the ids
+/// the inbox directory is owned by on the shared storage.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub struct InboxOwner {
+    pub username: String,
+    pub uid: u32,
+    pub gid: u32,
 }
 
 /// Progress tracking for inbox operations

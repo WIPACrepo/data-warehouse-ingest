@@ -10,6 +10,21 @@ use common::InboxDB;
 /// Name of the unique `warehouse_path` index.
 pub const UNIQ_WAREHOUSE_PATH_INDEX: &str = "uniq_warehouse_path";
 
+/// Name of the index serving per-owner inbox lists (DESIGN_GOALS F11).
+pub const OWNER_INDEX: &str = "owner_created";
+
+/// Index for listing a user's inboxes: `owner.username`, newest first.
+pub fn owner_index_spec() -> IndexModel {
+    IndexModel::builder()
+        .keys(mongodb::bson::doc! { "owner.username": 1, "created_at": -1 })
+        .options(
+            IndexOptions::builder()
+                .name(OWNER_INDEX.to_string())
+                .build(),
+        )
+        .build()
+}
+
 /// Build the unique index spec on `warehouse_path` (idempotent).
 ///
 /// A pure helper so it can be unit-tested without touching MongoDB; the
@@ -26,7 +41,8 @@ pub fn ensure_inbox_indexes_spec() -> IndexModel {
         .build()
 }
 
-/// Ensure the `inboxes` collection has the unique `warehouse_path` index.
+/// Ensure the `inboxes` collection has the unique `warehouse_path` index
+/// and the owner index.
 ///
 /// Idempotent (`create_index_one` is a no-op if the index already exists).
 /// Errors are logged and swallowed so a pre-existing index with a different
@@ -50,6 +66,9 @@ pub async fn ensure_inbox_indexes(collection: &Collection<InboxDB>) {
             );
         }
     }
+    if let Err(e) = collection.create_index(owner_index_spec()).await {
+        tracing::warn!("Failed to ensure index {}: {}", OWNER_INDEX, e);
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +86,13 @@ mod tests {
         let options = spec.options.unwrap();
         assert_eq!(options.unique, Some(true));
         assert_eq!(options.name.as_deref(), Some(UNIQ_WAREHOUSE_PATH_INDEX));
+    }
+
+    #[test]
+    fn test_owner_index_spec() {
+        let spec = owner_index_spec();
+        let keys: Vec<_> = spec.keys.keys().cloned().collect();
+        assert_eq!(keys, vec!["owner.username", "created_at"]);
+        assert_eq!(spec.options.unwrap().name.as_deref(), Some(OWNER_INDEX));
     }
 }

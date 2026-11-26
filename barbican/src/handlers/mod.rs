@@ -3,6 +3,7 @@ pub mod delete_inbox;
 pub mod get_inbox;
 pub mod health;
 pub mod list_inboxes;
+pub(crate) mod ownership;
 pub mod publish_inbox;
 pub mod ready;
 pub mod transition;

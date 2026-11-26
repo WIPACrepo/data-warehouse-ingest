@@ -113,6 +113,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         };
 
         // Test role checking methods
@@ -142,6 +143,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         };
 
         // Admin should grant all permissions
@@ -168,6 +170,7 @@ mod tests {
             exp: 9999999999,
             iat: 0,
             resource_access: Some(resource_access),
+            ..Default::default()
         };
 
         // Read should NOT grant write permission

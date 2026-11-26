@@ -163,6 +163,7 @@ mod tests {
             size: 0,
             status: common::models::InboxStatus::Active,
             warehouse_path: "/data/test".to_string(),
+            owner: common::test_utils::test_owner(),
             inbox_path: Some("/inboxes/test".to_string()),
             lifetime: None,
             archive_enabled: true,

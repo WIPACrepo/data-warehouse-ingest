@@ -132,6 +132,7 @@ pub fn citadel_claims(roles: &[&str]) -> Claims {
         exp: usize::MAX,
         iat: 0,
         resource_access: Some(ra),
+        ..Default::default()
     }
 }
 

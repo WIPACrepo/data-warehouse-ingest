@@ -51,9 +51,9 @@ pub mod warehouse;
 pub use adapters::MongoInboxStore;
 #[cfg(feature = "auth")]
 pub use auth::{
-    AuthConfig, AuthError, AuthMiddlewareState, Claims, ClaimsExtractor, ConfigError, Jwk, Jwks,
-    JwksCache, JwtValidator, SecretString, ServiceTokenProvider, ServiceTokenSource,
-    auth_middleware, build_auth_state, is_authorized,
+    AuthConfig, AuthError, AuthMiddlewareState, Claims, ClaimsExtractor, ConfigError,
+    IdentityError, Jwk, Jwks, JwksCache, JwtValidator, SecretString, ServiceTokenProvider,
+    ServiceTokenSource, auth_middleware, build_auth_state, is_authorized,
 };
 pub use config::{logging_setup, shutdown_signal};
 pub use db::{db_collection, db_database, db_setup, db_setup_with_shutdown};
@@ -64,7 +64,7 @@ pub use metrics::{
     metrics_app, router_prometheus, start_metrics_server, start_metrics_server_with_router,
 };
 pub use middleware::router_logging_layer;
-pub use models::{CreateInbox, InboxDB, InboxError, InboxProgress, InboxStatus};
+pub use models::{CreateInbox, InboxDB, InboxError, InboxOwner, InboxProgress, InboxStatus};
 pub use traits::InboxStore;
 
 #[cfg(any(test, feature = "test-utils"))]

@@ -1,16 +1,24 @@
-use axum::extract::{Query, State};
+use axum::{
+    Extension,
+    extract::{Query, State},
+};
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::AppState;
-use common::{AppError, AppJson, InboxDB};
+use crate::handlers::ownership::{caller_username, is_admin};
+use common::{AppError, AppJson, Claims, InboxDB};
 
 /// Query parameters for listing inboxes
 #[derive(Debug, Deserialize)]
 pub struct ListInboxesQuery {
     #[serde(default)]
     pub status: Option<String>,
+    /// Only inboxes owned by this username. `admin` only; anyone else gets
+    /// `403` (they only ever see their own inboxes anyway).
+    #[serde(default)]
+    pub owner: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: u64,
     #[serde(default)]
@@ -56,12 +64,46 @@ pub struct ListInboxesResponse {
     pub has_more: bool,
 }
 
-/// Handler to list all inboxes with optional filtering and pagination
+/// The owner filter for a list request (DESIGN_GOALS F11).
+///
+/// - `admin`: every inbox, or only `?owner=` if given.
+/// - Anyone else: only their own inboxes; `?owner=` is `403`, and a token
+///   without a username owns nothing (`403`, it could never see a result).
+pub(crate) fn owner_filter(
+    admin: bool,
+    caller: Option<&str>,
+    requested: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    if admin {
+        return Ok(requested.map(str::to_string));
+    }
+    if requested.is_some() {
+        return Err(AppError::Forbidden(
+            "the owner filter is only available to admins".to_string(),
+        ));
+    }
+    caller
+        .map(|u| Some(u.to_string()))
+        .ok_or_else(|| AppError::Forbidden("the token has no preferred_username".to_string()))
+}
+
+/// Handler to list inboxes with optional filtering and pagination.
+///
+/// Non-admins see only their own inboxes (see `owner_filter`).
 pub async fn list_inboxes(
     State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Query(params): Query<ListInboxesQuery>,
 ) -> Result<AppJson<ListInboxesResponse>, AppError> {
     let mut filter = doc! {};
+
+    if let Some(owner) = owner_filter(
+        is_admin(&state, &claims),
+        caller_username(&claims),
+        params.owner.as_deref(),
+    )? {
+        filter.insert("owner.username", owner);
+    }
 
     // Filter by status if provided
     if let Some(status) = params.status {

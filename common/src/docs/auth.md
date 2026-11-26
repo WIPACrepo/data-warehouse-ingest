@@ -172,6 +172,18 @@ The decision is the public `is_authorized(claims, service, required_roles)`. It 
 
 A service can build a second `AuthMiddlewareState` in code for a route group with its own roles. Barbican does this for its internal Citadel-callback routes (`*/{start,progress,complete,failure}`): same validator, `required_roles: ["citadel"]`.
 
+### Identity claims
+
+`Claims` keeps `preferred_username` as a field and every other claim not
+named in the struct in `Claims.extra` (`#[serde(flatten)]`), so
+deployment-specific claims can be read by name.
+`Claims::posix_identity(uid_claim, gid_claim, min_id)` returns the caller as
+a `models::InboxOwner { username, uid, gid }`: ids may be JSON numbers,
+numeric strings, or a one-element list of either; missing, non-numeric,
+out-of-range and below-`min_id` values are an `IdentityError` naming the
+claim. Barbican uses it for inbox ownership (Barbican authentication,
+"Inbox Ownership").
+
 ---
 
 ## Service-to-service tokens
