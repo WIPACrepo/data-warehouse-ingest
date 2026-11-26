@@ -8,6 +8,9 @@ Data warehouse ingestion services.
 
 ## Quick Navigation
 
+System-wide design goals, requirements and known gaps:
+[DESIGN_GOALS.md](DESIGN_GOALS.md).
+
 | Component | Documentation | API Reference | Architecture |
 |-----------|---------------|---------------|--------------|
 | Barbican (Frontend) | [Docs](barbican/src/docs/README.md) | [API](barbican/src/docs/api-reference.md) | [Architecture](barbican/src/docs/architecture.md) |
