@@ -329,7 +329,9 @@ With `atomic_transfer = true` (default):
                 - write the commit marker {warehouse}.citadel-commit
                 - rename(temp → warehouse)
                 - a failed commit removes the temp dir and marker (B20)
-4. CLEANUP   remove the inbox, then the commit marker
+4. CLEANUP   remove the inbox, then the commit marker. Never fails the
+            transfer (the data is already published): anything that
+            cannot be removed is reported (see below)
 5. ROLLBACK  (any failure before the commit)
                 - remove_dir_all(temp)  ⇒ no partial data ever appears at
                   the warehouse path
@@ -430,6 +432,19 @@ Source deletion is scoped: `cleanup_source` only removes paths *inside* the
 canonical inbox (external symlink sources are explicitly skipped), then
 removes the inbox directory wholesale. On any failure, sources are never
 touched.
+
+Cleanup runs **after** the commit, so it never fails the transfer (it used
+to: an inbox path that could no longer be resolved turned a published
+transfer into a failed job, whose inbox could then be deleted, leaving the
+published data orphaned). An inbox that is already gone counts as cleaned
+up. If entries cannot be removed (permissions, files still being written),
+the result has `partial_cleanup_completed = false` and an
+`InboxCleanupIncomplete` entry in `errors`, the metric
+`citadel_transfer_errors_total{type="inbox_cleanup_incomplete"}` is
+incremented, `citadel-job` reports `cleanup_complete: false`, and Citadel
+records `inbox_cleanup_incomplete` on the (still `completed`) job. A
+`published` inbox cannot be deleted through the API, so leftovers must be
+removed by an operator.
 
 ---
 

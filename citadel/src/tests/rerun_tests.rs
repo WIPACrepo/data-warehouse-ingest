@@ -157,3 +157,49 @@ async fn test_failed_commit_cleans_up() {
     assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
     assert!(r.inbox.join("a.txt").exists());
 }
+
+// ── Cleanup after the commit never fails the transfer ──────────────────────
+
+/// An inbox that is already gone counts as cleaned up.
+#[tokio::test]
+async fn test_cleanup_of_missing_inbox_is_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let problems = crate::storage::transfer::cleanup_source(&dir.path().join("gone"), &[]).await;
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// Files that cannot be removed after the commit leave the transfer
+/// successful (the data is published), with `partial_cleanup_completed =
+/// false`, an `InboxCleanupIncomplete` entry, and no commit marker left.
+#[tokio::test]
+async fn test_incomplete_cleanup_is_reported_not_failed() {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { nix::libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores directory permissions");
+        return;
+    }
+    let r = Run::new();
+    // A read-only subdirectory: readable for the copy, not removable after.
+    fs::set_permissions(r.inbox.join("sub"), fs::Permissions::from_mode(0o555)).unwrap();
+
+    let result = r.transfer().await;
+
+    // Restore so the temp dir can be removed.
+    let _ = fs::set_permissions(r.inbox.join("sub"), fs::Permissions::from_mode(0o755));
+    let result = result.expect("a committed transfer must not fail on cleanup");
+    assert!(result.success);
+    assert!(!result.partial_cleanup_completed);
+    assert!(
+        result.errors.iter().any(|e| matches!(
+            e,
+            crate::storage::transfer::TransferError::InboxCleanupIncomplete(_)
+        )),
+        "{:?}",
+        result.errors
+    );
+    assert_eq!(
+        fs::read_to_string(r.warehouse.join("sub/b.txt")).unwrap(),
+        "bb"
+    );
+    assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
+}

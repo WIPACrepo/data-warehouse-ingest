@@ -159,3 +159,64 @@ async fn test_progress_is_stored_while_running_only() {
     assert!(stored.progress.is_none());
     client.database(&config.mongodb_database).drop().await.ok();
 }
+
+/// A published job whose inbox was not fully removed stays `completed` and
+/// records `inbox_cleanup_incomplete` for operators.
+#[tokio::test]
+async fn test_incomplete_cleanup_is_recorded_on_completed_job() {
+    use citadel::handlers::job_callback::{
+        INBOX_CLEANUP_INCOMPLETE_CODE, JobCallbackRequest, job_callback,
+    };
+    let (client, config) = fresh_db("citadel_jobapi").await;
+    let barbican = Arc::new(RecordingTransitioner::default());
+    let state = support::app_state(
+        &config,
+        &client,
+        barbican.clone(),
+        Arc::new(MockExecutor::new(config.clone())),
+    );
+    let coll = citadel::db::jobs_collection(&client, &config);
+    let j = job(JobStatus::Running);
+    coll.insert_one(&j).await.unwrap();
+
+    let request: JobCallbackRequest = serde_json::from_value(serde_json::json!({
+        "job_id": j.job_id,
+        "status": "completed",
+        "result": {
+            "success": true, "files_transferred": 2, "total_bytes": 5,
+            "cleanup_complete": false,
+        },
+    }))
+    .unwrap();
+    let (status, _) = job_callback(
+        State(state),
+        Extension(JobCaller::Admin {
+            subject: "tester".into(),
+        }),
+        axum::http::HeaderMap::new(),
+        Json(request),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::OK);
+
+    let stored = coll
+        .find_one(doc! { "job_id": &j.job_id })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, JobStatus::Completed);
+    assert!(
+        stored
+            .errors
+            .iter()
+            .any(|e| e.code == INBOX_CLEANUP_INCOMPLETE_CODE),
+        "{:?}",
+        stored.errors
+    );
+    assert_eq!(
+        barbican.calls(),
+        vec![("publish_complete".to_string(), String::new())]
+    );
+    client.database(&config.mongodb_database).drop().await.ok();
+}

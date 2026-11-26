@@ -47,6 +47,11 @@ pub enum TransferError {
     #[error("Storage error: {0}")]
     StorageError(String),
 
+    /// The inbox could not be fully removed after a successful commit. Never
+    /// fails the transfer (the data is published); reported in the result.
+    #[error("Inbox cleanup incomplete: {0}")]
+    InboxCleanupIncomplete(String),
+
     /// The file at a source path is no longer the one the scan approved: it
     /// was replaced (e.g. by a symlink to a file outside the inbox) between
     /// the scan and the copy. Always fails the transfer (REVIEW.md rev. 2,
@@ -1466,18 +1471,31 @@ async fn rollback_files(files: &[PathBuf]) {
 /// enabled, or files under an external directory symlink) are never touched;
 /// the inbox itself is removed wholesale at the end, which also deletes the
 /// symlink entries.
-async fn cleanup_source(inbox_path: &Path, transferred_files: &[FileInfo]) -> Result<()> {
-    let inbox_canonical = fs::canonicalize(inbox_path).await.map_err(|e| {
-        TransferError::StorageError(format!(
-            "Failed to canonicalize inbox {:?}: {}",
-            inbox_path, e
-        ))
-    })?;
+pub(crate) async fn cleanup_source(
+    inbox_path: &Path,
+    transferred_files: &[FileInfo],
+) -> Vec<String> {
+    // Runs after the commit: nothing here may fail the transfer, since the
+    // data is already published. Problems are returned for the result
+    // instead (it used to return `Err` when the inbox path could not be
+    // resolved, failing a committed transfer).
+    let mut problems = Vec::new();
+    let inbox_canonical = match fs::canonicalize(inbox_path).await {
+        Ok(p) => p,
+        // Already gone: nothing to clean up.
+        Err(e) if e.kind() == ErrorKind::NotFound => return problems,
+        Err(e) => {
+            problems.push(format!("cannot resolve inbox {inbox_path:?}: {e}"));
+            inbox_path.to_path_buf()
+        }
+    };
 
     // Delete individual source files first (inbox-contained only).
     for file in transferred_files {
         if file.source_path.starts_with(&inbox_canonical) {
-            if let Err(e) = fs::remove_file(&file.source_path).await {
+            if let Err(e) = fs::remove_file(&file.source_path).await
+                && e.kind() != ErrorKind::NotFound
+            {
                 warn!("Failed to delete source file {:?}: {}", file.source_path, e);
             }
         } else {
@@ -1490,11 +1508,13 @@ async fn cleanup_source(inbox_path: &Path, transferred_files: &[FileInfo]) -> Re
 
     // Remove the inbox directory and any remaining entries (symlinks, empty
     // dirs, failed stragglers).
-    if let Err(e) = fs::remove_dir_all(inbox_path).await {
+    if let Err(e) = fs::remove_dir_all(inbox_path).await
+        && e.kind() != ErrorKind::NotFound
+    {
         warn!("Failed to remove inbox directory {:?}: {}", inbox_path, e);
+        problems.push(format!("cannot remove inbox {inbox_path:?}: {e}"));
     }
-
-    Ok(())
+    problems
 }
 
 /// Build a [`TransferError::TransferFailed`] for failures that occur before
@@ -2021,9 +2041,21 @@ pub async fn transfer_files_with_metrics(
 
     let total_bytes = counters.byte_count.load(Ordering::SeqCst);
 
-    // Step 9: Cleanup source files and directories.
+    // Step 9: Cleanup source files and directories. Never fails the
+    // transfer; an incomplete cleanup is reported in the result.
     drop(lock);
-    cleanup_source(inbox_path, &transferred).await?;
+    let cleanup_problems = cleanup_source(inbox_path, &transferred).await;
+    if !cleanup_problems.is_empty() {
+        warn!(
+            "Transfer committed, but the inbox was not fully removed: {}",
+            cleanup_problems.join("; ")
+        );
+        if let Some(m) = metrics.as_ref() {
+            m.transfer_errors_total
+                .with_label_values(&["inbox_cleanup_incomplete"])
+                .inc();
+        }
+    }
     if let Some(marker) = &marker
         && let Err(e) = fs::remove_file(marker).await
     {
@@ -2053,6 +2085,12 @@ pub async fn transfer_files_with_metrics(
     // `max_errors_before_fail` > 1) do not fail the transfer but are
     // reported to callers via `result.errors`.
     result.errors = collected_errors;
+    result.partial_cleanup_completed = cleanup_problems.is_empty();
+    result.errors.extend(
+        cleanup_problems
+            .into_iter()
+            .map(TransferError::InboxCleanupIncomplete),
+    );
     Ok(result)
 }
 

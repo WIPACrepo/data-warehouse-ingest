@@ -84,6 +84,10 @@ pub struct TransferResult {
     pub success: bool,
     pub files_transferred: usize,
     pub total_bytes: u64,
+    /// The inbox was fully removed after the commit. `false` means the data
+    /// is published but files were left in the inbox; Citadel records it on
+    /// the job (`inbox_cleanup_incomplete`).
+    pub cleanup_complete: bool,
 }
 
 /// Job configuration from environment
@@ -220,6 +224,7 @@ mod tests {
             success: true,
             files_transferred: 1,
             total_bytes: 10,
+            cleanup_complete: true,
         }
     }
 
@@ -753,6 +758,7 @@ async fn main() {
                 success: false,
                 files_transferred: 0,
                 total_bytes: 0,
+                cleanup_complete: true,
             }
         }
     };
@@ -807,6 +813,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
             success: false,
             files_transferred: 0,
             total_bytes: 0,
+            cleanup_complete: true,
         };
     };
 
@@ -842,6 +849,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
                 success: r.success,
                 files_transferred: r.files_transferred.len(),
                 total_bytes: r.total_bytes,
+                cleanup_complete: r.partial_cleanup_completed,
             }
         }
         Err(e) => {
@@ -857,6 +865,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
                 success: false,
                 files_transferred: 0,
                 total_bytes: 0,
+                cleanup_complete: true,
             }
         }
     }
@@ -879,6 +888,7 @@ async fn execute_delete(config: &JobConfig) -> TransferResult {
         success,
         files_transferred: 0,
         total_bytes: 0,
+        cleanup_complete: true,
     }
 }
 

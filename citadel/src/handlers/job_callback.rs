@@ -42,7 +42,18 @@ pub struct CallbackResult {
     pub success: bool,
     pub files_transferred: usize,
     pub total_bytes: u64,
+    /// `false`: published, but the inbox was not fully removed afterwards.
+    /// Absent (older workers) means complete.
+    #[serde(default = "complete")]
+    pub cleanup_complete: bool,
 }
+
+fn complete() -> bool {
+    true
+}
+
+/// Error code recorded on a completed job whose inbox was not fully removed.
+pub const INBOX_CLEANUP_INCOMPLETE_CODE: &str = "inbox_cleanup_incomplete";
 
 #[derive(Debug, Serialize)]
 pub struct JobCallbackResponse {
@@ -327,7 +338,25 @@ pub async fn job_callback(
     let outcome = match request.status.as_str() {
         "completed" => match request.result {
             Some(result) if result.success => {
-                Outcome::completed(result.files_transferred, result.total_bytes)
+                let mut outcome = Outcome::completed(result.files_transferred, result.total_bytes);
+                if !result.cleanup_complete {
+                    // Still `completed` (the data is published); recorded so
+                    // operators can remove what was left in the inbox.
+                    let inbox_dir = app_state.config.inbox_base_path.join(job.inbox_id.to_hex());
+                    warn!(
+                        "Job {} published, but inbox {:?} was not fully removed",
+                        job.job_id, inbox_dir
+                    );
+                    outcome.errors.push(JobError {
+                        code: INBOX_CLEANUP_INCOMPLETE_CODE.to_string(),
+                        message: format!(
+                            "Published, but files were left in {}; remove them by hand",
+                            inbox_dir.display()
+                        ),
+                        timestamp: event_time,
+                    });
+                }
+                outcome
             }
             Some(result) => failed(
                 JobStatus::Failed,

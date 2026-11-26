@@ -384,19 +384,20 @@ X-Callback-Secret: <shared-secret>
   "result": {
     "success": true,
     "files_transferred": 10,
-    "total_bytes": 1048576
+    "total_bytes": 1048576,
+    "cleanup_complete": true
   }
 }
 ```
 
-`timestamp` and `nonce` are optional in the schema (required only on the worker path).
+`timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards.
 
 **Behavior:**
 1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (B8; Citadel does not start without one).
 2. **Timestamp validation**: `age < 300 s` (`NONCE_TTL_SECS`) and no more than 60 s in the future (`TIMESTAMP_SKEW_SECS`). `citadel-job` stamps a fresh timestamp + UUID nonce on **every** send attempt (including retries), so long-running jobs are not rejected
 3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows (B9)
 4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed` (B11)
-5. On `completed` + `success`: sets `Completed`, records `JobResult`; the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
+5. On `completed` + `success`: sets `Completed`, records `JobResult` (with `cleanup_complete: false`, also an error entry `inbox_cleanup_incomplete` naming the inbox directory; the job stays `completed`); the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError`
 7. On `timed_out`: sets `TimedOut`
 8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions` (B16)
