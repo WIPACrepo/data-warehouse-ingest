@@ -43,7 +43,7 @@ pub mod fixtures;
 pub mod helpers;
 ```
 
-`test_utils` and `MockInboxStore` exist only when `common` is compiled for its own unit tests (`cfg(test)`) or with the **`test-utils`** feature. Downstream crates get them by enabling that feature — Barbican, for example, declares `common` a second time as a dev-dependency with `features = ["test-utils"]`, so plain `cargo test -p barbican` sees `common::test_utils` and `common::MockInboxStore` while its production build (normal dependency, `auth` only) does not. `mockall`, `rsa` (with its `getrandom` feature) and `base64` are optional dependencies enabled only by `test-utils`, which keeps them out of production dependency graphs. (`rand` is no longer a dependency of `common`.)
+`test_utils` and `MockInboxStore` exist only when `common` is compiled for its own unit tests (`cfg(test)`) or with the **`test-utils`** feature. Downstream crates get them by enabling that feature — Barbican, for example, declares `common` a second time as a dev-dependency with `features = ["test-utils"]`, so plain `cargo test -p barbican` sees `common::test_utils` and `common::MockInboxStore` while its production build (normal dependency, `auth` only) does not. `mockall`, `rsa` (with its `getrandom` feature), `p384` and `base64` are optional dependencies enabled only by `test-utils`, which keeps them out of production dependency graphs. (`rand` is no longer a dependency of `common`.)
 
 | Feature | Enables |
 |---------|---------|
@@ -69,7 +69,10 @@ A workspace-wide `cargo test` enables `auth`/`test-utils` through the services' 
 
 `common/src/test_utils/auth_mock.rs` (feature `test-utils`) signs real RS256 JWTs so tests exercise the production validator end to end:
 
-- **Signing key**: a 2048-bit RSA key **generated at runtime** on first use and shared by the whole test process (`OnceLock`); no private key is stored in the repository. Generation adds a few seconds to each test binary that uses it. `kid` = `TEST_RSA_KID`.
+- **Signing keys**: generated **at run time** on first use and shared by the whole test process (`OnceLock`); no private key is stored in the repository.
+  - RSA 2048 (`rsa` crate), `kid` = `TEST_RSA_KID`, for RS256.
+  - P-384 (`p384` crate), `kid` = `TEST_ES384_KID`, for ES384: `test_es384_jwk()`, `sign_test_jwt_es384(&claims)`.
+- **Speed**: the workspace `Cargo.toml` compiles the key-generation crates (`rsa`, `num-bigint-dig`, `p384`, `primeorder`, `crypto-bigint`) with `opt-level = 3` even in debug/test builds. Unoptimized, the RSA key took several seconds, over 10 s under parallel load, so service-token requests to the mock Keycloak (10 s timeout) failed intermittently ("error sending request"). Optimized, generation takes a fraction of a second; release builds are unaffected.
 - `test_signing_jwks()` — JWKS containing the test public key.
 - `sign_test_jwt(&claims)` — sign arbitrary claims.
 - `test_claims(issuer, aud, service, roles, ttl_secs)` — standard claims with `resource_access.<service>.roles`; a negative `ttl_secs` gives an expired token.

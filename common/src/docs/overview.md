@@ -117,7 +117,7 @@ Documented in [auth.md](auth.md).
 - `InboxBuilder`, `CreateInboxBuilder` — builder pattern for fixtures
 - Fixture/helper functions (`create_test_inbox`, `create_test_store`, ...)
 - `MockInboxStore` (re-exported from the crate root under `cfg(test)` / `test-utils`)
-- With `test-utils`: auth mocks (`mock_jwks`, `generate_test_token`) and real RS256 signing with a runtime-generated key (`sign_test_jwt`, `test_claims`, `start_test_keycloak`)
+- With `test-utils`: auth mocks (`mock_jwks`, `generate_test_token`) and real RS256 and ES384 signing with run-time generated keys (`sign_test_jwt`, `sign_test_jwt_es384`, `test_claims`, `start_test_keycloak`)
 
 The `test_utils` module itself is compiled only under `cfg(test)` or the `test-utils` feature.
 
@@ -208,7 +208,7 @@ Because `` `common` `` defines a single `InboxDB` type and both services connect
 - `tokio`, `tower-http`, `tracing`, `tracing-subscriber` — async, middleware, logging
 - `async-trait`, `chrono`, `futures-util`, `reqwest`, `thiserror` — async traits, time, streams, HTTP client (JWKS, service tokens), errors
 - Optional, feature `auth`: `jsonwebtoken`, `prometheus`, `once_cell`
-- Optional, feature `test-utils` (implies `auth`): `mockall`, `rsa` (feature `getrandom`), `base64`
+- Optional, feature `test-utils` (implies `auth`): `mockall`, `rsa` (feature `getrandom`), `p384` (feature `pkcs8`), `base64`
 - Dev-dependencies: `mockall` (for `cfg(test)` mocks), `tower`
 
 Features (none on by default): `auth`; `test-utils` (= `auth` + mocks/keygen); `integration-tests` (implies `test-utils`, gates `common/tests/`). The crate builds with `--no-default-features` and `cargo test -p common` runs standalone; CI checks both.
@@ -219,7 +219,7 @@ Per the workspace `AGENTS.md`:
 - Each crate keeps its own `src/tests/` directory with `test_utils/`.
 - Integration tests requiring services (e.g., MongoDB) live in `tests/` and are gated behind the `integration-tests` feature flag.
 
-> **Policy note:** `common` should not pull in service-specific logic (filesystem operations, job executors). JWT handling is shared by both services and therefore lives here, but behind the optional `auth` feature; test-only crates (`mockall`, `rsa`, `base64`) are optional and only enabled by `test-utils`. Keeping the dependency surface small keeps the shared library easy to reason about and fast to compile.
+> **Policy note:** `common` should not pull in service-specific logic (filesystem operations, job executors). JWT handling is shared by both services and therefore lives here, but behind the optional `auth` feature; test-only crates (`mockall`, `rsa`, `p384`, `base64`) are optional and only enabled by `test-utils`. Keeping the dependency surface small keeps the shared library easy to reason about and fast to compile.
 
 ---
 

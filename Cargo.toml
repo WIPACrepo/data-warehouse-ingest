@@ -38,6 +38,8 @@ prometheus = "0.13"
 rand = "0.9"
 reqwest = { version = "0.12", features = ["json"] }
 rsa = "0.9"
+# Test-only (common `test-utils`): run-time P-384 test key for ES384 tests.
+p384 = { version = "0.13", features = ["pkcs8"] }
 serde = "1.0.228"
 serde-aux = "4.7.0"
 serde_json = "1.0"
@@ -52,3 +54,20 @@ tower-http = { version = "0.6.8", features = ["cors", "metrics", "catch-panic", 
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 uuid = { version = "1.0", features = ["v4", "serde"] }
+
+# Test-key generation (`common::test_utils`) uses these crates. Unoptimized,
+# a 2048-bit RSA key took several seconds, over 10 s under parallel load,
+# which made token requests to the mock Keycloak time out intermittently.
+# Optimizing just these crates in debug/test builds keeps generation fast;
+# release builds are optimized anyway.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.p384]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
