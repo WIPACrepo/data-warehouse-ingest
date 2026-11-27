@@ -12,7 +12,7 @@ See [Recursive Transfer](recursive-transfer.md) for the happy-path design and
 - [Symlink Chain Resolution](#symlink-chain-resolution)
 - [TOCTOU Vulnerabilities](#toctou-vulnerabilities)
 - [Symlink Farm Attacks](#symlink-farm-attacks)
-- [Risks of `allow_external_symlinks = true`](#risks-of-allow_external_symlinks--true)
+- [Risks of Allowed External Symlink Roots](#risks-of-allowed-external-symlink-roots)
 - [Other Edge Cases](#other-edge-cases)
 
 ---
@@ -53,8 +53,9 @@ Mitigation — **two-layer external check** (both must pass to be "internal"):
 3. **`st_dev` comparison (bind-mount specific):** the resolved target's
    device number must equal the **inbox root's** device number. A bind
    mounted subtree canonicalizes under the inbox path but carries a
-   different `st_dev`, so it is classified external and rejected under the
-   default `allow_external_symlinks = false`.
+   different `st_dev`, so it is classified external. It is then rejected:
+   its canonical path lies under the inbox base, which no allowed root can
+   grant (see [Risks of Allowed External Symlink Roots](#risks-of-allowed-external-symlink-roots)).
 
 Limitation: a bind mount of the *same* filesystem onto itself (same
 `st_dev`, different mount point) is indistinguishable from a normal
@@ -144,28 +145,43 @@ copied data or exhaust resources:
   shared directory's contents, so farms amplify I/O — the limits above are
   what keeps that bounded.
 
-## Risks of `allow_external_symlinks = true`
+## Risks of Allowed External Symlink Roots
 
-Enabling external symlinks is a **security-critical** configuration change:
+A symlink whose resolved target lies outside the inbox is published only if
+the canonical target is under an **allowed root** and under none of the
+forbidden areas: the inbox base, the warehouse
+(`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` and `/run/citadel`
+(`storage::transfer::ExternalPolicy`, checked by the integrity scan and the
+copy; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
+Roots come from the `link_sources` of `CITADEL_KUBE_JOB_VOLUMES_FILE`
+(Kubernetes) or `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (mock executor); with
+no roots, every external symlink is refused. Listing a root is a
+**security-critical** configuration change:
 
-1. **Read amplification** — the transfer reads (and copies into the
-   warehouse, where Citadel's principals can access it) any file the
-   job's user can read, regardless of path.
-2. **Information disclosure into the warehouse** — external content lands
-   under the *inbox-relative* link path in the protected base; downstream
-   consumers (catalog, LTA) see it as ordinary published data.
-3. **Data-exfiltration primitive** — a malicious submitter who can create
-   links could stage reads of files they are not otherwise entitled to
-   publish (bounded by the job user's filesystem ACLs).
-4. **External directories are fully recursed** — every file under an
-   external directory symlink is copied (and counted against
-   `max_total_files`); a link to `/` would copy the entire filesystem if
-   limits allowed it.
+1. **No owner check** (by decision) — the job reads as the service account,
+   not as the inbox owner. Anything under a root that the service account
+   can read can be published by **any** user who links to it, whether or
+   not that user could read it. Only list roots whose content every inbox
+   owner may publish.
+2. **Everything under a root is publishable** — external content lands
+   under the *inbox-relative* link path in the warehouse; downstream
+   consumers (catalog, LTA) see it as ordinary published data. A link to a
+   root directory copies its whole subtree (bounded by `max_total_files`
+   and the byte budget).
+3. **Roots must not overlap Citadel's areas (enforced)** — at startup a
+   root that equals, contains or lies inside the inbox base, the warehouse,
+   `/etc/citadel` or `/run/citadel` is an error, as are `/`, relative paths,
+   `.`/`..` segments and `,`. At transfer time roots and forbidden areas are
+   canonicalized, so a root that is itself a symlink into a forbidden area
+   grants nothing there.
+4. **An unmounted root grants nothing** — a root that cannot be
+   canonicalized when the transfer starts is skipped with a warning, and
+   symlinks into it are refused.
 
-The external check still applies (target is resolved and validated for
-`..`/control characters, depth-bounded), and the *source* is never
-deleted. But the *content boundary* of the inbox is gone. **Default is
-`false`; keep it `false` unless there is an explicit, reviewed reason.**
+The rest of the external check still applies (target resolved hop by hop,
+validated for `..`/control characters, depth-bounded), and the *source* is
+never deleted. On Kubernetes, link sources are mounted **read-only** in the
+job's main container only, never in the take-over init container.
 
 ## Other Edge Cases
 

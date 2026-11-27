@@ -12,9 +12,9 @@ use crate::jobs::types::ExecutorJobState;
 use crate::models::JobDB;
 use k8s_openapi::api::batch::v1::Job as K8sJob;
 use k8s_openapi::api::core::v1::{
-    Capabilities, Container, EmptyDirVolumeSource, EnvVar, PersistentVolumeClaimVolumeSource,
-    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, Secret, SecretVolumeSource,
-    SecurityContext, Volume, VolumeMount,
+    Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
+    PodTemplateSpec, ResourceRequirements, Secret, SecretVolumeSource, SecurityContext, Volume,
+    VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -108,20 +108,24 @@ impl KubernetesExecutor {
     ) -> Result<K8sJob> {
         let job_name = format!("citadel-job-{}", job.job_id);
 
-        // Shared storage. `CitadelConfig::validate_job_storage` already
-        // requires these at startup; this guards configs built in code.
-        let pvc = |name: &Option<String>, var: &str| {
+        // Shared storage (decision 27). `CitadelConfig::validate_job_storage`
+        // already requires the volumes file at startup; this guards configs
+        // built in code.
+        let job_volumes = config.kube_job_volumes.as_ref().ok_or_else(|| {
+            AppError::KubernetesError(
+                "CITADEL_KUBE_JOB_VOLUMES_FILE is not set; cannot mount job storage".to_string(),
+            )
+        })?;
+        let required = |name: &Option<String>, var: &str| {
             name.clone()
                 .filter(|n| !n.trim().is_empty())
                 .ok_or_else(|| {
                     AppError::KubernetesError(format!("{var} is not set; cannot mount job storage"))
                 })
         };
-        let inbox_pvc = pvc(&config.kube_inbox_pvc, "CITADEL_KUBE_INBOX_PVC")?;
-        let protected_pvc = pvc(&config.kube_protected_pvc, "CITADEL_KUBE_PROTECTED_PVC")?;
         // Where job pods reach Citadel (was a hard-coded
         // `citadel.citadel.svc` host). Required at startup too.
-        let callback_base = pvc(
+        let callback_base = required(
             &config.kube_callback_base_url,
             "CITADEL_KUBE_CALLBACK_BASE_URL",
         )?;
@@ -238,29 +242,40 @@ impl KubernetesExecutor {
                 }),
                 ..Default::default()
             }),
-            volume_mounts: Some(vec![
-                VolumeMount {
-                    name: "job-key".to_string(),
-                    mount_path: JOB_KEY_MOUNT.to_string(),
+            volume_mounts: Some(
+                vec![
+                    VolumeMount {
+                        name: "job-key".to_string(),
+                        mount_path: JOB_KEY_MOUNT.to_string(),
+                        read_only: Some(true),
+                        ..Default::default()
+                    },
+                    VolumeMount {
+                        name: "tmp".to_string(),
+                        mount_path: "/tmp".to_string(),
+                        ..Default::default()
+                    },
+                    VolumeMount {
+                        name: "inboxes".to_string(),
+                        mount_path: config.inbox_base_path.to_string_lossy().to_string(),
+                        ..Default::default()
+                    },
+                    VolumeMount {
+                        name: "protected".to_string(),
+                        mount_path: config.protected_base_path.to_string_lossy().to_string(),
+                        ..Default::default()
+                    },
+                ]
+                .into_iter()
+                // Link sources: read-only, whatever the file says.
+                .chain(job_volumes.link_sources.iter().map(|l| VolumeMount {
+                    name: l.volume.name.clone(),
+                    mount_path: l.mount_path.to_string_lossy().to_string(),
                     read_only: Some(true),
                     ..Default::default()
-                },
-                VolumeMount {
-                    name: "tmp".to_string(),
-                    mount_path: "/tmp".to_string(),
-                    ..Default::default()
-                },
-                VolumeMount {
-                    name: "inboxes".to_string(),
-                    mount_path: config.inbox_base_path.to_string_lossy().to_string(),
-                    ..Default::default()
-                },
-                VolumeMount {
-                    name: "protected".to_string(),
-                    mount_path: config.protected_base_path.to_string_lossy().to_string(),
-                    ..Default::default()
-                },
-            ]),
+                }))
+                .collect(),
+            ),
             ..Default::default()
         };
         let mut container = container;
@@ -283,23 +298,10 @@ impl KubernetesExecutor {
                 empty_dir: Some(EmptyDirVolumeSource::default()),
                 ..Default::default()
             },
-            Volume {
-                name: "inboxes".to_string(),
-                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                    claim_name: inbox_pvc.to_string(),
-                    read_only: Some(false),
-                }),
-                ..Default::default()
-            },
-            Volume {
-                name: "protected".to_string(),
-                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-                    claim_name: protected_pvc.to_string(),
-                    read_only: Some(false),
-                }),
-                ..Default::default()
-            },
+            job_volumes.inbox.clone(),
+            job_volumes.protected.clone(),
         ];
+        volumes.extend(job_volumes.link_sources.iter().map(|l| l.volume.clone()));
         // Inbox ownership (DESIGN_GOALS F11): an init container takes the
         // inbox over before the main container starts, and passes its result
         // through a shared emptyDir.
@@ -899,16 +901,28 @@ pub(crate) mod storage_tests {
     use crate::jobs::types::JobType;
     use mongodb::bson::oid::ObjectId;
 
-    /// A Kubernetes-ready config: PVCs set, absolute base paths.
+    /// Job volumes used by [`storage_config`]: PVCs for inbox and
+    /// warehouse, one hostPath link source.
+    pub(crate) const TEST_VOLUMES: &str = r#"{
+        "inbox": { "persistentVolumeClaim": { "claimName": "inbox-pvc" } },
+        "protected": { "persistentVolumeClaim": { "claimName": "warehouse-pvc" } },
+        "link_sources": [
+            { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
+        ]
+    }"#;
+
+    /// A Kubernetes-ready config: job volumes set, absolute base paths.
     pub(crate) fn storage_config() -> CitadelConfig {
-        CitadelConfig {
+        let volumes = super::super::job_volumes::parse(TEST_VOLUMES).unwrap();
+        let mut config = CitadelConfig {
             kube_callback_base_url: Some("http://citadel.dw.svc.cluster.local:8081/".into()),
             inbox_base_path: "/srv/inboxes".into(),
             protected_base_path: "/srv/warehouse".into(),
-            kube_inbox_pvc: Some("inbox-pvc".to_string()),
-            kube_protected_pvc: Some("warehouse-pvc".to_string()),
             ..CitadelConfig::default()
-        }
+        };
+        config.inbox.external_symlink_roots = volumes.link_roots();
+        config.kube_job_volumes = Some(volumes);
+        config
     }
 
     fn pod(config: &CitadelConfig, job_type: JobType, inbox_id: ObjectId) -> PodSpec {
@@ -1144,21 +1158,52 @@ pub(crate) mod storage_tests {
     }
 
     #[test]
-    fn test_missing_pvc_is_an_error() {
+    fn test_missing_job_volumes_is_an_error() {
         let id = ObjectId::new();
         let job = JobDB::new("j".to_string(), id, publish(id, "/a"), "kubernetes");
-        for config in [
-            CitadelConfig {
-                kube_inbox_pvc: None,
-                ..storage_config()
-            },
-            CitadelConfig {
-                kube_protected_pvc: Some(" ".to_string()),
-                ..storage_config()
-            },
-        ] {
-            assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
-        }
+        let config = CitadelConfig {
+            kube_job_volumes: None,
+            ..storage_config()
+        };
+        assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
+    }
+
+    /// Decision 27: link sources are mounted read-only at their paths in the
+    /// main container only, and their paths reach the job as the allowed
+    /// external-symlink roots. The init container sees only the inbox.
+    #[test]
+    fn test_link_sources_are_read_only() {
+        let id = ObjectId::new();
+        let pod = pod(&storage_config(), publish(id, "/a"), id);
+        let link = pod.containers[0]
+            .volume_mounts
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| m.name == "link-source-0")
+            .expect("link source mounted");
+        assert_eq!(link.mount_path, "/data/user");
+        assert_eq!(link.read_only, Some(true));
+        let volume = pod
+            .volumes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|v| v.name == "link-source-0")
+            .unwrap();
+        assert_eq!(volume.host_path.as_ref().unwrap().path, "/data/user");
+        assert_eq!(
+            env(&pod)["CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS"],
+            "/data/user"
+        );
+        let init_mounts: Vec<_> = pod.init_containers.as_ref().unwrap()[0]
+            .volume_mounts
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        assert!(!init_mounts.iter().any(|m| m.starts_with("link-source")));
     }
 
     /// DESIGN_GOALS F11: an init container takes the inbox over with just

@@ -148,8 +148,8 @@ CITADEL_TOKEN_LEEWAY_MS=5000
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` | `kubernetes` or `mock` (any case); anything else is a startup error |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* | Path to Kubernetes config file; **effective** — when set, `KubernetesExecutor` loads it via `kube::Config::from_path` (else in-cluster/default resolution) |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` | Namespace for K8s jobs; **effective** — passed into every job spec |
-| `CITADEL_KUBE_INBOX_PVC` | *(unset)* | PVC **in `CITADEL_KUBE_NAMESPACE`** with the inbox tree; mounted in job pods at `CITADEL_INBOX_BASE_PATH`. **Required** with the Kubernetes executor (startup error otherwise) |
-| `CITADEL_KUBE_PROTECTED_PVC` | *(unset)* | PVC **in `CITADEL_KUBE_NAMESPACE`** with the protected warehouse; mounted in job pods at `CITADEL_PROTECTED_BASE_PATH`. **Required** with the Kubernetes executor |
+| `CITADEL_KUBE_JOB_VOLUMES_FILE` | *(unset)* | Path to the JSON file describing job pod volumes: inbox, warehouse and optional link sources (see [Job storage](#job-storage-kubernetes)). **Required** with the Kubernetes executor (startup error otherwise) |
+| ~~`CITADEL_KUBE_INBOX_PVC`~~, ~~`CITADEL_KUBE_PROTECTED_PVC`~~ | — | **Removed**: replaced by `CITADEL_KUBE_JOB_VOLUMES_FILE`. Setting either is a startup error |
 | `CITADEL_JOB_IMAGE` | `citadel:latest` | Container image for K8s jobs |
 | `CITADEL_JOB_BINARY` | `citadel-job` | Binary name within the image |
 | `CITADEL_JOB_MAX_DURATION_SECS` | `86400` | Maximum job duration (24h); enforced as the K8s `activeDeadlineSeconds` and by the poller's timeout detection |
@@ -162,8 +162,7 @@ CITADEL_JOB_EXECUTOR=mock
 CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_CONFIG_PATH=/etc/kubernetes/config
 CITADEL_KUBE_NAMESPACE=citadel-jobs
-CITADEL_KUBE_INBOX_PVC=citadel-inboxes
-CITADEL_KUBE_PROTECTED_PVC=citadel-warehouse
+CITADEL_KUBE_JOB_VOLUMES_FILE=/etc/citadel-config/job-volumes.json
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_BINARY=citadel-job
 CITADEL_JOB_MAX_DURATION_SECS=86400
@@ -176,24 +175,54 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 
 ### Job storage (Kubernetes)
 
-Job pods mount two PersistentVolumeClaims at Citadel's own base paths
-([architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)):
+Job pods mount the shared storage at Citadel's own base paths
+([architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)).
+The operator describes the volumes in `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON
+file in Kubernetes' own volume schema
+([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
+A typical place for it is a ConfigMap mounted into the Citadel pod; Citadel
+reads it at startup, and job pods never see the file.
 
-| Volume | Claim | Mounted at |
-|--------|-------|------------|
-| `inboxes` | `CITADEL_KUBE_INBOX_PVC` | `CITADEL_INBOX_BASE_PATH` |
-| `protected` | `CITADEL_KUBE_PROTECTED_PVC` | `CITADEL_PROTECTED_BASE_PATH` |
+```json
+{
+  "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
+  "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
+  "link_sources": [
+    { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
+  ]
+}
+```
+
+| Key | Required | Volume name | Mounted at | Containers |
+|-----|----------|-------------|------------|------------|
+| `inbox` | yes | `inboxes` | `CITADEL_INBOX_BASE_PATH` | main and `take-ownership` init |
+| `protected` | yes | `protected` | `CITADEL_PROTECTED_BASE_PATH` | main |
+| `link_sources[i]` | no | `link-source-{i}` | its `mount_path`, **read-only** | main only |
+
+File rules (startup error otherwise):
+
+- Each value (and each `source`) is a Kubernetes volume source **without**
+  `name` (Citadel names the volumes), with exactly one type out of
+  `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs`, `csi`. Storage only:
+  a Secret or ConfigMap as a link source would let users publish its content
+  through a symlink. Kubernetes validates the rest when the Job is created.
+- Unknown keys are refused, at the top level and in `link_sources` entries.
+- Each `mount_path` follows the root rules of
+  `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (see
+  [Inbox Security Settings](#inbox-security-settings-inboxconfig)) and must
+  not repeat. The mount paths **are** the allowed external-symlink roots, so
+  setting `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` as well is a startup error.
 
 Deployment requirements:
 
-- **Same data as Citadel.** The claims must show the job pod the same files
-  Citadel sees at those paths: Citadel creates inbox directories, and the job
-  reads and writes them. Mount the same storage in the Citadel pod at the
-  same paths.
-- **Job namespace.** A pod can only mount a PVC from its own namespace, so
-  both claims must exist in `CITADEL_KUBE_NAMESPACE` (default
-  `citadel-jobs`). If Citadel runs elsewhere, bind a second claim in each
-  namespace to the same shared storage (for example NFS or CephFS).
+- **Same data as Citadel.** The `inbox` and `protected` volumes must show the
+  job pod the same files Citadel sees at those paths: Citadel creates inbox
+  directories, and the job reads and writes them. Mount the same storage in
+  the Citadel pod at the same paths.
+- **Job namespace.** A `persistentVolumeClaim` source names a claim in
+  `CITADEL_KUBE_NAMESPACE` (default `citadel-jobs`): a pod can only mount a
+  PVC from its own namespace. `hostPath`, `nfs`, `cephfs` and `csi` sources
+  need no claim.
 - **ReadWriteMany.** Citadel and several job pods use the storage at the
   same time.
 - **Ownership.** Job pods run as `CITADEL_SERVICE_UID`/`_GID` (default
@@ -208,7 +237,7 @@ Deployment requirements:
   namespace or an exemption).
 
 Startup check (`CitadelConfig::validate_job_storage`, service only): with
-`CITADEL_JOB_EXECUTOR=kubernetes`, both claim names and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, both base
+`CITADEL_JOB_EXECUTOR=kubernetes`, `CITADEL_KUBE_JOB_VOLUMES_FILE` and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, both base
 paths absolute, and `CITADEL_INBOX_ATOMIC_TRANSFER=true` (only the atomic
 transfer is safe to rerun, see below), or Citadel exits. The mock executor
 needs none of these.
@@ -258,7 +287,8 @@ defends against.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` | `false` | Allow symlinks pointing outside the inbox tree (⚠ security-critical; default-deny) |
+| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` mount paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
+| ~~`CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS`~~ | — | **Removed**: replaced by the allowed roots. Setting it is a startup error |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` | Maximum directory traversal depth |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` | Collect up to N errors before failing the transfer (fails on the Nth) |
 | `CITADEL_INBOX_MAX_PATH_LENGTH` | `4096` | Maximum combined warehouse path length in bytes (`0` = unlimited) |
@@ -272,8 +302,8 @@ defends against.
 | `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT` | `10` | Headroom over the inbox's declared size: a publish may write at most `size × (1 + percent/100)` when the inbox declared a size (not `0`), and never more than the cap |
 
 ```bash
-# Security-critical defaults (already the built-in values)
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=false
+# Security-critical defaults (already the built-in values;
+# CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS unset = no external symlinks)
 CITADEL_INBOX_MAX_RECURSION_DEPTH=25
 CITADEL_INBOX_MAX_SYMLINK_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=100000
@@ -284,10 +314,23 @@ CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 CITADEL_INBOX_MAX_TOTAL_BYTES=10995116277760   # e.g. 10 TiB
 ```
 
-> **Warning**: enabling `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=true` lets a
-> transfer read arbitrary files the job user can access and copy them into
-> the protected warehouse. Only enable it per-deployment with a reviewed
-> reason; see [Symlink Limitations](symlink-limitations.md).
+**External symlink roots.** A symlink whose fully resolved target lies
+outside the inbox is published only if its canonical target is under an
+allowed root and not under the inbox base, the warehouse
+(`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` or `/run/citadel`. The
+integrity scan and the copy both check it; otherwise the publish fails
+(`ExternalSymlinkNotAllowed` in the copy, an integrity failure in the scan). Each root must be absolute with plain segments only
+(no `.`/`..`), not `/`, without `,`, and must not equal, contain or lie
+inside the inbox base, the warehouse, `/etc/citadel` or `/run/citadel`
+(startup error otherwise, in the service and in jobs). Roots are
+canonicalized at transfer time: a root that is a symlink grants nothing in
+those forbidden areas, and a root that is not mounted grants nothing.
+
+> **Warning**: there is **no owner check**. The job reads as the service
+> account, so anything under a root that the service account can read can
+> be published by any user who links to it. Only list roots whose content
+> every inbox owner may publish; see
+> [Symlink Limitations](symlink-limitations.md#risks-of-allowed-external-symlink-roots).
 >
 > **Note**: `CITADEL_PROTECTED_BASE_PATH` (Storage Paths) also gates the
 > transfer engine — the warehouse path must stay inside it
@@ -509,7 +552,9 @@ CITADEL_TRANSFER_PARALLELISM=2
 CITADEL_TRANSFER_CHUNK_SIZE_MB=8
 
 # Inbox (development: permissive)
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=true
+# Symlinks out of an inbox may point under this path (mock executor only;
+# anything readable there can be published by any inbox owner)
+CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS=/some/path
 CITADEL_INBOX_MAX_RECURSION_DEPTH=50
 CITADEL_INBOX_MAX_TOTAL_FILES=1000000
 
@@ -528,7 +573,7 @@ CITADEL_BIND_ADDRESS=0.0.0.0:8081
 CITADEL_PROMETHEUS_PORT=9090
 
 # Storage: absolute paths where the shared volumes are mounted, in the
-# Citadel pod AND (by the PVCs below) in every job pod
+# Citadel pod AND (by the job volumes file below) in every job pod
 CITADEL_INBOX_BASE_PATH=/data/inboxes
 CITADEL_PROTECTED_BASE_PATH=/data/protected
 
@@ -545,8 +590,9 @@ CITADEL_ALLOWED_ALGORITHMS=RS256,RS384
 # Job executor
 CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_NAMESPACE=citadel-jobs
-CITADEL_KUBE_INBOX_PVC=citadel-inboxes        # PVCs in citadel-jobs
-CITADEL_KUBE_PROTECTED_PVC=citadel-warehouse
+# inbox, protected and link_sources volumes (ConfigMap mounted into the
+# Citadel pod); the link_sources mount paths are the external-symlink roots
+CITADEL_KUBE_JOB_VOLUMES_FILE=/etc/citadel-config/job-volumes.json
 CITADEL_KUBE_CALLBACK_BASE_URL=http://citadel.data-warehouse.svc.cluster.local:8081
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_MAX_DURATION_SECS=86400
@@ -563,7 +609,6 @@ CITADEL_TRANSFER_PARALLELISM=8
 CITADEL_TRANSFER_CHUNK_SIZE_MB=16
 
 # Inbox (production: high-security)
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=false
 CITADEL_INBOX_MAX_RECURSION_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=50000
 CITADEL_INBOX_MAX_TOTAL_BYTES=10995116277760
@@ -600,8 +645,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` |
-| `CITADEL_KUBE_INBOX_PVC` | *(unset; required for `kubernetes`)* |
-| `CITADEL_KUBE_PROTECTED_PVC` | *(unset; required for `kubernetes`)* |
+| `CITADEL_KUBE_JOB_VOLUMES_FILE` | *(unset; required for `kubernetes`)* |
 | `CITADEL_JOB_IMAGE` | `citadel:latest` |
 | `CITADEL_JOB_BINARY` | `citadel-job` |
 | `CITADEL_JOB_MAX_DURATION_SECS` | `86400` |
@@ -610,7 +654,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_INBOX_OWNERSHIP` | `enforce` (`off`: testing mode only) |
 | `CITADEL_SERVICE_UID` / `CITADEL_SERVICE_GID` | `1000` / `1000` |
 | `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` |
-| `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` | `false` |
+| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty; mock executor only)* |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` |
 | `CITADEL_INBOX_MAX_PATH_LENGTH` | `4096` |

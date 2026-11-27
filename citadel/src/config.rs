@@ -6,7 +6,12 @@ use thiserror::Error;
 /// Inbox-specific transfer configuration with security-hardened defaults.
 #[derive(Debug, Clone)]
 pub struct InboxConfig {
-    pub allow_external_symlinks: bool,
+    /// Roots that symlinks pointing outside an inbox may resolve into
+    /// (architecture decision 27). Empty: every external symlink is refused.
+    /// With the Kubernetes executor these are the link-source mount paths of
+    /// `CITADEL_KUBE_JOB_VOLUMES_FILE`; otherwise
+    /// `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated).
+    pub external_symlink_roots: Vec<PathBuf>,
     pub max_recursion_depth: u32,
     pub max_errors_before_fail: u32,
     pub max_path_length: Option<usize>,
@@ -32,7 +37,7 @@ pub struct InboxConfig {
 impl Default for InboxConfig {
     fn default() -> Self {
         Self {
-            allow_external_symlinks: false,
+            external_symlink_roots: Vec::new(),
             max_recursion_depth: 25,
             max_errors_before_fail: 1,
             max_path_length: Some(4096),
@@ -108,6 +113,49 @@ pub fn parse_service_id(name: &str, val: &str) -> Result<u32, ConfigError> {
     }
 }
 
+/// A path usable as an external-symlink root or link-source mount path:
+/// absolute, only plain components (no `.`/`..`), not `/`, and no `,` (the
+/// roots travel to jobs as a comma-separated list).
+pub fn check_plain_absolute(path: &std::path::Path) -> Result<(), String> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(format!("{path:?} must be absolute"));
+    }
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+        || path.to_string_lossy().contains("/./")
+        || path.to_string_lossy().ends_with("/.")
+    {
+        return Err(format!("{path:?} must contain only plain path segments"));
+    }
+    if path.parent().is_none() {
+        return Err("'/' cannot be a root".to_string());
+    }
+    if path.to_string_lossy().contains(',') {
+        return Err(format!("{path:?} must not contain ','"));
+    }
+    Ok(())
+}
+
+/// Parse `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated paths).
+pub fn parse_external_roots(val: &str) -> Result<Vec<PathBuf>, ConfigError> {
+    val.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let path = PathBuf::from(s);
+            check_plain_absolute(&path).map(|()| path).map_err(|e| {
+                ConfigError::InvalidValue("CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(), e)
+            })
+        })
+        .collect()
+}
+
+/// Paths an external-symlink root may not equal, contain or lie inside:
+/// Citadel's own data and secrets in job pods.
+pub const RESERVED_JOB_PATHS: [&str; 2] = ["/etc/citadel", "/run/citadel"];
+
 /// Parse `CITADEL_INBOX_MAX_TOTAL_BYTES`: a positive number of bytes.
 pub fn parse_max_total_bytes(val: &str) -> Result<u64, ConfigError> {
     match val.trim().parse::<u64>() {
@@ -161,14 +209,10 @@ pub struct CitadelConfig {
     pub job_executor: JobExecutorType,
     pub kube_config_path: Option<PathBuf>,
     pub kube_namespace: String,
-    /// PVC (in `kube_namespace`) holding the inbox tree; job pods mount it at
-    /// `inbox_base_path` (`CITADEL_KUBE_INBOX_PVC`).
-    /// Required with the Kubernetes executor.
-    pub kube_inbox_pvc: Option<String>,
-    /// PVC (in `kube_namespace`) holding the protected warehouse; job pods
-    /// mount it at `protected_base_path` (`CITADEL_KUBE_PROTECTED_PVC`).
-    /// Required with the Kubernetes executor.
-    pub kube_protected_pvc: Option<String>,
+    /// Job pod volumes (`CITADEL_KUBE_JOB_VOLUMES_FILE`): the inbox and
+    /// warehouse volumes and the read-only link sources. Required with the
+    /// Kubernetes executor. Architecture decision 27.
+    pub kube_job_volumes: Option<crate::jobs::executor::job_volumes::JobVolumes>,
     /// Base URL job pods use to reach Citadel's job routes, e.g.
     /// `http://citadel.data-warehouse.svc.cluster.local:8081`
     /// (`CITADEL_KUBE_CALLBACK_BASE_URL`). Required with the Kubernetes
@@ -264,8 +308,7 @@ impl Default for CitadelConfig {
             job_executor: JobExecutorType::Kubernetes,
             kube_config_path: None,
             kube_namespace: "citadel-jobs".to_string(),
-            kube_inbox_pvc: None,
-            kube_protected_pvc: None,
+            kube_job_volumes: None,
             kube_callback_base_url: None,
             job_image: "citadel:latest".to_string(),
             job_binary: "citadel-job".to_string(),
@@ -346,11 +389,22 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_KUBE_NAMESPACE") {
             config.kube_namespace = val;
         }
-        if let Ok(val) = std::env::var("CITADEL_KUBE_INBOX_PVC") {
-            config.kube_inbox_pvc = Some(val);
+        for removed in ["CITADEL_KUBE_INBOX_PVC", "CITADEL_KUBE_PROTECTED_PVC"] {
+            if std::env::var_os(removed).is_some() {
+                return Err(ConfigError::InvalidValue(
+                    removed.to_string(),
+                    "is no longer supported: describe job pod volumes in \
+                     CITADEL_KUBE_JOB_VOLUMES_FILE"
+                        .to_string(),
+                ));
+            }
         }
-        if let Ok(val) = std::env::var("CITADEL_KUBE_PROTECTED_PVC") {
-            config.kube_protected_pvc = Some(val);
+        if let Ok(val) = std::env::var("CITADEL_KUBE_JOB_VOLUMES_FILE") {
+            config.kube_job_volumes = Some(
+                crate::jobs::executor::job_volumes::load(std::path::Path::new(&val)).map_err(
+                    |e| ConfigError::InvalidValue("CITADEL_KUBE_JOB_VOLUMES_FILE".to_string(), e),
+                )?,
+            );
         }
         if let Ok(val) = std::env::var("CITADEL_KUBE_CALLBACK_BASE_URL") {
             config.kube_callback_base_url = Some(val);
@@ -501,8 +555,17 @@ impl CitadelConfig {
         }
 
         // Inbox security settings
-        if let Ok(val) = std::env::var("CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS") {
-            config.inbox.allow_external_symlinks = parse_bool(&val)?;
+        if std::env::var_os("CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS").is_some() {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS".to_string(),
+                "is no longer supported: external symlinks are allowed only into the roots \
+                 of CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS or the link sources of \
+                 CITADEL_KUBE_JOB_VOLUMES_FILE"
+                    .to_string(),
+            ));
+        }
+        if let Ok(val) = std::env::var("CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS") {
+            config.inbox.external_symlink_roots = parse_external_roots(&val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_INBOX_MAX_RECURSION_DEPTH") {
             config.inbox.max_recursion_depth = val.parse().map_err(|_| {
@@ -562,6 +625,20 @@ impl CitadelConfig {
             })?;
         }
 
+        // With a volumes file, the link sources are the roots (one source of
+        // truth); job pods get the roots, not the file.
+        if let Some(volumes) = &config.kube_job_volumes {
+            if !config.inbox.external_symlink_roots.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(),
+                    "must not be set together with CITADEL_KUBE_JOB_VOLUMES_FILE \
+                     (the link sources there are the roots)"
+                        .to_string(),
+                ));
+            }
+            config.inbox.external_symlink_roots = volumes.link_roots();
+        }
+        config.validate_external_roots()?;
         config.validate_request_timeout()?;
         // `validate_job_storage` is NOT called here: `citadel-job` pods also
         // load this config and do not set the executor variables. The
@@ -604,8 +681,9 @@ impl CitadelConfig {
     }
 
     /// With the Kubernetes executor, job pods mount the shared storage at
-    /// Citadel's own base paths, so both PVC names are
-    /// required and both base paths must be absolute (a pod mount path cannot
+    /// Citadel's own base paths, so the job volumes file
+    /// (`CITADEL_KUBE_JOB_VOLUMES_FILE`) is required and both base paths
+    /// must be absolute (a pod mount path cannot
     /// be relative). Called by the service at startup (not by `from_env`,
     /// which job pods also use), so a mistake fails the deploy, not the
     /// first job.
@@ -613,18 +691,13 @@ impl CitadelConfig {
         if self.job_executor != JobExecutorType::Kubernetes {
             return Ok(());
         }
-        for (var, value) in [
-            ("CITADEL_KUBE_INBOX_PVC", &self.kube_inbox_pvc),
-            ("CITADEL_KUBE_PROTECTED_PVC", &self.kube_protected_pvc),
-        ] {
-            if value.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                return Err(ConfigError::InvalidValue(
-                    var.to_string(),
-                    "must name a PersistentVolumeClaim in CITADEL_KUBE_NAMESPACE \
-                     when CITADEL_JOB_EXECUTOR=kubernetes"
-                        .to_string(),
-                ));
-            }
+        if self.kube_job_volumes.is_none() {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_KUBE_JOB_VOLUMES_FILE".to_string(),
+                "must name the job volumes file (inbox, protected, link sources) when \
+                 CITADEL_JOB_EXECUTOR=kubernetes"
+                    .to_string(),
+            ));
         }
         match self.kube_callback_base_url.as_deref() {
             Some(url) if common::config::is_http_url(url) => {}
@@ -672,6 +745,47 @@ impl CitadelConfig {
     /// (`storage::mkinbox::check_installation`). Called by the service at
     /// startup (main.rs), so a broken image or deployment fails the deploy,
     /// not every create.
+    /// External-symlink roots must not equal, contain or lie inside the
+    /// inbox base (other users' inboxes), the warehouse, or Citadel's own
+    /// paths in job pods ([`RESERVED_JOB_PATHS`]): a symlink could otherwise
+    /// publish their content. A lexical check; the transfer re-checks the
+    /// canonical target.
+    pub fn validate_external_roots(&self) -> Result<(), ConfigError> {
+        let overlaps =
+            |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
+        let reserved: Vec<(String, PathBuf)> = [
+            (
+                "CITADEL_INBOX_BASE_PATH".to_string(),
+                self.inbox_base_path.clone(),
+            ),
+            (
+                "CITADEL_PROTECTED_BASE_PATH".to_string(),
+                self.protected_base_path.clone(),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            RESERVED_JOB_PATHS
+                .iter()
+                .map(|p| (p.to_string(), PathBuf::from(p))),
+        )
+        .collect();
+        for root in &self.inbox.external_symlink_roots {
+            check_plain_absolute(root).map_err(|e| {
+                ConfigError::InvalidValue("CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(), e)
+            })?;
+            for (what, path) in &reserved {
+                if overlaps(root, path) {
+                    return Err(ConfigError::InvalidValue(
+                        "CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(),
+                        format!("root {root:?} overlaps {what} ({path:?})"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Production mode requires a global byte cap
     /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`): without it one inbox could fill
     /// the warehouse filesystem. Testing mode may leave it unset
@@ -737,10 +851,6 @@ impl CitadelConfig {
                 self.service_gid.to_string(),
             ),
             (
-                "CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS".to_string(),
-                inbox.allow_external_symlinks.to_string(),
-            ),
-            (
                 "CITADEL_INBOX_MAX_RECURSION_DEPTH".to_string(),
                 inbox.max_recursion_depth.to_string(),
             ),
@@ -796,6 +906,17 @@ impl CitadelConfig {
                 inbox.declared_size_tolerance_percent.to_string(),
             ),
         ]);
+        if !inbox.external_symlink_roots.is_empty() {
+            let roots: Vec<String> = inbox
+                .external_symlink_roots
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            vars.push((
+                "CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(),
+                roots.join(","),
+            ));
+        }
         if let Some(max) = inbox.max_total_bytes {
             vars.push(("CITADEL_INBOX_MAX_TOTAL_BYTES".to_string(), max.to_string()));
         }

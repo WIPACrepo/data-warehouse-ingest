@@ -220,7 +220,8 @@ citadel/src/
 │   ├── metadata_poll.rs # publish bail-out: observe inbox status, decide continue/warn/cancel (run by the progress handler)
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait (submit/cancel/status); job_path_env (INBOX_PATH/WAREHOUSE_PATH, decision 14)
-│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (PVCs at Citadel's base paths, per-job key Secret) + submit/cancel/status
+│       ├── job_volumes.rs # CITADEL_KUBE_JOB_VOLUMES_FILE: inbox/protected/link-source volumes (decision 27)
+│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (job volumes at Citadel's base paths, read-only link sources, per-job key Secret) + submit/cancel/status
 │       └── mock.rs      # MockExecutor: spawns local citadel-job processes for testing
 ├── storage/             # Filesystem operations
 │   ├── mod.rs           # Module exports (transfer types re-exported)
@@ -334,8 +335,9 @@ Key safety invariants (see [`transfer.rs`](../storage/transfer.rs),
 - **No partial warehouse data**: atomic mode writes to a sibling temp dir and
   commits with a single `rename()`; failure deletes the temp dir
 - **Symlink safety**: loops detected via active-chain `(dev, ino)` tracking;
-  external symlinks rejected by default (multi-layer canonical + `st_dev`
-  check); chain resolution is depth-bounded and validated per hop (TOCTOU
+  external symlinks rejected unless the target is under an allowed root
+  and outside Citadel's areas (multi-layer canonical + `st_dev` check,
+  decision 27); chain resolution is depth-bounded and validated per hop (TOCTOU
   mitigation via non-following `read_link`/`lstat`)
 - **Error collection**: up to `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` errors
   are collected and reported without aborting; the Nth cancels via a shared
@@ -478,7 +480,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 14. Job Pods See Citadel's Storage at Citadel's Paths
 
-**Decision**: A publish job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, using the `warehouse_path` stored on the job when it was created (`JobType::PublishInbox.warehouse_path`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`. Kubernetes job pods mount `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` at exactly those base paths, so the paths need no translation. Delete jobs get no `WAREHOUSE_PATH`.
+**Decision**: A publish job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, using the `warehouse_path` stored on the job when it was created (`JobType::PublishInbox.warehouse_path`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`. Kubernetes job pods mount `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` at exactly those base paths, so the paths need no translation. These volumes now come from the job volumes file (`CITADEL_KUBE_JOB_VOLUMES_FILE`, [decision 27](#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)), which replaces both PVC variables. Delete jobs get no `WAREHOUSE_PATH`.
 
 **Rationale**:
 - Job pods used to mount an `emptyDir` at `/data` and get `/data/inboxes/<id>` and `/data/protected/<id>`. The inbox never existed there, and the pod's protected base (forwarded from Citadel) did not match `/data/protected`, so every Kubernetes publish and delete failed.
@@ -815,6 +817,77 @@ copy).
 symlinked duplicates it can pass and the copy can then hit `ENOSPC`; the
 budget bounds that. Choose a cap well below the warehouse's free space. The
 budget is per publish, not per user.
+
+### 27. External Symlinks Only Into Allowed Roots; Job Volumes From a File
+
+**Decision**: a symlink in an inbox whose target (after resolving every link)
+lies outside the inbox is published only if the canonical target is under
+an **allowed root** and under none of the **forbidden areas**: the inbox base
+(other users' inboxes), the warehouse (`CITADEL_PROTECTED_BASE_PATH`), and
+Citadel's own job paths `/etc/citadel` and `/run/citadel`
+(`storage::transfer::ExternalPolicy`, used by both the scan and the copy).
+The boolean `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` is removed; setting it
+is a startup error.
+
+- **Roots, Kubernetes**: the `link_sources` of the job volumes file
+  (`CITADEL_KUBE_JOB_VOLUMES_FILE`). Each is mounted **read-only** at its
+  `mount_path` in the job's main container (not in the take-over init
+  container), and that path is a root. Setting
+  `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` as well is a startup error (one
+  source of truth).
+- **Roots, mock executor**: `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS`
+  (comma-separated absolute paths).
+- Roots reach jobs as `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS`. At startup
+  (service and job) each root must be absolute with plain segments, not `/`,
+  without `,`, and must not equal, contain or lie inside the inbox base, the
+  warehouse or `/etc/citadel` / `/run/citadel`. At transfer time roots and
+  areas are canonicalized, so a root that is a symlink into a forbidden area
+  grants nothing there, and a root that is not mounted grants nothing.
+- **No owner check** (decided with the user): the job reads as the service
+  account, so anything under a root that the service account can read can
+  be published by any user who links to it. Operators must only list roots
+  whose content every inbox owner may publish.
+
+**Job volumes file** (`jobs/executor/job_volumes.rs`), which replaces
+`CITADEL_KUBE_INBOX_PVC` / `CITADEL_KUBE_PROTECTED_PVC` (setting either is a
+startup error):
+
+```json
+{
+  "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
+  "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
+  "link_sources": [
+    { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
+  ]
+}
+```
+
+Each value is a Kubernetes volume source without `name`, limited to
+`hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs` and `csi`; unknown keys
+are refused. `inbox` is mounted at `CITADEL_INBOX_BASE_PATH` (main and init
+container), `protected` at `CITADEL_PROTECTED_BASE_PATH`. Required with the
+Kubernetes executor.
+
+**Rationale**: with the boolean set, a publish copied anything the job pod
+could read into the user's warehouse path: the warehouse itself, every inbox
+on the shared volume (including service-owned ones being published), the
+job's key, the image's files. Users do need to link to unmanaged areas of
+the shared filesystem, so the option is narrowed to explicit roots rather
+than removed. The deployment mounts the shared filesystem with `hostPath`
+(Ceph mounted on every host) and NFS; PVC names could not express that, so
+job volumes come from the operator in Kubernetes' own schema. The allowed
+volume types are storage only: a Secret or ConfigMap as a link source would
+let users publish its content through a symlink. A whole pod template was
+not adopted: it could override the security context and the take-over init
+container.
+
+**Alternatives considered**: removing external symlinks entirely (users need
+the unmanaged areas); a conservative POSIX check that the inbox owner could
+read the target (not adopted, see above); a plain list of `hostPath` roots
+(cannot express NFS or CSI).
+
+**Not covered**: several warehouse destinations (publishing into different
+areas of Ceph or the NFS storage). Planned separately.
 
 ## Implementation Status
 

@@ -67,6 +67,7 @@ pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(S
 /// `emptyDir` at its directory.
 pub const OWNERSHIP_REPORT_DIR: &str = "/run/citadel";
 
+pub mod job_volumes;
 pub mod kubernetes;
 pub mod mock;
 

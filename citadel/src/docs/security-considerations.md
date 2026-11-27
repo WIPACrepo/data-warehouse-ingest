@@ -29,11 +29,11 @@ response for the recursive transfer engine
 | **Malicious file submitter** | Writes files/symlinks into *their* inbox before publish; nothing else | Exfiltrate data, DoS the pipeline, corrupt published data, hide malicious payloads |
 | **Compromised internal service** | Code execution as a service principal; may read other inboxes or the warehouse | Lateral movement, data theft, sabotage |
 | **Root-level adversary** | Full filesystem access (kernel, other tenants on a shared host) | Bypass everything — **out of scope**; controls below are *defense in depth*, not root-proofing |
-| **Accidental misconfiguration** | Ops sets `allow_external_symlinks=true`, shrinks limits, points `CITADEL_PROTECTED_BASE_PATH` at a writable location | Data exposure, clobbering |
+| **Accidental misconfiguration** | Ops lists a too-broad external-symlink root, shrinks limits, points `CITADEL_PROTECTED_BASE_PATH` at a writable location | Data exposure, clobbering |
 
 ### Assets
 
-1. **Data confidentiality** — inbox contents and, especially, files *outside* the inbox (the main reason external symlinks are denied by default).
+1. **Data confidentiality** — inbox contents and, especially, files *outside* the inbox (the main reason external symlinks are refused unless they point under an allowed root).
 2. **Data integrity** — warehouse contents must exactly match verified inbox contents (checksums, atomic commit).
 3. **Availability** — the pipeline must not be exhausted by crafted trees (loops, farms, depth bombs).
 4. **Warehouse isolation** — the protected base must never be partially populated or overwritten.
@@ -60,10 +60,12 @@ credential files. The transfer would copy that content into the warehouse.
 
 **Mitigation:** multi-layer external check (canonical prefix **and**
 `st_dev` vs inbox root — the second catches bind-mounted subtrees);
-default-deny via `allow_external_symlinks = false`
-(`ExternalSymlinkNotAllowed`, audit event `ExternalSymlinkRejected`).
+an external target is allowed only under an allowed root and outside the
+inbox base, the warehouse, `/etc/citadel` and `/run/citadel`; no roots means
+every external symlink is refused (`ExternalSymlinkNotAllowed`, audit event
+`ExternalSymlinkRejected`; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
 External sources are never deleted even when allowed. See
-[Risks of `allow_external_symlinks = true`](symlink-limitations.md#risks-of-allow_external_symlinks--true).
+[Risks of Allowed External Symlink Roots](symlink-limitations.md#risks-of-allowed-external-symlink-roots).
 
 ### 3. Symlink farms (resource exhaustion)
 
@@ -166,7 +168,7 @@ untouched); an existing *empty* directory is removed and replaced.
 
 | Control | Where |
 |---------|-------|
-| Default-deny external symlinks | `InboxConfig.allow_external_symlinks = false` |
+| External symlinks only into allowed roots, never into Citadel's areas | `InboxConfig.external_symlink_roots` (empty by default), `ExternalPolicy` |
 | Multi-layer external check (canonical prefix + `st_dev`) | collector + integrity scan |
 | Loop detection (active chain + visited links) | collector, `resolve_symlink_chain` |
 | Per-hop target validation (nulls, control chars, `..`) | `validate_symlink_target` |
@@ -285,10 +287,12 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
    directories by `(dev, ino)`/`st_dev` (see
    [Bind Mount Detection](symlink-limitations.md#bind-mount-detection)).
    Requires mount-table inspection to rule out.
-4. **External content when `allow_external_symlinks = true`** is fully in
-   scope of the transfer (see
-   [risks](symlink-limitations.md#risks-of-allow_external_symlinks--true)).
-   Enabling it must be a reviewed configuration change.
+4. **External content under allowed roots** is fully in scope of the
+   transfer, with **no owner check** (by decision): anything under a root
+   that the service account can read can be published by any user who links
+   to it (see [risks](symlink-limitations.md#risks-of-allowed-external-symlink-roots)). Adding a root must be a reviewed configuration
+   change, and only roots whose content every inbox owner may publish
+   belong on the list.
 
 ---
 
@@ -297,7 +301,7 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
 Security-critical defaults (already the `InboxConfig::default()` values):
 
 ```bash
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=false
+# CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS unset, no link_sources: no external symlinks
 CITADEL_INBOX_MAX_RECURSION_DEPTH=25
 CITADEL_INBOX_MAX_SYMLINK_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=100000
@@ -313,10 +317,12 @@ CITADEL_INBOX_MAX_PATH_LENGTH=4096
 
 **Production recommendations:**
 
-- Keep `ALLOW_EXTERNAL_SYMLINKS=false`. If business needs require `true`,
-  scope it per-deployment (different `CITADEL_PROTECTED_BASE_PATH` + job
-  user with minimal read ACLs), alert on `ExternalSymlinkRejected`-adjacent
-  metrics, and record it in the change log.
+- List no external-symlink roots (no `link_sources` in
+  `CITADEL_KUBE_JOB_VOLUMES_FILE`) unless users need to link to unmanaged
+  areas. Each root must hold only content every inbox owner may publish
+  (there is no owner check); keep roots narrow, mount link sources only
+  from storage types (enforced), alert on `ExternalSymlinkRejected`, and
+  record each root in the change log.
 - Tighten `MAX_RECURSION_DEPTH` (e.g. 10) and `MAX_TOTAL_FILES` (e.g. 50000)
   to the real maximum published tree; smaller limits fail faster and
   shrink the disk-space pre-check's required headroom.
@@ -336,7 +342,7 @@ CITADEL_INBOX_MAX_PATH_LENGTH=4096
 
 | Environment | Suggested delta |
 |-------------|-----------------|
-| Development | `ALLOW_EXTERNAL_SYMLINKS=true`, deeper limits, `PRE_TRANSFER_INTEGRITY_SCAN=false` for speed |
+| Development | `EXTERNAL_SYMLINK_ROOTS=<test dir>` (mock executor), deeper limits, `PRE_TRANSFER_INTEGRITY_SCAN=false` for speed |
 | Staging | production defaults + alerting on all `security_events_total` |
 | Production | production defaults; audit log shipped to SIEM; secrets from vault |
 

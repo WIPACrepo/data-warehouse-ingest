@@ -16,8 +16,8 @@
 //!   path relative to the inbox.
 //! - Symlinks to directories are followed and recursed into.
 //! - Symlink loops are detected using (dev, ino) active-chain tracking.
-//! - External symlinks are rejected by default and only followed when
-//!   `allow_external_symlinks` is enabled.
+//! - Symlinks resolving outside the inbox are rejected, except into an
+//!   allowed root (`ExternalPolicy`, architecture decision 27).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -572,6 +572,50 @@ async fn resolve_symlink_chain(
     }
 }
 
+/// Where a symlink pointing outside the inbox may resolve to (architecture
+/// decision 27): under one of the allowed roots, and under none of the
+/// forbidden areas (the inbox base, i.e. other users' inboxes; the
+/// warehouse; Citadel's own paths). Roots and areas are canonicalized once
+/// per transfer, so a root that is itself a symlink into the warehouse
+/// grants nothing. Empty roots: every external symlink is refused.
+#[derive(Debug, Clone, Default)]
+pub struct ExternalPolicy {
+    roots: Vec<PathBuf>,
+    forbidden: Vec<PathBuf>,
+}
+
+impl ExternalPolicy {
+    /// The policy for `config` (roots from `inbox.external_symlink_roots`).
+    pub async fn for_config(config: &CitadelConfig) -> Self {
+        let mut roots = Vec::new();
+        for root in &config.inbox.external_symlink_roots {
+            match fs::canonicalize(root).await {
+                Ok(c) => roots.push(c),
+                // A root that is not mounted grants nothing.
+                Err(e) => warn!("External symlink root {:?} unusable: {}", root, e),
+            }
+        }
+        let mut forbidden = Vec::new();
+        let reserved = crate::config::RESERVED_JOB_PATHS.iter().map(PathBuf::from);
+        for area in [
+            config.inbox_base_path.clone(),
+            config.protected_base_path.clone(),
+        ]
+        .into_iter()
+        .chain(reserved)
+        {
+            forbidden.push(fs::canonicalize(&area).await.unwrap_or(area));
+        }
+        Self { roots, forbidden }
+    }
+
+    /// Whether the canonical `target` may be published through a symlink.
+    pub fn allows(&self, target: &Path) -> bool {
+        self.roots.iter().any(|r| target.starts_with(r))
+            && !self.forbidden.iter().any(|f| target.starts_with(f))
+    }
+}
+
 /// Determine whether a canonical path is outside the inbox tree.
 pub(crate) fn is_external_to_inbox(canonical: &Path, inbox_root: &Path) -> bool {
     !canonical.starts_with(inbox_root)
@@ -784,6 +828,7 @@ struct Collector<'a> {
     inbox_root: &'a Path,
     inbox_root_id: (u64, u64),
     config: &'a InboxConfig,
+    external: &'a ExternalPolicy,
     tx: &'a mpsc::Sender<Result<(CopySource, PathBuf)>>,
     context: &'a TransferContext,
     counters: &'a TransferCounters,
@@ -1029,7 +1074,7 @@ impl<'a> Collector<'a> {
                 let external_by_path = is_external_to_inbox(&resolved, self.inbox_root);
                 let external_by_device = resolved_id.0 != self.inbox_root_id.0;
                 if external_by_path || external_by_device {
-                    if !self.config.allow_external_symlinks {
+                    if !self.external.allows(&resolved) {
                         warn!(
                             "Rejecting external symlink {:?} -> {:?}",
                             entry_path, resolved
@@ -1104,7 +1149,7 @@ impl<'a> Collector<'a> {
                     // the target's content, and the manifest/cleanup then
                     // reference the symlink itself (inside the inbox) rather
                     // than the resolved target — which may live outside the
-                    // inbox when `allow_external_symlinks` is enabled.
+                    // inbox when it lies under an allowed root (decision 27).
                     let source = CopySource {
                         path: entry_path,
                         expected: resolved_id,
@@ -1221,6 +1266,7 @@ pub(crate) fn check_disk_space(_target_dir: &Path, _required_bytes: u64) -> Resu
 async fn pre_transfer_integrity_scan(
     inbox_path: &Path,
     config: &InboxConfig,
+    external: &ExternalPolicy,
     inbox_root_id: (u64, u64),
 ) -> Result<(u64, u64)> {
     let mut total_size: u64 = 0;
@@ -1265,7 +1311,7 @@ async fn pre_transfer_integrity_scan(
                         let resolved_id = dev_ino(&resolved_meta);
                         let is_external = is_external_to_inbox(&resolved, inbox_path)
                             || resolved_id.0 != inbox_root_id.0;
-                        if is_external && !config.allow_external_symlinks {
+                        if is_external && !external.allows(&resolved) {
                             return Err(TransferError::InboxIntegrityFailed(format!(
                                 "External symlink not allowed: {:?}",
                                 entry_path
@@ -1493,8 +1539,8 @@ async fn rollback_files(files: &[PathBuf]) {
 /// Delete source files and directories after a successful transfer.
 ///
 /// Only paths *inside* the inbox are deleted. Sources that resolved outside
-/// the inbox (e.g. via external symlinks when `allow_external_symlinks` is
-/// enabled, or files under an external directory symlink) are never touched;
+/// the inbox (e.g. via external symlinks into an allowed root, or files
+/// under an external directory symlink) are never touched;
 /// the inbox itself is removed wholesale at the end, which also deletes the
 /// symlink entries.
 pub(crate) async fn cleanup_source(
@@ -1672,9 +1718,14 @@ pub async fn transfer_files_with_metrics(
     let inbox_meta = tokio::fs::symlink_metadata(&inbox_canonical).await?;
     let inbox_root_id = dev_ino(&inbox_meta);
 
+    // Where external symlinks may point (decision 27), for scan and copy.
+    let external = ExternalPolicy::for_config(config).await;
+
     // Step 4: Pre-transfer integrity scan (optional).
     let (required_bytes, found_files) = if config.inbox.pre_transfer_integrity_scan {
-        match pre_transfer_integrity_scan(&inbox_canonical, &config.inbox, inbox_root_id).await {
+        match pre_transfer_integrity_scan(&inbox_canonical, &config.inbox, &external, inbox_root_id)
+            .await
+        {
             Ok(size_count) => size_count,
             Err(e) => {
                 tracing::error!("Pre-transfer integrity scan failed: {}", e);
@@ -1798,6 +1849,7 @@ pub async fn transfer_files_with_metrics(
         inbox_root: &inbox_canonical,
         inbox_root_id,
         config: &config.inbox,
+        external: &external,
         tx: &sender,
         context: &context,
         counters: &counters,

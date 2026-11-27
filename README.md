@@ -367,11 +367,11 @@ Breaking configuration changes in this release:
   executor). Previously job callbacks were accepted without any secret check
   in that case. The secret stays in Citadel: it is the master from which
   per-job keys are derived (see **Each job signs with its own key** below).
-- **Kubernetes job storage (required).** Job pods now mount two PVCs at
-  Citadel's own base paths instead of an empty scratch volume. Set
-  `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` (claims in
-  `CITADEL_KUBE_NAMESPACE`, ReadWriteMany, backed by the same storage Citadel
-  mounts) and make `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH`
+- **Kubernetes job storage (required).** Job pods now mount the inbox and
+  warehouse storage at Citadel's own base paths instead of an empty scratch
+  volume. Describe both volumes in `CITADEL_KUBE_JOB_VOLUMES_FILE` (see
+  **External symlinks only into allowed roots** below; ReadWriteMany, backed
+  by the same storage Citadel mounts) and make `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH`
   absolute. With `CITADEL_JOB_EXECUTOR=kubernetes`, Citadel exits at startup
   otherwise. Previously every Kubernetes publish and delete failed.
 - **Publish writes to the inbox's `warehouse_path`.** Data now lands at
@@ -431,6 +431,32 @@ Breaking configuration changes in this release:
   another inbox that is not yet published or deleted, or above a published
   one. Paths under a published dataset are allowed (by any user); a path
   that was ever used stays taken. See Barbican architecture decision 14.
+- **External symlinks only into allowed roots; job volumes from a file
+  (required with Kubernetes).** `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS`,
+  `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` are removed;
+  setting any of them is a startup error. Job pod volumes now come from
+  `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON file (for example a ConfigMap
+  mounted into the Citadel pod) in Kubernetes' volume schema, limited to
+  `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs` and `csi`:
+  ```json
+  {
+    "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
+    "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
+    "link_sources": [
+      { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
+    ]
+  }
+  ```
+  A symlink pointing outside the inbox is published only if its target is
+  under an allowed root (and not under the inbox base, the warehouse,
+  `/etc/citadel` or `/run/citadel`): the `link_sources` mount paths
+  (mounted read-only in job pods) with Kubernetes, or
+  `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated absolute paths)
+  with the mock executor. No roots: every external symlink is refused.
+  **There is no owner check**: anything under a root that the service
+  account can read can be published by any user who links to it, so list
+  only roots whose content every inbox owner may publish. See
+  [Citadel architecture decision 27](citadel/src/docs/architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file).
 - **A byte limit per publish (required).** Set
   `CITADEL_INBOX_MAX_TOTAL_BYTES` (bytes one publish may write); Citadel
   refuses to start without it in production. An inbox's declared `size` is

@@ -119,8 +119,10 @@ Additional cases:
   `TransferError::InvalidSymlinkTarget`.
 - **Chain too long**: `TransferError::MaxSymlinkDepthExceeded` when the link
   chain exceeds `max_symlink_depth`.
-- **External target**: rejected by default (`ExternalSymlinkNotAllowed`),
-  followed when `allow_external_symlinks = true` (the **symlink itself** is
+- **External target**: rejected (`ExternalSymlinkNotAllowed`) unless the
+  canonical target is under an allowed root and outside Citadel's areas
+  (see [External Symlink Validation](#external-symlink-validation)); then
+  followed (the **symlink itself** is
   transferred at its inbox-relative position; the external source file is
   **never deleted** — cleanup is scoped to the inbox).
 
@@ -234,15 +236,23 @@ A resolved symlink target is "external" if **either** layer trips
    whose paths canonicalize under the inbox root but whose contents come
    from another filesystem.
 
-Behavior by configuration:
+An external symlink is allowed only if its canonical target is under an
+**allowed root** and under none of the forbidden areas: the inbox base, the
+warehouse (`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` and `/run/citadel`
+(`ExternalPolicy`, used by the integrity scan and the collector;
+[architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Roots are the `link_sources` mount paths
+of `CITADEL_KUBE_JOB_VOLUMES_FILE` (Kubernetes) or
+`CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (mock executor); they are
+canonicalized when the transfer starts, and a root that is not mounted is
+skipped. There is no owner check: see
+[Risks of Allowed External Symlink Roots](symlink-limitations.md#risks-of-allowed-external-symlink-roots).
 
-- `allow_external_symlinks = false` (default): external symlinks are
-  rejected with `ExternalSymlinkNotAllowed` (audit event
-  `ExternalSymlinkRejected`), counted toward the error threshold, and the
-  remaining tree is still walked.
-- `allow_external_symlinks = true`: external symlinks are followed for
-  reading. The warehouse path is computed from the **symlink's position in
-  the inbox** (structure preserved), and cleanup **never deletes** the
+- Not allowed (every external symlink when no roots are set): rejected with
+  `ExternalSymlinkNotAllowed` (audit event `ExternalSymlinkRejected`),
+  counted toward the error threshold, and the remaining tree is still
+  walked.
+- Allowed: followed for reading. The warehouse path is computed from the
+  **symlink's position in the inbox** (structure preserved), and cleanup **never deletes** the
   external source — only the inbox (and the link entries inside it) is
   removed.
 
@@ -474,8 +484,8 @@ With `pre_transfer_integrity_scan = true` (default), a **read-only** walk of
 the whole tree runs before any data is copied:
 
 - resolves every symlink chain (same validation as the collector),
-- rejects external symlinks, loops, invalid targets, and count-limit
-  violations,
+- rejects external symlinks outside the allowed roots, loops, invalid
+  targets, and count-limit violations,
 - **fails fast** with `InboxIntegrityFailed` on a broken symlink or any
   violation — nothing is copied, no temp dir is created, the inbox is
   untouched,
@@ -496,13 +506,13 @@ security checkpoint whose timestamp bounds the TOCTOU window.
 # Development (permissive)
 CITADEL_TRANSFER_PARALLELISM=2
 CITADEL_TRANSFER_CHUNK_SIZE_MB=8
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=true
+CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS=/some/path   # mock executor; links may point under it
 CITADEL_INBOX_MAX_RECURSION_DEPTH=50
 CITADEL_INBOX_MAX_TOTAL_FILES=1000000
 CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=false   # faster small experiments
 
-# Production (high-security)
-CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=false
+# Production (high-security): roots, if any, come from the link_sources of
+# CITADEL_KUBE_JOB_VOLUMES_FILE
 CITADEL_INBOX_MAX_RECURSION_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=50000
 CITADEL_INBOX_ATOMIC_TRANSFER=true
@@ -531,8 +541,8 @@ std::os::unix::fs::symlink(
     external.path().join("external_file.txt"),
     inbox.join("link_to_external"),
 ).unwrap();
-// allow_external_symlinks = false  → ExternalSymlinkNotAllowed
-// allow_external_symlinks = true   → succeeds; external source SURVIVES
+// external_symlink_roots = []                → ExternalSymlinkNotAllowed
+// external_symlink_roots = [external.path()]  → succeeds; external source SURVIVES
 
 // Symlink loop (dir link back to ancestor)
 fs::create_dir_all(inbox.join("sub")).unwrap();

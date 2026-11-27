@@ -8,6 +8,8 @@ mod barbican_client_tests;
 mod byte_budget_tests;
 #[cfg(test)]
 mod compensate_tests;
+#[cfg(all(test, unix))]
+mod external_roots_tests;
 #[cfg(test)]
 mod finish_tests;
 #[cfg(test)]
@@ -783,7 +785,7 @@ mod recursive_transfer_tests {
         symlink(external.path().join("secret.txt"), inbox.join("ext_link")).unwrap();
 
         let warehouse = fixture.protected_base.join("inbox_external");
-        let cfg = scan_off_config(&fixture); // allow_external_symlinks = false (default)
+        let cfg = scan_off_config(&fixture); // no external symlink roots (default)
         let result = crate::storage::transfer::transfer_files(
             &inbox,
             &warehouse,
@@ -825,7 +827,7 @@ mod recursive_transfer_tests {
 
         let warehouse = fixture.protected_base.join("inbox_ext_allowed");
         let mut cfg = scan_off_config(&fixture);
-        cfg.inbox.allow_external_symlinks = true;
+        cfg.inbox.external_symlink_roots = vec![external.path().to_path_buf()];
         let result = crate::storage::transfer::transfer_files(
             &inbox,
             &warehouse,
@@ -1460,8 +1462,7 @@ mod recursive_transfer_tests {
         symlink(external.path().join("e.txt"), inbox.join("ext")).unwrap();
 
         let warehouse = fixture.protected_base.join("inbox_scan_ext");
-        let mut cfg = fixture.config.clone(); // scan ON (default)
-        cfg.inbox.allow_external_symlinks = false;
+        let cfg = fixture.config.clone(); // scan ON, no roots (default)
         let result = crate::storage::transfer::transfer_files(
             &inbox,
             &warehouse,
@@ -1598,7 +1599,7 @@ mod recursive_transfer_tests {
     fn test_inbox_config_security_defaults() {
         let cfg = InboxConfig::default();
         assert!(
-            !cfg.allow_external_symlinks,
+            cfg.external_symlink_roots.is_empty(),
             "external symlinks must be denied by default"
         );
         assert_eq!(cfg.max_recursion_depth, 25);
@@ -1809,7 +1810,7 @@ mod config_tests {
         assert!(parse_inbox_collection("  ").is_err());
     }
 
-    /// The Kubernetes executor needs both PVC names and absolute base
+    /// The Kubernetes executor needs the job volumes file and absolute base
     /// paths; the mock executor needs neither.
     #[test]
     fn test_validate_job_storage() {
@@ -1817,8 +1818,12 @@ mod config_tests {
             job_executor: JobExecutorType::Kubernetes,
             inbox_base_path: "/srv/inboxes".into(),
             protected_base_path: "/srv/warehouse".into(),
-            kube_inbox_pvc: Some("inbox-pvc".into()),
-            kube_protected_pvc: Some("warehouse-pvc".into()),
+            kube_job_volumes: Some(
+                crate::jobs::executor::job_volumes::parse(
+                    crate::jobs::executor::kubernetes::storage_tests::TEST_VOLUMES,
+                )
+                .unwrap(),
+            ),
             kube_callback_base_url: Some("http://citadel.dw.svc:8081".into()),
             ..CitadelConfig::default()
         };
@@ -1826,7 +1831,7 @@ mod config_tests {
 
         let mut non_atomic = ready.clone();
         non_atomic.inbox.atomic_transfer = false;
-        let cases: [(&str, CitadelConfig); 7] = [
+        let cases: [(&str, CitadelConfig); 6] = [
             (
                 "CITADEL_KUBE_CALLBACK_BASE_URL",
                 CitadelConfig {
@@ -1843,16 +1848,9 @@ mod config_tests {
             ),
             ("CITADEL_INBOX_ATOMIC_TRANSFER", non_atomic),
             (
-                "CITADEL_KUBE_INBOX_PVC",
+                "CITADEL_KUBE_JOB_VOLUMES_FILE",
                 CitadelConfig {
-                    kube_inbox_pvc: None,
-                    ..ready.clone()
-                },
-            ),
-            (
-                "CITADEL_KUBE_PROTECTED_PVC",
-                CitadelConfig {
-                    kube_protected_pvc: Some("".into()),
+                    kube_job_volumes: None,
                     ..ready.clone()
                 },
             ),
