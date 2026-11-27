@@ -11,9 +11,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use crate::config::{InboxOwnership, parse_inbox_ownership, parse_service_id};
 use crate::storage::ownership::{
-    FOREIGN_OWNER_CODE, HARD_LINK_CODE, NOT_A_DIRECTORY_CODE, OWNERSHIP_FAILED_CODE, OwnershipMode,
-    OwnershipReport, OwnershipSpec, OwnershipSummary, SPECIAL_FILE_CODE, check_taken_over,
-    read_report, take_ownership, write_report,
+    FOREIGN_OWNER_CODE, HARD_LINK_CODE, INVALID_FILE_NAME_CODE, NOT_A_DIRECTORY_CODE,
+    OWNERSHIP_FAILED_CODE, OwnershipMode, OwnershipReport, OwnershipSpec, OwnershipSummary,
+    SPECIAL_FILE_CODE, check_taken_over, read_report, take_ownership, write_report,
 };
 
 fn uid() -> u32 {
@@ -121,6 +121,28 @@ fn special_files_fail_publish_and_are_skipped_by_delete() {
     );
     let summary = take_ownership(&inbox, &spec(uid(), OwnershipMode::Delete)).unwrap();
     assert_eq!(summary.skipped, 1);
+}
+
+/// Names that are not UTF-8 or contain control characters fail a publish
+/// (they would be mangled in reports or forge log lines); a delete takes
+/// them.
+#[test]
+fn bad_names_fail_publish_but_not_delete() {
+    use std::os::unix::ffi::OsStrExt;
+    for name in [&b"line\nbreak"[..], b"esc\x1b[31m", b"latin1-\xe9"] {
+        let (_root, inbox) = inbox();
+        fs::write(
+            inbox.join("sub").join(std::ffi::OsStr::from_bytes(name)),
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            code(take_ownership(&inbox, &spec(uid(), OwnershipMode::Publish))),
+            INVALID_FILE_NAME_CODE,
+            "{name:?}"
+        );
+        take_ownership(&inbox, &spec(uid(), OwnershipMode::Delete)).unwrap();
+    }
 }
 
 /// Entries owned by neither the inbox owner nor the service account fail a

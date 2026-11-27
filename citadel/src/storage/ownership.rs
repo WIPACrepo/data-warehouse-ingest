@@ -67,6 +67,7 @@
 //! | owned by anyone else | `foreign_owner` (a planted or hard-linked file of another user) |
 //! | non-directory with more than one link | `hard_link` (chowning it would take over a file outside the inbox) |
 //! | FIFO, socket, device | `special_file` |
+//! | name not UTF-8, or with a control character | `invalid_file_name` |
 //!
 //! Delete (lenient; it must always be able to remove the inbox): every
 //! directory is chowned (a directory cannot be hard-linked, and the
@@ -157,6 +158,8 @@ pub const FOREIGN_OWNER_CODE: &str = "foreign_owner";
 pub const HARD_LINK_CODE: &str = "hard_link";
 /// Error code: a FIFO, socket or device file.
 pub const SPECIAL_FILE_CODE: &str = "special_file";
+/// Error code: a name that is not UTF-8 or contains a control character.
+pub const INVALID_FILE_NAME_CODE: &str = "invalid_file_name";
 /// Error code: the inbox path is not a directory.
 pub const NOT_A_DIRECTORY_CODE: &str = "inbox_not_a_directory";
 /// Error code: an I/O error during the walk (e.g. missing `CAP_CHOWN` or
@@ -168,10 +171,11 @@ pub const OWNERSHIP_NOT_TAKEN_CODE: &str = "ownership_not_taken";
 
 /// Every code above. Citadel forwards these to Barbican as the inbox's
 /// failure code, so the user learns why their publish failed.
-pub const OWNERSHIP_FAILURE_CODES: [&str; 6] = [
+pub const OWNERSHIP_FAILURE_CODES: [&str; 7] = [
     FOREIGN_OWNER_CODE,
     HARD_LINK_CODE,
     SPECIAL_FILE_CODE,
+    INVALID_FILE_NAME_CODE,
     NOT_A_DIRECTORY_CODE,
     OWNERSHIP_FAILED_CODE,
     OWNERSHIP_NOT_TAKEN_CODE,
@@ -186,6 +190,8 @@ pub enum OwnershipError {
     HardLink { path: PathBuf, links: u64 },
     #[error("{path:?} is a FIFO, socket or device file")]
     SpecialFile { path: PathBuf },
+    #[error("{path:?}: file names must be UTF-8 without control characters")]
+    InvalidFileName { path: PathBuf },
     #[error("{path:?} is not a directory")]
     NotADirectory { path: PathBuf },
     #[error("{path:?}: {source}")]
@@ -203,6 +209,7 @@ impl OwnershipError {
             Self::ForeignOwner { .. } => FOREIGN_OWNER_CODE,
             Self::HardLink { .. } => HARD_LINK_CODE,
             Self::SpecialFile { .. } => SPECIAL_FILE_CODE,
+            Self::InvalidFileName { .. } => INVALID_FILE_NAME_CODE,
             Self::NotADirectory { .. } => NOT_A_DIRECTORY_CODE,
             Self::Io { .. } => OWNERSHIP_FAILED_CODE,
         }
@@ -476,6 +483,15 @@ fn take_dir(
             continue;
         }
         let child = path.join(OsStr::from_bytes(name.to_bytes()));
+        // A publish reports, logs and catalogs names as strings: a non-UTF-8
+        // name would be mangled (two names collapsing into one) and a control
+        // character could forge log lines. A delete takes anything.
+        if spec.mode == OwnershipMode::Publish
+            && std::str::from_utf8(name.to_bytes())
+                .map_or(true, |n| n.chars().any(char::is_control))
+        {
+            return Err(OwnershipError::InvalidFileName { path: child });
+        }
         let st =
             fstatat(Some(dir_fd), name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(errno_err(&child))?;
         let entry = Entry::from(&st);

@@ -415,9 +415,10 @@ Breaking configuration changes in this release:
     Pod Security admission must allow it. Job pods no longer set `fsGroup`.
   - *Storage*: clients must be able to chown (CephFS). NFS with
     `root_squash` is not supported.
-  - *Behaviour*: a publish fails with `foreign_owner`, `hard_link` or
-    `special_file` if the inbox holds files of another user, hard-linked
-    files or FIFOs/sockets/devices. The `chmod 555` inbox lock is gone.
+  - *Behaviour*: a publish fails with `foreign_owner`, `hard_link`,
+    `special_file` or `invalid_file_name` if the inbox holds files of another
+    user, hard-linked files, FIFOs/sockets/devices, or names that are not
+    UTF-8 or contain control characters. The `chmod 555` inbox lock is gone.
   - *Development/CI*: `CITADEL_INBOX_OWNERSHIP=off` (only with `CI_TESTING`)
     skips the chown steps.
 - **Roles are fixed per route; `{P}_REQUIRED_ROLES` removed.** Both

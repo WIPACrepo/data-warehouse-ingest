@@ -606,7 +606,9 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
   followed.
 - **Publish is strict**: an entry owned by anyone but the inbox owner or the
   service account (`foreign_owner`), a non-directory with several hard links
-  (`hard_link`), or a FIFO/socket/device (`special_file`) fails the publish.
+  (`hard_link`), a FIFO/socket/device (`special_file`), or a name that is not
+  UTF-8 or contains a control character (`invalid_file_name`: it would be
+  mangled in results and the catalog, or forge log lines) fails the publish.
   **Delete is lenient**: it takes over every directory (needed to remove
   their entries) and leaves such entries alone, since unlinking them only
   needs the directory.
