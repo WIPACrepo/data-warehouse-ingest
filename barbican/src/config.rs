@@ -161,7 +161,7 @@ impl Config {
             ConfigError::InvalidValue("BARBICAN_MIN_UID / BARBICAN_MAX_UID".to_string(), e)
         })?;
         // A trigger must finish before the request carrying it is cut off,
-        // or the user gets a 500 while the operation starts.
+        // or the user gets a 504 while the operation starts.
         if config.request_timeout_secs <= config.citadel_api_timeout_secs {
             return Err(ConfigError::InvalidValue(
                 "BARBICAN_REQUEST_TIMEOUT_SECS".to_string(),

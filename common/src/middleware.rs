@@ -46,10 +46,9 @@ where
         }),
         // Graceful shutdown will wait for outstanding requests to complete. Add a timeout so
         // requests don't hang forever.
-        TimeoutLayer::with_status_code(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            request_timeout,
-        ),
+        // 504, not 500: the request did not finish in time, but the work
+        // may still complete (trigger routes run it in a detached task).
+        TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, request_timeout),
         CatchPanicLayer::custom(panic_response),
     ))
 }
@@ -127,7 +126,7 @@ mod tests {
         };
         assert_eq!(
             call(Duration::from_millis(100)).await,
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            axum::http::StatusCode::GATEWAY_TIMEOUT
         );
         assert_eq!(
             call(Duration::from_secs(2)).await,

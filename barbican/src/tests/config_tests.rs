@@ -96,7 +96,7 @@ fn test_citadel_api_url_must_be_http_url() {
 }
 
 /// The request timeout must exceed the trigger deadline, or a publish that
-/// is still waiting for Citadel would be cut off with a 500.
+/// is still waiting for Citadel would be cut off with a 504.
 #[test]
 fn test_request_timeout_must_exceed_citadel_timeout() {
     let c = load(&[]).unwrap();

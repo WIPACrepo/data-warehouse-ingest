@@ -211,7 +211,7 @@ pub fn router_logging_layer<T>(router: Router<T>, request_timeout: Duration) -> 
 `router_logging_layer(router, request_timeout)` wraps a router with three `tower-http` layers as a tuple:
 
 1. **`TraceLayer::new_for_http()`** — request tracing with a span including `method`, `uri`, and `matched_path` (from axum's `MatchedPath` extension).
-2. **`TimeoutLayer::with_status_code(StatusCode::INTERNAL_SERVER_ERROR, request_timeout)`** — caps every request so graceful shutdown never hangs on a stuck request; overlong requests receive `500`. Each service passes its own `{P}_REQUEST_TIMEOUT_SECS` (Barbican 45 s, Citadel 25 s): the old fixed 10 s cut off publish/delete while they waited for the other service.
+2. **`TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, request_timeout)`** — caps every request so graceful shutdown never hangs on a stuck request; overlong requests receive `504` (the work may still finish: trigger routes run it in a detached task, so check the inbox before retrying). Each service passes its own `{P}_REQUEST_TIMEOUT_SECS` (Barbican 45 s, Citadel 25 s): the old fixed 10 s cut off publish/delete while they waited for the other service.
 3. **`CatchPanicLayer::custom(panic_response)`** — a panic in a handler becomes a JSON `500 internal_error` (the panic message is logged, not returned) instead of a dropped connection.
 
 Applied via `common::router_logging_layer(router)` in Barbican's `create_app` and Citadel's `main.rs`.
