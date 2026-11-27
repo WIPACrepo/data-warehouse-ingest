@@ -41,7 +41,7 @@ Citadel consists of **two binaries** built from the same crate:
 - Run file transfers asynchronously as jobs, via a pluggable executor
 - Notify the file catalog of newly controlled files
 - Notify the Long Term Archive (LTA) of data that should be archived
-- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or the `citadel-job` callback secret (D11)
+- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or a `citadel-job` request signed with that job's own key (D11, architecture decision 25)
 - Authenticate to Barbican with a Keycloak client-credentials service token (D11)
 
 **Core Design Principles:**
@@ -84,7 +84,8 @@ Citadel consists of **two binaries** built from the same crate:
                               +--------+--------+
                                        |
                               (callback to Citadel API:
-                               X-Callback-Secret, no JWT)
+                               X-Citadel-Signature with the
+                               job's own key, no JWT)
 ```
 
 See [Architecture](architecture.md) for the detailed component breakdown.
@@ -105,13 +106,14 @@ citadel/src/
 ├── metrics.rs           # Prometheus metrics registry and collectors
 ├── middleware/          # Re-exports (auth lives in common::auth)
 │   ├── auth.rs          # Re-exports common::auth_middleware / ClaimsExtractor
-│   ├── job_auth.rs      # Job-route auth: admin JWT or citadel-job secret path (D11)
+│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (D11, decision 25)
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers (create/publish/delete inbox, job CRUD, callback, progress, health)
 │                        #   + compensate.rs (best-effort *_failure after a post-start failure)
 │                        #   + job_start.rs (shared publish/delete start sequence, run detached)
 ├── jobs/
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo
+│   ├── job_key.rs       # per-job key derivation + request signing (decision 25)
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait
 │       ├── kubernetes.rs# K8s executor: job spec + submit/cancel/status

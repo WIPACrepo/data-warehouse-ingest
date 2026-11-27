@@ -76,8 +76,9 @@ pub enum AppError {
     JobTimeout(String),
 
     // -- Callback errors --
-    #[error("Invalid callback secret")]
-    InvalidCallbackSecret,
+    /// A job request without a valid per-job signature.
+    #[error("Invalid callback signature")]
+    InvalidCallbackSignature,
 
     #[error("Callback timestamp expired")]
     CallbackTimestampExpired,
@@ -193,10 +194,10 @@ impl IntoResponse for AppError {
             AppError::K8sApiError(d) => {
                 (StatusCode::SERVICE_UNAVAILABLE, "k8s_api_error", d.clone())
             }
-            AppError::InvalidCallbackSecret => (
+            AppError::InvalidCallbackSignature => (
                 StatusCode::UNAUTHORIZED,
-                "invalid_callback_secret",
-                "Invalid callback secret".to_string(),
+                "invalid_callback_signature",
+                "Missing or invalid job request signature".to_string(),
             ),
             AppError::CallbackTimestampExpired => (
                 StatusCode::UNAUTHORIZED,

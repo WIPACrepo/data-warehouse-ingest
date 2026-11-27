@@ -106,7 +106,7 @@ Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers
 2. `jobs_collection.insert_one(&job)`
 3. Quota check: `count_documents` over `[queued, running, cancelling]` jobs of the same type; at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` (10) / `CITADEL_QUEUE_DELETE_RATE_LIMIT` (20) → roll back the JobDB and return `429 Too Many Requests` (D8)
 4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens, D-B1.1). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
-5. `app_state.executor.submit(&job)` returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures))
+5. `app_state.executor.submit(&job, &job_key)` (key derived from the master, [architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)) returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures))
 6. `record_running`: `Queued → Running` + `executor.executor_id`, only if the job is still as inserted (`{job_id, version, status: queued}`), with `$inc version`. If a fast job's callback (or a cancel) already moved it on, its status is kept and only a missing executor id is filled in (this used to be a whole-document `replace_one` that could put a `completed` job back to `running`)
 7. A failure in step 6 is only logged; the request still returns `202` because the job is already running (a job left `queued` is cancelled by the poller after 5 minutes)
 

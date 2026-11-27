@@ -39,7 +39,7 @@ struct RecordingExecutor {
 
 #[async_trait::async_trait]
 impl JobExecutor for RecordingExecutor {
-    async fn submit(&self, _: &JobDB) -> Result<String> {
+    async fn submit(&self, _: &JobDB, _: &str) -> Result<String> {
         Err(AppError::InternalError("unused".into()))
     }
     async fn cancel(&self, job_id: &str) -> Result<()> {
@@ -170,7 +170,6 @@ impl Fixture {
             Extension(JobCaller::Admin {
                 subject: "tester".into(),
             }),
-            axum::http::HeaderMap::new(),
             Json(request),
         )
         .await
@@ -193,7 +192,6 @@ impl Fixture {
             Extension(JobCaller::Admin {
                 subject: "tester".into(),
             }),
-            axum::http::HeaderMap::new(),
             Json(request),
         )
         .await

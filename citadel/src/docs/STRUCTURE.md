@@ -65,7 +65,7 @@ citadel/src/docs/
 │   ├── Token Validation
 │   ├── JWKS Management
 │   ├── Role-Based Access Control
-│   ├── Job Route Security (admin JWT or callback secret, D11)
+│   ├── Job Route Security (admin JWT or per-job signature, D11)
 │   ├── Outbound: Citadel → Barbican Service Token
 │   └── Security Considerations
 │

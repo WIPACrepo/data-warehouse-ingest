@@ -602,7 +602,7 @@ no `details` field. The body is produced by `common::AppError::IntoResponse`
 | Code | Meaning | `error` code |
 |------|---------|--------------|
 | 400 | Bad Request | `invalid_json`, `validation_error`, `invalid_publish_parameters` |
-| 401 | Unauthorized | `auth_error`, `invalid_callback_secret` |
+| 401 | Unauthorized | `auth_error`, `invalid_callback_signature` |
 | 403 | Forbidden | `forbidden` |
 | 404 | Not Found | `inbox_not_found` |
 | 409 | Conflict | `conflict` (optimistic lock / duplicate warehouse path) |

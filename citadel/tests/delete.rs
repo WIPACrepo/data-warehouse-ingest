@@ -27,7 +27,7 @@ struct AcceptingExecutor {
 
 #[async_trait::async_trait]
 impl JobExecutor for AcceptingExecutor {
-    async fn submit(&self, job: &JobDB) -> Result<String> {
+    async fn submit(&self, job: &JobDB, _: &str) -> Result<String> {
         self.submitted.lock().unwrap().push(job.clone());
         Ok(format!("exec-{}", job.job_id))
     }

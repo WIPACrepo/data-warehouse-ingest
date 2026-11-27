@@ -13,12 +13,45 @@ use crate::models::JobDB;
 use k8s_openapi::api::batch::v1::Job as K8sJob;
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EmptyDirVolumeSource, EnvVar, PersistentVolumeClaimVolumeSource,
-    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SecretVolumeSource,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, Secret, SecretVolumeSource,
     SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use tracing::{error, info, warn};
+
+/// Where the job's key Secret is mounted in the main container, and its item.
+const JOB_KEY_MOUNT: &str = "/etc/citadel/job-key";
+const JOB_KEY_ITEM: &str = "job-key";
+
+/// Name of the per-job Secret holding the job's callback key.
+pub(crate) fn job_key_secret_name(job_id: &str) -> String {
+    format!("citadel-job-{job_id}-key")
+}
+
+/// The per-job key Secret (architecture decision 25). Its owner reference to
+/// the Job is added after the Job exists (the Job's uid is needed).
+fn job_key_secret(namespace: &str, job_id: &str, job_key: &str) -> Secret {
+    let mut labels = BTreeMap::new();
+    labels.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        "citadel".to_string(),
+    );
+    labels.insert("citadel/job-id".to_string(), job_id.to_string());
+    let mut data = BTreeMap::new();
+    data.insert(JOB_KEY_ITEM.to_string(), job_key.to_string());
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(job_key_secret_name(job_id)),
+            namespace: Some(namespace.to_string()),
+            labels: Some(labels),
+            ..Default::default()
+        },
+        string_data: Some(data),
+        type_: Some("Opaque".to_string()),
+        ..Default::default()
+    }
+}
 
 pub struct KubernetesExecutor {
     config: CitadelConfig,
@@ -147,8 +180,8 @@ impl KubernetesExecutor {
                 value_from: None,
             },
             EnvVar {
-                name: "CITADEL_CALLBACK_SECRET_FILE".to_string(),
-                value: Some("/etc/citadel/secrets/callback-secret".to_string()),
+                name: "CITADEL_JOB_KEY_FILE".to_string(),
+                value: Some(format!("{JOB_KEY_MOUNT}/{JOB_KEY_ITEM}")),
                 value_from: None,
             },
             // No callback timestamp/nonce is passed: `citadel-job` mints a
@@ -207,8 +240,8 @@ impl KubernetesExecutor {
             }),
             volume_mounts: Some(vec![
                 VolumeMount {
-                    name: "callback-secret".to_string(),
-                    mount_path: "/etc/citadel/secrets".to_string(),
+                    name: "job-key".to_string(),
+                    mount_path: JOB_KEY_MOUNT.to_string(),
                     read_only: Some(true),
                     ..Default::default()
                 },
@@ -233,10 +266,14 @@ impl KubernetesExecutor {
         let mut container = container;
         let mut volumes = vec![
             Volume {
-                name: "callback-secret".to_string(),
+                // This job's own key (architecture decision 25), created by
+                // `submit` just before the Job. Files are root-owned, so
+                // they must be world-readable for the service uid; only this
+                // pod mounts them.
+                name: "job-key".to_string(),
                 secret: Some(SecretVolumeSource {
-                    // Must exist in the job namespace.
-                    secret_name: Some(config.kube_callback_secret.clone()),
+                    secret_name: Some(job_key_secret_name(&job.job_id)),
+                    default_mode: Some(0o444),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -359,35 +396,95 @@ impl KubernetesExecutor {
     }
 }
 
+impl KubernetesExecutor {
+    /// Remove the job's key Secret, best effort (missing is fine).
+    async fn delete_key_secret(&self, job_id: &str) {
+        let secrets_api =
+            kube::api::Api::<Secret>::namespaced(self.client.clone(), &self.namespace);
+        let name = job_key_secret_name(job_id);
+        match secrets_api
+            .delete(&name, &kube::api::DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => warn!("Cannot delete key Secret {}: {}", name, e),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl JobExecutor for KubernetesExecutor {
-    async fn submit(&self, job: &JobDB) -> Result<String> {
+    /// Create the job's key Secret, then the Job, then make the Job the
+    /// Secret's owner so Kubernetes deletes the Secret with the Job (TTL or
+    /// cancel). If the Job cannot be created the Secret is removed again.
+    async fn submit(&self, job: &JobDB, job_key: &str) -> Result<String> {
         let jobs_api = kube::api::Api::<K8sJob>::namespaced(self.client.clone(), &self.namespace);
+        let secrets_api =
+            kube::api::Api::<Secret>::namespaced(self.client.clone(), &self.namespace);
+        let secret_name = job_key_secret_name(&job.job_id);
 
         let submitted_at = chrono::Utc::now().to_rfc3339();
-
         let k8s_job = self.create_job_spec(job, &submitted_at)?;
 
-        match jobs_api
+        // Create or replace (a resubmission after a lost response).
+        secrets_api
+            .patch(
+                &secret_name,
+                &kube::api::PatchParams::apply("citadel").force(),
+                &kube::api::Patch::Apply(job_key_secret(&self.namespace, &job.job_id, job_key)),
+            )
+            .await
+            .map_err(|e| {
+                error!("Failed to create key Secret {}: {}", secret_name, e);
+                AppError::KubernetesError(format!("Failed to create job key Secret: {e}"))
+            })?;
+
+        let created = match jobs_api
             .create(&kube::api::PostParams::default(), &k8s_job)
             .await
         {
-            Ok(created) => {
-                let job_name = created.metadata.name.unwrap_or_default();
-                info!(
-                    "Submitted Kubernetes job {} for citadel job {}",
-                    job_name, job.job_id
-                );
-                Ok(job_name)
-            }
+            Ok(created) => created,
             Err(e) => {
                 error!("Failed to create Kubernetes job: {}", e);
-                Err(AppError::KubernetesError(format!(
+                self.delete_key_secret(&job.job_id).await;
+                return Err(AppError::KubernetesError(format!(
                     "Failed to create K8s job: {}",
                     e
-                )))
+                )));
+            }
+        };
+        let job_name = created.metadata.name.clone().unwrap_or_default();
+
+        // Owner reference: garbage-collect the Secret with the Job. A failure
+        // here leaves the Secret until `cancel` or an operator removes it;
+        // the key is useless once the job has finished.
+        if let Some(uid) = created.metadata.uid.clone() {
+            let owner = serde_json::json!({
+                "metadata": { "ownerReferences": [{
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": job_name,
+                    "uid": uid,
+                }]}
+            });
+            if let Err(e) = secrets_api
+                .patch(
+                    &secret_name,
+                    &kube::api::PatchParams::default(),
+                    &kube::api::Patch::Merge(&owner),
+                )
+                .await
+            {
+                warn!("Cannot set the owner of Secret {}: {}", secret_name, e);
             }
         }
+
+        info!(
+            "Submitted Kubernetes job {} for citadel job {}",
+            job_name, job.job_id
+        );
+        Ok(job_name)
     }
 
     async fn cancel(&self, job_id: &str) -> Result<()> {
@@ -395,6 +492,10 @@ impl JobExecutor for KubernetesExecutor {
         let job_name = format!("citadel-job-{}", job_id);
 
         let delete_params = cancel_delete_params();
+
+        // Normally garbage-collected with the Job; explicit in case the
+        // owner reference could not be set.
+        self.delete_key_secret(job_id).await;
 
         match jobs_api.delete(&job_name, &delete_params).await {
             Ok(_) => {
@@ -897,23 +998,42 @@ pub(crate) mod storage_tests {
         assert!(!env.contains_key("WAREHOUSE_PATH"));
     }
 
-    /// The callback-secret volume uses the configured Secret name.
+    /// Architecture decision 25: the pod mounts only its own job's key
+    /// Secret and is told where the key is; the master callback secret is
+    /// not mounted.
     #[test]
-    fn test_callback_secret_name_is_configurable() {
+    fn test_pod_mounts_only_its_job_key() {
         let id = ObjectId::new();
-        let config = CitadelConfig {
-            kube_callback_secret: "my-callback".to_string(),
-            ..storage_config()
-        };
+        let config = storage_config();
+        let job_id = "j"; // the id `pod()` gives its job
         let pod = pod(&config, publish(id, "/a"), id);
-        let secret = pod
+        let secrets: Vec<_> = pod
             .volumes
+            .clone()
             .unwrap()
             .into_iter()
-            .find(|v| v.name == "callback-secret")
-            .and_then(|v| v.secret)
-            .and_then(|s| s.secret_name);
-        assert_eq!(secret.as_deref(), Some("my-callback"));
+            .filter_map(|v| v.secret.map(|s| (v.name, s)))
+            .collect();
+        assert_eq!(secrets.len(), 1, "exactly one Secret volume");
+        let (name, secret) = &secrets[0];
+        assert_eq!(name, "job-key");
+        assert_eq!(
+            secret.secret_name.as_deref(),
+            Some(format!("citadel-job-{job_id}-key").as_str())
+        );
+        let env: BTreeMap<_, _> = pod.containers[0]
+            .env
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.name, e.value.unwrap_or_default()))
+            .collect();
+        assert_eq!(env["CITADEL_JOB_KEY_FILE"], "/etc/citadel/job-key/job-key");
+        assert!(!env.contains_key("CITADEL_CALLBACK_SECRET_FILE"));
+
+        let secret = job_key_secret("ns", job_id, "abc");
+        assert_eq!(secret.metadata.name, Some(job_key_secret_name(job_id)));
+        assert_eq!(secret.string_data.unwrap()["job-key"], "abc");
     }
 
     /// Cancelling deletes the pods too, so the transfer is stopped.

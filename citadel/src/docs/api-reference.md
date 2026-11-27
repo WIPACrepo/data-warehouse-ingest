@@ -23,7 +23,7 @@ Complete documentation for all Citadel HTTP API endpoints.
 
 ## Overview
 
-Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with the route's role (`read`/`write`/`admin`, see [Role-Based Authorization](#role-based-authorization)); the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** the `citadel-job` callback credentials (D11); `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
+Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with the route's role (`read`/`write`/`admin`, see [Role-Based Authorization](#role-based-authorization)); the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** a `citadel-job` request signed with its own job key (D11); `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
 
 The endpoints map to the following handlers (see [`src/handlers/`](../handlers/)):
 
@@ -35,8 +35,8 @@ The endpoints map to the following handlers (see [`src/handlers/`](../handlers/)
 | `GET` | `/api/v1/job/{job_id}` | `get_job` | read |
 | `GET` | `/api/v1/jobs` | `list_jobs` | read |
 | `POST` | `/api/v1/job/{job_id}/cancel` | `cancel_job` | admin |
-| `POST` | `/api/v1/job/callback` | `job_callback` | admin JWT, or secret+timestamp+nonce |
-| `POST` | `/api/v1/job/progress` | `job_progress` | admin JWT, or secret+timestamp+nonce |
+| `POST` | `/api/v1/job/callback` | `job_callback` | admin JWT, or per-job signature+timestamp+nonce |
+| `POST` | `/api/v1/job/progress` | `job_progress` | admin JWT, or per-job signature+timestamp+nonce |
 | `GET` | `/health` | `health` | none |
 | `GET` | `/ready` | `ready` | none |
 
@@ -83,7 +83,7 @@ Citadel validates JWT tokens with the following checks (see [`auth/jwt_validator
 | Create / Publish / Delete inbox | `write` or `admin` |
 | Get / List jobs | `read` or `write` or `admin` |
 | Cancel job | `admin` only |
-| Job callback / progress | `admin` (JWT), or no JWT + `X-Callback-Secret` + timestamp + nonce (see below) |
+| Job callback / progress | `admin` (JWT), or no JWT + `X-Citadel-Signature` (per-job key) + timestamp + nonce (see below) |
 | `/health`, `/ready` | none |
 
 Roles are read from the `resource_access.citadel.roles` claim and checked only by the router's per-group middleware (`common::auth::roles`: `READERS`, `WRITERS`, `ADMINS`); handlers do not check roles. A `403 forbidden` with message "Missing required role" comes from that gate.
@@ -366,13 +366,15 @@ Receives completion/failure notifications from job workers (`citadel-job`), or f
 ```http
 POST /api/v1/job/callback
 Content-Type: application/json
-X-Callback-Secret: <shared-secret>
+X-Citadel-Signature: v1=<hex>
 ```
+
+`X-Citadel-Signature` is `v1=` + hex HMAC-SHA256, keyed with the job's own key, over `"v1\n" + METHOD + "\n" + PATH + "\n" + hex(SHA-256(body))`. The job key is `hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, where the master is Citadel's `CITADEL_JOB_CALLBACK_SECRET_FILE`; job pods only ever receive their own key ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)).
 
 **Authentication** (D11, see [Job Route Security](authentication.md#job-route-security)) — the route is **not** behind the user JWT layer; one of:
 
-- **Admin JWT**: `Authorization: Bearer <jwt>` with Citadel `admin`. `timestamp`, `nonce` and `X-Callback-Secret` are not required. Invalid/expired/malformed token → `401 auth_error`; valid token without `admin` → `403 forbidden`. A present `Authorization` header is authoritative: there is no fall-through to the secret path.
-- **Worker (no `Authorization` header)**: `X-Callback-Secret` + `timestamp` + `nonce` (steps 1–3 below). Missing `timestamp`/`nonce` → `401 auth_error`.
+- **Admin JWT**: `Authorization: Bearer <jwt>` with Citadel `admin`. `timestamp`, `nonce` and `X-Citadel-Signature` are not required. Invalid/expired/malformed token → `401 auth_error`; valid token without `admin` → `403 forbidden`. A present `Authorization` header is authoritative: there is no fall-through to the signature path.
+- **Worker (no `Authorization` header)**: `X-Citadel-Signature` + `timestamp` + `nonce` (steps 1–3 below). Missing `timestamp`/`nonce` → `401 auth_error`.
 
 **Request Body:**
 ```json
@@ -393,7 +395,7 @@ X-Callback-Secret: <shared-secret>
 `timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards. An unsuccessful run may carry `result.error: {"code": "...", "message": "..."}`, e.g. `{"code": "hard_link", "message": "... has 2 hard links"}` from the take-over step (architecture decision 23).
 
 **Behavior:**
-1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (Citadel does not start without one).
+1. **Signature validation** (worker path only; steps 1–3 are skipped for admin callers): `middleware::job_auth` reads the raw body (at most 64 KiB), takes `job_id` from it, derives that job's key from the master and verifies `X-Citadel-Signature` (constant time) over the method, the path the client used and the exact body bytes; missing/invalid → `401 invalid_callback_signature`. No master loaded → `503 service_unavailable` (Citadel does not start without one). The handler then requires the body's `job_id` to be the signing job (else `403 forbidden`).
 2. **Timestamp validation**: `age < 300 s` (`NONCE_TTL_SECS`) and no more than 60 s in the future (`TIMESTAMP_SKEW_SECS`). `citadel-job` stamps a fresh timestamp + UUID nonce on **every** send attempt (including retries), so long-running jobs are not rejected
 3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows
 4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed`
@@ -411,9 +413,9 @@ X-Callback-Secret: <shared-secret>
 ```
 
 **Errors:**
-- `401` — `auth_error` (bad/expired/malformed JWT; or worker request missing `timestamp`/`nonce`), `invalid_callback_secret`, `callback_timestamp_expired`, `callback_nonce_reused`
-- `403` — `forbidden` (valid JWT without Citadel `admin`)
-- `503` — `service_unavailable` (JWKS unavailable while validating a JWT)
+- `401` — `auth_error` (bad/expired/malformed JWT; or worker request missing `timestamp`/`nonce`), `invalid_callback_signature`, `callback_timestamp_expired`, `callback_nonce_reused`
+- `403` — `forbidden` (valid JWT without Citadel `admin`; or signed request whose body names another job)
+- `503` — `service_unavailable` (JWKS unavailable while validating a JWT; no master secret loaded)
 
 ---
 
@@ -424,10 +426,10 @@ Receives periodic progress updates from job workers (`citadel-job`) and forwards
 ```http
 POST /api/v1/job/progress
 Content-Type: application/json
-X-Callback-Secret: <shared-secret>
+X-Citadel-Signature: v1=<hex>
 ```
 
-Authenticated exactly like the job callback (admin JWT, or `X-Callback-Secret` + `timestamp` + `nonce`). Body:
+Authenticated exactly like the job callback (admin JWT, or `X-Citadel-Signature` signed with the job's key + `timestamp` + `nonce`; the signature covers this path). Body:
 
 ```json
 {
@@ -569,8 +571,8 @@ Citadel's `AppError` is a re-export of `common::AppError` ([`citadel/src/error.r
 | 400 | `invalid_json` (status from the axum rejection; usually 400/415/422) | `JsonRejection` |
 | 400 | `invalid_publish_parameters`, `validation_error` | `InvalidPublishParameters`, `ValidationError` |
 | 401 | `auth_error` | `AuthError` (missing/invalid JWT; job-route worker request without `timestamp`/`nonce`) |
-| 401 | `invalid_callback_secret`, `callback_timestamp_expired`, `callback_nonce_reused` | Callback/progress authentication |
-| 403 | `forbidden` | `Forbidden` (insufficient role incl. non-admin JWT on a job route, path traversal) |
+| 401 | `invalid_callback_signature`, `callback_timestamp_expired`, `callback_nonce_reused` | Callback/progress authentication |
+| 403 | `forbidden` | `Forbidden` (insufficient role incl. non-admin JWT on a job route, signed job request naming another job, path traversal) |
 | 404 | `inbox_not_found`, `job_not_found`, `file_not_found` | Lookup failures |
 | 409 | `inbox_not_deletable`, `inbox_already_publishing`, `conflict` | State conflicts (incl. Barbican 409, passed through) |
 | 422 | `invalid_state_transition` | `InvalidStateTransition` (incl. Barbican 422, passed through) |

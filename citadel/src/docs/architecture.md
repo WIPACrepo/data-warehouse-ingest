@@ -123,7 +123,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 6. It submits the job to the executor (`KubernetesExecutor` or `MockExecutor`); if submission fails it compensates (`publish_failure` + job `failed`), then returns `202` with `common::api::JobStartedResponse`
 7. Executor (K8s) launches a `citadel-job` process that performs the transfer
 8. `citadel-job` executes recursive copy-verify-delete on the storage tree with the atomic transfer pattern
-9. `citadel-job` calls back to `POST /api/v1/job/callback` with the result (`X-Callback-Secret` + timestamp + nonce; no JWT)
+9. `citadel-job` calls back to `POST /api/v1/job/callback` with the result (`X-Citadel-Signature` made with the job's own key + timestamp + nonce; no JWT; decision 25)
 10. Handler updates the job record (`completed` / `failed`) and records the result
 
 > **Note:** Downstream notifications to the catalog / LTA are triggered from the callback handler but the notifier implementations are `NoOp` stubs (see [Implementation Status](#implementation-status)).
@@ -192,11 +192,11 @@ citadel/src/
 ├── db.rs                # MongoDB client setup, collection helpers, collection name constants
 ├── models.rs            # JobDB, JobError, JobResult, CallbackNonceDB, FileInfo, TransferResult
 ├── metrics.rs           # CitadelMetrics: Prometheus registry + counters/histogram/gauge
-├── secret_reloader.rs   # Callback secret file loading + notify-based hot reload
+├── secret_reloader.rs   # Callback (master) secret file loading + notify-based hot reload
 ├── middleware/          # Re-exports (auth lives in common::auth)
 │   ├── mod.rs           # Module exports
 │   ├── auth.rs          # Re-exports common::auth_middleware / ClaimsExtractor
-│   ├── job_auth.rs      # Job-route auth: admin JWT or citadel-job secret path (D11)
+│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (D11, decision 25)
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers
 │   ├── mod.rs           # Module exports
@@ -208,7 +208,7 @@ citadel/src/
 │   ├── cancel_job.rs    # POST /api/v1/job/{job_id}/cancel
 │   ├── compensate.rs    # Best-effort *_failure + job `failed` after a post-start failure
 │   ├── job_start.rs     # Shared publish/delete start sequence, run detached (D-B1.1–D-B1.3)
-│   ├── job_callback.rs  # POST /api/v1/job/callback (authenticate_job_caller; secret + timestamp + nonce)
+│   ├── job_callback.rs  # POST /api/v1/job/callback (authenticate_job_caller; same job + timestamp + nonce)
 │   ├── job_progress.rs  # POST /api/v1/job/progress (P4.1: progress forwarding → Barbican)
 │   ├── health.rs        # GET /health
 │   └── ready.rs         # GET /ready
@@ -216,10 +216,11 @@ citadel/src/
 │   ├── mod.rs           # Module exports
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, ExecutorJobState, Job
 │   ├── finish.rs        # finish_job: the one path that ends a job (callback, poller); storage evidence
+│   ├── job_key.rs       # per-job key derivation + request signing (decision 25)
 │   ├── metadata_poll.rs # publish bail-out: observe inbox status, decide continue/warn/cancel (run by the progress handler)
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait (submit/cancel/status); job_path_env (INBOX_PATH/WAREHOUSE_PATH, decision 14)
-│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (PVCs at Citadel's base paths) + submit/cancel/status
+│       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (PVCs at Citadel's base paths, per-job key Secret) + submit/cancel/status
 │       └── mock.rs      # MockExecutor: spawns local citadel-job processes for testing
 ├── storage/             # Filesystem operations
 │   ├── mod.rs           # Module exports (transfer types re-exported)
@@ -370,7 +371,7 @@ Transition inbox state (Barbican API)   ──► publishing/deleting (D-B1.1)
   │                                         404/409/422 → job row removed, status passed through
   │                                         ambiguous   → compensate, 502
   ▼
-executor.submit(&job)                    ──► Kubernetes (K8s Job) | Mock
+executor.submit(&job, &job_key)          ──► Kubernetes (K8s Job) | Mock
   │                                         error → compensate
   ▼
 Update job: executor_id + status=Running ──► 202 JobStartedResponse
@@ -418,9 +419,9 @@ Update job: Completed / Failed / TimedOut
 
 ### 6. Replay-Protected Callback Authentication
 
-**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce claimed atomically in MongoDB until `timestamp + 300 s` (unique index on `nonce`, TTL index on the BSON-date `expires_at`; decision 16) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. The `X-Callback-Secret` header (required, decision 15) is verified with a **constant-time comparison** (`ct_eq`); the secret is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead (D11).
+**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce claimed atomically in MongoDB until `timestamp + 300 s` (unique index on `nonce`, TTL index on the BSON-date `expires_at`; decision 16) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. The `X-Citadel-Signature` header, an HMAC over method, path and exact body made with the job's own key (decision 25, derived from the required master secret of decision 15), is verified in constant time; it covers `timestamp` and `nonce`, which are in the body. The master is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead (D11).
 
-**Rationale**: The callback endpoint is the trust boundary for job results; replay protection prevents forged/duplicated completions, and the shared secret authenticates the job caller (constant-time compare avoids timing side channels).
+**Rationale**: The callback endpoint is the trust boundary for job results; replay protection prevents forged/duplicated completions, and the per-job signature authenticates the job caller and binds it to its own job (constant-time compare avoids timing side channels).
 
 ### 7. Recursive Transfer with Symlink Safety
 
@@ -437,11 +438,11 @@ Update job: Completed / Failed / TimedOut
 ### 9. Dual Job-Route Auth + Service-to-Service Tokens (D11)
 
 **Decision**:
-- `/api/v1/job/callback` and `/api/v1/job/progress` sit outside the user JWT layer and accept either a Bearer JWT with Citadel `admin` or, with no `Authorization` header, the `citadel-job` credentials (`X-Callback-Secret` + `timestamp` + `nonce`). A present header is authoritative (no fall-through). See [Job Route Security](authentication.md#job-route-security).
+- `/api/v1/job/callback` and `/api/v1/job/progress` sit outside the user JWT layer and accept either a Bearer JWT with Citadel `admin` or, with no `Authorization` header, the `citadel-job` credentials (`X-Citadel-Signature` + `timestamp` + `nonce`, decision 25). A present header is authoritative (no fall-through). See [Job Route Security](authentication.md#job-route-security).
 - Citadel authenticates to Barbican with a Keycloak client-credentials token (`CITADEL_BARBICAN_CLIENT_ID` / `CITADEL_BARBICAN_CLIENT_SECRET`), cached, refreshed before expiry, and re-fetched once on a `401`. See [Barbican Integration](barbican-integration.md#authentication-to-barbican).
 - Router construction lives in `citadel::create_app(AppState) -> Router` so the auth wiring is tested at the router level.
 
-**Rationale**: Both paths were broken in production: the callback routes were inside the user JWT layer, so every `citadel-job` callback (which has no Keycloak identity, D9) was rejected with `401`, and Citadel sent no `Authorization` header, so every Citadel → Barbican call was rejected with `401`. Job pods keep the shared-secret edge; operators get an audited admin path for manual job actions; the no-fall-through rule stops a low-privilege JWT from being combined with the secret.
+**Rationale**: Both paths were broken in production: the callback routes were inside the user JWT layer, so every `citadel-job` callback (which has no Keycloak identity, D9) was rejected with `401`, and Citadel sent no `Authorization` header, so every Citadel → Barbican call was rejected with `401`. Job pods keep a non-JWT edge (now per-job signatures, decision 25); operators get an audited admin path for manual job actions; the no-fall-through rule stops a low-privilege JWT from being combined with a job's signature.
 
 ### 10. Compensation After a Started Transition
 
@@ -489,7 +490,7 @@ Update job: Completed / Failed / TimedOut
 
 ### 15. The Callback Secret Is Required
 
-**Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. Job pods get the secret from the Kubernetes Secret `CITADEL_KUBE_CALLBACK_SECRET`, which must exist in the job namespace.
+**Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. The secret is now the **master** from which per-job keys are derived (decision 25); it never leaves Citadel and is not mounted into job pods (the former shared Secret `CITADEL_KUBE_CALLBACK_SECRET` is gone).
 
 **Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions. Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
 
@@ -583,7 +584,7 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
 - An **init container** (`citadel-job take-ownership`) does it, as uid 0
   with only `CAP_CHOWN`, `CAP_FOWNER` (set modes on what it just gave the
   service account) and `CAP_DAC_READ_SEARCH` (list the user's `0700`
-  directories; read only). It has no callback secret, no MongoDB settings,
+  directories; read only). It has no job key, no MongoDB settings,
   and only the inbox volume and a shared `emptyDir`. It always exits 0 and
   writes its verdict to `/run/citadel/ownership.json`.
 - The **main container** keeps its old privileges (service uid, no
@@ -702,6 +703,69 @@ same image but run with `allowPrivilegeEscalation: false`, so the setuid
 bit has no effect there. Option 4 remains the way to drop
 `allowPrivilegeEscalation` from Citadel later.
 
+### 25. Each Job Signs Its Requests With Its Own Key
+
+**Decision**: a job proves *which* job it is. Citadel's callback secret
+(`CITADEL_JOB_CALLBACK_SECRET_FILE`, decision 15) becomes a **master** that
+never leaves Citadel. Each job gets only its own key:
+
+```text
+job_key   = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))
+signature = "v1=" || hex(HMAC-SHA256(job_key, "v1\n" || METHOD || "\n" || PATH || "\n" || hex(SHA-256(body))))
+```
+
+- `job_start` derives the key and passes it to `JobExecutor::submit(job,
+  job_key)`. The Kubernetes executor puts it in a per-job Secret
+  `citadel-job-{job_id}-key` (created just before the Job, then owned by
+  the Job so Kubernetes deletes it with the Job; also deleted on cancel and
+  when the Job cannot be created), mounted at `/etc/citadel/job-key`. The
+  mock executor writes a `0600` file that is removed when the process
+  exits. `citadel-job` reads it from `CITADEL_JOB_KEY_FILE`.
+- `citadel-job` sends `X-Citadel-Signature` on every callback and progress
+  report. `middleware::job_auth` reads the raw body (at most 64 KiB), takes
+  `job_id` from it, derives that job's key and verifies the signature
+  (constant time) over the method, the path the client used
+  (`OriginalUri`) and the exact body bytes. The handler then checks that the
+  body names the same job, and the timestamp window and single-use nonce
+  (decision 16), which are inside the signed body.
+- Without a loaded master, both the job routes (503) and job starts fail:
+  no job could authenticate.
+- Logic: `jobs/job_key.rs` (shared by Citadel and `citadel-job`).
+
+**Rationale**: before, one shared secret was mounted into every job pod and
+sent verbatim in `X-Callback-Secret`, and `job_id` came from the body. Any
+job pod (which processes untrusted content) could therefore settle **any**
+job: report `completed` for a publish that never ran (Barbican
+`publish_complete`, catalog and LTA notifications) or `interrupted` for
+someone else's job. `timestamp` and `nonce` were not covered by any MAC.
+Now a pod holds no other job's key and cannot learn the master; changing
+any byte of a request breaks its signature.
+
+**Alternatives considered**:
+
+| Option | Why not |
+|--------|---------|
+| Projected service-account token (audience `citadel`), verified with the TokenReview API and mapped to the job via pod labels | One Kubernetes API call per callback, more RBAC, and the mock executor would need a different path |
+| Keep the shared secret, add a request MAC | Any job could still act for any other job |
+| Accept terminal callbacks only from `running`/`cancelling` | Breaks fast jobs: a job is recorded `running` only after `submit` returns, and its callback may arrive first (`job_start::record_running`). With per-job keys only the job itself can report, so the state rule adds nothing |
+
+**Requirements**: Citadel's service account needs `create`, `patch` and
+`delete` on `secrets` in the job namespace (besides `jobs`). The shared
+`CITADEL_KUBE_CALLBACK_SECRET` Secret in the job namespace is no longer
+used.
+
+**Not covered / trade-offs**:
+
+- **Rotating the master** invalidates the keys of jobs already running:
+  their remaining progress reports and final callback are refused. The
+  poller still settles those jobs from the executor state and the storage
+  evidence (decision 19), so results are not lost, only reported later.
+  Rotate between batches, or extend `callback_secret` to accept the previous
+  master for a while if this becomes a problem.
+- A **compromised Citadel** can derive every key (it has the master); that
+  is no worse than before.
+- An admin JWT (operator path) still acts on any job, by design.
+
 ## Implementation Status
 
 The source tree implements the full core framework plus the recursive,
@@ -714,7 +778,7 @@ today.
 - JWT validation with JWKS caching, algorithm whitelist, `alg: none` rejection
 - Role-based authorization (`admin` / `write` / `read`; there is no `internal` role — D9)
 - Auth config parsed by `common::AuthConfig::from_env_prefixed("CITADEL")` (D10)
-- Job routes accept an admin JWT or the `citadel-job` secret path; router built by `create_app` (D11)
+- Job routes accept an admin JWT or a `citadel-job` request signed with its own job key (decision 25); router built by `create_app` (D11)
 - Citadel → Barbican service token (client credentials, cached, refresh-on-401) (D11)
 - Compensation (`*_failure` + job `failed`) after post-start failures in create/publish/delete
 - MongoDB connectivity and `jobs` / `callback_nonces` collection helpers
@@ -738,8 +802,8 @@ today.
   (`statvfs`, 10% buffer)
 - `citadel-job` worker binary with environment-driven config (numeric
   settings strictly validated) and callback reporting
-- Callback handler with **secret** (constant-time) + timestamp + nonce
-  validation, job status updates, catalog/LTA notify hooks
+- Callback handler with **per-job signature** (constant-time, decision 25) +
+  timestamp + nonce validation, job status updates, catalog/LTA notify hooks
 - **Kubernetes executor**: real K8s Job spec creation, `submit`/`cancel`/`status`
 - **Mock executor**: spawns local `citadel-job` processes for end-to-end tests
 - **Catalog / LTA notifiers**: `NoOp` + `Http` implementations (wired as
@@ -747,7 +811,7 @@ today.
 - **Background job poller** (`polling/job_status.rs`): settles jobs whose
   callback was missed from executor state and storage evidence, timeouts,
   stale `queued`/`cancelling` jobs, and Barbican self-heal (decision 19)
-- **Callback secret hot-reload** via the `notify` file watcher
+- **Master secret hot-reload** via the `notify` file watcher
 - Sanitized error responses with mapping to generic HTTP error codes
 - Prometheus metrics (jobs, transfer files/bytes/errors/duration/rollbacks,
   security events, Barbican errors, callback errors)
@@ -795,7 +859,7 @@ sync with the code.
 
 1. **External clients** (via Barbican): JWT with user roles (`read`, `write`, `admin`)
 2. **Service callers** of the Citadel API: JWT validated against Keycloak JWKS
-3. **Job routes** (callback/progress): admin JWT, or (no `Authorization` header) `X-Callback-Secret` (constant-time compare, hot-reloaded) + timestamp + nonce validation (D11)
+3. **Job routes** (callback/progress): admin JWT, or (no `Authorization` header) `X-Citadel-Signature` with the job's own key (constant-time verify; master hot-reloaded; decision 25) + timestamp + nonce validation (D11)
 4. **Outbound to Barbican**: client-credentials service token with `barbican` in `aud` (D11)
 5. **MongoDB**: native authentication/TLS (environment-dependent)
 
@@ -808,7 +872,7 @@ sync with the code.
 | `POST /api/v1/inbox/{id}/delete` | `write` or `admin` |
 | `GET /api/v1/job/{job_id}`, `GET /api/v1/jobs` | `read`, `write`, or `admin` |
 | `POST /api/v1/job/{job_id}/cancel` | `admin` |
-| `POST /api/v1/job/callback`, `POST /api/v1/job/progress` | `admin` JWT, or no JWT + callback secret + timestamp + nonce |
+| `POST /api/v1/job/callback`, `POST /api/v1/job/progress` | `admin` JWT, or no JWT + per-job signature + timestamp + nonce |
 | `/health`, `/ready` | None (public) |
 
 ### Security Measures in Code

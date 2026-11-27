@@ -77,7 +77,7 @@ pub enum AppError {
     // Jobs
     JobNotFound(String), JobTimeout(String),
     // Callbacks
-    InvalidCallbackSecret, CallbackTimestampExpired, CallbackNonceReused,
+    InvalidCallbackSignature, CallbackTimestampExpired, CallbackNonceReused,
     // Storage
     StorageError(String), FileNotFound(String),
     FileTransferFailed(String), ChecksumMismatch(String),
@@ -114,7 +114,7 @@ The `IntoResponse` impl maps each variant to an HTTP status and a **JSON body of
 | `ChecksumMismatch` | `500 Internal Server Error` | `checksum_mismatch` |
 | `KubernetesError` | `503 Service Unavailable` | `kubernetes_error` |
 | `K8sApiError` | `503 Service Unavailable` | `k8s_api_error` |
-| `InvalidCallbackSecret` | `401 Unauthorized` | `invalid_callback_secret` |
+| `InvalidCallbackSignature` | `401 Unauthorized` | `invalid_callback_signature` |
 | `CallbackTimestampExpired` | `401 Unauthorized` | `callback_timestamp_expired` |
 | `CallbackNonceReused` | `401 Unauthorized` | `callback_nonce_reused` |
 | `DatabaseError` | `500 Internal Server Error` | `database_error` |

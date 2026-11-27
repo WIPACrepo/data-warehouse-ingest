@@ -323,8 +323,9 @@ Breaking configuration changes in this release:
   fixed; there is no variable for it.
 - **Job routes.** `POST /api/v1/job/callback` and `/api/v1/job/progress` now
   accept either a Bearer JWT with Citadel `admin` or (with no
-  `Authorization` header) the callback secret + timestamp + nonce used by
-  `citadel-job`. Previously the JWT layer rejected `citadel-job` callbacks.
+  `Authorization` header) the signed request + timestamp + nonce sent by
+  `citadel-job` (see **Each job signs with its own key** below). Previously
+  the JWT layer rejected `citadel-job` callbacks.
 - **Malformed numbers fail startup.** Barbican
   (`BARBICAN_CITADEL_API_TIMEOUT_SECS`, `BARBICAN_CITADEL_API_RETRY_MAX`,
   `BARBICAN_PROMETHEUS_PORT`) and the `citadel-job` pod
@@ -364,9 +365,8 @@ Breaking configuration changes in this release:
 - **Callback secret required.** Citadel exits at startup if
   `CITADEL_JOB_CALLBACK_SECRET_FILE` is missing, unreadable or empty (any
   executor). Previously job callbacks were accepted without any secret check
-  in that case. Job pods mount the Kubernetes Secret
-  `CITADEL_KUBE_CALLBACK_SECRET` (default `citadel-callback-secret`), which
-  must exist in `CITADEL_KUBE_NAMESPACE`.
+  in that case. The secret stays in Citadel: it is the master from which
+  per-job keys are derived (see **Each job signs with its own key** below).
 - **Kubernetes job storage (required).** Job pods now mount two PVCs at
   Citadel's own base paths instead of an empty scratch volume. Set
   `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` (claims in
@@ -433,6 +433,21 @@ Breaking configuration changes in this release:
   `POST /api/v1/job/progress` response. `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`
   is removed; the bail-out now runs on `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`
   (default 30 s, was 15 s). Job pods need no network path to MongoDB.
+- **Each job signs with its own key.** Job pods used to share one callback
+  secret, so any job could settle any other job. Citadel now derives a key
+  per job from `CITADEL_JOB_CALLBACK_SECRET_FILE` (the master, which never
+  leaves Citadel) and puts it in a per-job Secret `citadel-job-{job_id}-key`,
+  mounted at `/etc/citadel/job-key` and read via `CITADEL_JOB_KEY_FILE`.
+  `citadel-job` signs every callback and progress request with
+  `X-Citadel-Signature: v1=<hex>` (HMAC over method, path and body); the
+  `X-Callback-Secret` header is gone. Remove `CITADEL_KUBE_CALLBACK_SECRET`
+  and the shared Secret in the job namespace; the job no longer reads
+  `CITADEL_CALLBACK_SECRET_FILE` / `CITADEL_CALLBACK_SECRET`. Grant Citadel's
+  service account `create`, `patch` and `delete` on `secrets` in
+  `CITADEL_KUBE_NAMESPACE`. The error code `invalid_callback_secret` is now
+  `invalid_callback_signature`. Rotating the master invalidates running
+  jobs' keys; the poller settles those jobs. See
+  [architecture decision 25](citadel/src/docs/architecture.md#25-each-job-signs-its-requests-with-its-own-key).
 
 ## Testing
 

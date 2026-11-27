@@ -408,6 +408,7 @@ dependencies = [
  "common",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "k8s-openapi",
  "kube",
  "mockall",

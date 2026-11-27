@@ -16,7 +16,9 @@
 //!
 //! Optional (with defaults):
 //! - `CITADEL_CALLBACK_URL` - http://localhost:8081/api/v1/job/callback
-//! - `CITADEL_CALLBACK_SECRET_FILE` - /etc/citadel/secrets/callback-secret
+//! - `CITADEL_JOB_KEY_FILE` - /etc/citadel/job-key/job-key: this job's own
+//!   key, used to sign every callback and progress report
+//!   (`citadel::jobs::job_key`, architecture decision 25)
 //! - `CITADEL_TRANSFER_PARALLELISM` - 4
 //! - `CITADEL_TRANSFER_CHUNK_SIZE_MB` - 16
 //! - `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` - 30 (progress reports, which
@@ -45,7 +47,7 @@
 //! While a publish transfer runs, every
 //! `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` (first one interval after the
 //! start) the current `ProgressTracker` snapshot is POSTed to Citadel's
-//! `POST /api/v1/job/progress` (X-Callback-Secret auth), which forwards it
+//! `POST /api/v1/job/progress` (signed with the job key), which forwards it
 //! to Barbican.
 //! - **Bail-out**: the response says whether to stop (`stop: true` when
 //!   Citadel confirmed the inbox is no longer `publishing`,
@@ -131,7 +133,8 @@ pub struct JobConfig {
     /// Publish destination; required for `publish_inbox`, unused by delete.
     pub warehouse_path: Option<PathBuf>,
     pub callback_url: String,
-    pub callback_secret_file: PathBuf,
+    /// This job's key (`CITADEL_JOB_KEY_FILE`).
+    pub job_key_file: PathBuf,
     pub transfer_parallelism: usize,
     pub transfer_chunk_size_mb: usize,
     pub progress_update_interval_secs: u64,
@@ -217,9 +220,9 @@ impl JobConfig {
             },
             callback_url: lookup("CITADEL_CALLBACK_URL")
                 .unwrap_or_else(|| "http://localhost:8081/api/v1/job/callback".to_string()),
-            callback_secret_file: lookup("CITADEL_CALLBACK_SECRET_FILE")
+            job_key_file: lookup("CITADEL_JOB_KEY_FILE")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/etc/citadel/secrets/callback-secret")),
+                .unwrap_or_else(|| PathBuf::from("/etc/citadel/job-key/job-key")),
             transfer_parallelism: positive("CITADEL_TRANSFER_PARALLELISM", 4)? as usize,
             transfer_chunk_size_mb: positive("CITADEL_TRANSFER_CHUNK_SIZE_MB", 16)? as usize,
             progress_update_interval_secs: positive("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS", 30)?,
@@ -264,7 +267,7 @@ mod tests {
             inbox_path: PathBuf::from("/tmp/inbox"),
             warehouse_path: Some(PathBuf::from("/tmp/warehouse")),
             callback_url: url.to_string(),
-            callback_secret_file: PathBuf::from("/tmp/secret"),
+            job_key_file: PathBuf::from("/tmp/job-key"),
             transfer_parallelism: 4,
             transfer_chunk_size_mb: 16,
             progress_update_interval_secs: 30,
@@ -791,13 +794,15 @@ async fn send_callback(config: &JobConfig, status: &str, result: &TransferResult
         .build()
         .map_err(|e| JobError::CallbackFailed(format!("Failed to build HTTP client: {}", e)))?;
 
-    let response = client
-        .post(&config.callback_url)
-        .header("X-Callback-Secret", get_callback_secret(config)?)
-        .json(&callback_request)
-        .send()
-        .await
-        .map_err(|e| JobError::CallbackFailed(format!("Failed to send callback: {}", e)))?;
+    let response = signed_post(
+        &client,
+        &config.callback_url,
+        &read_job_key(config)?,
+        &callback_request,
+    )?
+    .send()
+    .await
+    .map_err(|e| JobError::CallbackFailed(format!("Failed to send callback: {}", e)))?;
 
     if !response.status().is_success() {
         return Err(JobError::CallbackFailed(format!(
@@ -810,15 +815,45 @@ async fn send_callback(config: &JobConfig, status: &str, result: &TransferResult
     Ok(())
 }
 
-/// Read callback secret from file
-fn get_callback_secret(config: &JobConfig) -> Result<String> {
-    let secret = env::var("CITADEL_CALLBACK_SECRET")
-        .or_else(|_| {
-            std::fs::read_to_string(&config.callback_secret_file)
-                .map_err(|_| env::VarError::NotPresent)
-        })
-        .map_err(|_| JobError::CallbackFailed("No callback secret configured".to_string()))?;
-    Ok(secret.trim().to_string())
+/// This job's key (`CITADEL_JOB_KEY_FILE`). There is no environment
+/// fallback: a key in the environment would be visible in the pod spec.
+fn read_job_key(config: &JobConfig) -> Result<String> {
+    let key = std::fs::read_to_string(&config.job_key_file).map_err(|e| {
+        JobError::CallbackFailed(format!(
+            "Cannot read the job key {:?}: {e}",
+            config.job_key_file
+        ))
+    })?;
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return Err(JobError::CallbackFailed(format!(
+            "The job key {:?} is empty",
+            config.job_key_file
+        )));
+    }
+    Ok(key)
+}
+
+/// A POST of `body` as JSON to `url`, signed with this job's key
+/// (`citadel::jobs::job_key`). The signature covers the exact bytes sent.
+fn signed_post<T: Serialize>(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    body: &T,
+) -> Result<reqwest::RequestBuilder> {
+    use citadel::jobs::job_key::{SIGNATURE_HEADER, sign_request};
+    let bytes = serde_json::to_vec(body)
+        .map_err(|e| JobError::CallbackFailed(format!("Cannot encode the request: {e}")))?;
+    let path = reqwest::Url::parse(url)
+        .map_err(|e| JobError::CallbackFailed(format!("Invalid URL {url}: {e}")))?
+        .path()
+        .to_string();
+    Ok(client
+        .post(url)
+        .header(SIGNATURE_HEADER, sign_request(key, "POST", &path, &bytes))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes))
 }
 
 // ---------------------------------------------------------------------------
@@ -885,7 +920,13 @@ async fn send_progress(
         }
     };
 
-    let secret = get_callback_secret(config).unwrap_or_default();
+    let key = match read_job_key(config) {
+        Ok(key) => key,
+        Err(e) => {
+            warn!("Progress report for job {} not sent: {}", config.job_id, e);
+            return None;
+        }
+    };
 
     // Bounded retry with exponential backoff (1s, 2s).
     let mut attempt = 0;
@@ -896,12 +937,10 @@ async fn send_progress(
             Utc::now(),
             uuid::Uuid::new_v4().to_string(),
         );
-        let result = client
-            .post(&url)
-            .header("X-Callback-Secret", &secret)
-            .json(&body)
-            .send()
-            .await;
+        let result = match signed_post(&client, &url, &key, &body) {
+            Ok(req) => req.send().await.map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
 
         match result {
             Ok(resp) if resp.status().is_success() => {

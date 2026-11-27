@@ -34,7 +34,7 @@ struct FailingExecutor;
 
 #[async_trait::async_trait]
 impl JobExecutor for FailingExecutor {
-    async fn submit(&self, _: &JobDB) -> Result<String> {
+    async fn submit(&self, _: &JobDB, _: &str) -> Result<String> {
         Err(AppError::K8sApiError("simulated submit failure".into()))
     }
     async fn cancel(&self, _: &str) -> Result<()> {
@@ -83,7 +83,9 @@ async fn setup(
         lta_notifier: Arc::new(citadel::integrations::lta::NoOpLtaNotifier),
         metrics: Arc::new(citadel::metrics::CitadelMetrics::new().unwrap()),
         db_client: Arc::new(client.clone()),
-        callback_secret: Arc::new(tokio::sync::RwLock::new(None)),
+        // Loaded, so the start reaches the (failing) executor: job keys are
+        // derived from it before `submit`.
+        callback_secret: Arc::new(tokio::sync::RwLock::new(Some("s".into()))),
     };
 
     (state, inbox_id, client, config)

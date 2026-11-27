@@ -2,7 +2,7 @@
 //!
 //! `citadel-job` reports transfer progress to Citadel (the single trust edge
 //! for coordination, D9) via `POST /api/v1/job/progress`. This endpoint is
-//! authenticated like the job callback: an admin JWT, or X-Callback-Secret +
+//! authenticated like the job callback: an admin JWT, or the job's signature +
 //! timestamp + nonce (see `middleware::job_auth`). Citadel then forwards the counts to Barbican's
 //! `publish/progress` / `delete/progress` action endpoints so the inbox's
 //! `progress` field stays live during long transfers.
@@ -33,10 +33,10 @@ use crate::middleware::job_auth::JobCaller;
 #[derive(Debug, Deserialize)]
 pub struct JobProgressRequest {
     pub job_id: String,
-    /// Required for `citadel-job` (secret path); optional for an admin JWT.
+    /// Required for `citadel-job` (signed path); optional for an admin JWT.
     #[serde(default)]
     pub timestamp: Option<DateTime<Utc>>,
-    /// Required for `citadel-job` (secret path); optional for an admin JWT.
+    /// Required for `citadel-job` (signed path); optional for an admin JWT.
     #[serde(default)]
     pub nonce: Option<String>,
     /// Total files discovered by the transfer (0 when unknown).
@@ -96,15 +96,14 @@ impl JobProgressResponse {
 pub async fn job_progress(
     State(app_state): State<AppState>,
     Extension(caller): Extension<JobCaller>,
-    headers: axum::http::HeaderMap,
     Json(request): Json<JobProgressRequest>,
 ) -> Result<(StatusCode, Json<JobProgressResponse>)> {
-    // Authenticate like the job callback: admin JWT, or X-Callback-Secret +
-    // timestamp + nonce (TTL + replay protection). Non-200s are JSON errors.
+    // Authenticate like the job callback: admin JWT, or the job's signature
+    // + timestamp + nonce (TTL + replay protection). Non-200s are JSON errors.
     crate::handlers::job_callback::authenticate_job_caller(
         &app_state,
         &caller,
-        &headers,
+        &request.job_id,
         request.timestamp,
         request.nonce.as_deref(),
     )

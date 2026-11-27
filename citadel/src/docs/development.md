@@ -129,7 +129,7 @@ export CITADEL_KEYCLOAK_REALM=data-warehouse
 export CITADEL_KEYCLOAK_CLIENT_ID=citadel
 export CITADEL_JOB_EXECUTOR=mock
 export CITADEL_BARBICAN_API_URL=http://localhost:8080
-export CITADEL_JOB_CALLBACK_SECRET_FILE=./dev/callback-secret   # required; Citadel exits without it
+export CITADEL_JOB_CALLBACK_SECRET_FILE=./dev/callback-secret   # master for per-job keys; required, Citadel exits without it
 # mkdir -p dev && head -c 32 /dev/urandom | base64 > dev/callback-secret
 # Service token for Barbican (without one Barbican rejects Citadel's calls)
 export CITADEL_BARBICAN_CLIENT_ID=citadel
@@ -184,6 +184,12 @@ cargo watch -x 'run --package citadel --bin citadel'
 mkdir -p /tmp/citadel-test/inbox
 echo "hello" > /tmp/citadel-test/inbox/a.txt
 
+# The job's own key (decision 25): HMAC-SHA256(master, "citadel job key v1\0" || JOB_ID), hex.
+# Same as citadel::jobs::job_key::derive_job_key(master, job_id).
+printf 'citadel job key v1\0%s' test-1 \
+  | openssl dgst -sha256 -hmac "$(cat ./dev/callback-secret)" | awk '{print $NF}' \
+  > /tmp/citadel-test/job-key && chmod 600 /tmp/citadel-test/job-key
+
 # Run the worker (JOB_ID, JOB_TYPE, INBOX_ID, INBOX_PATH, WAREHOUSE_PATH required)
 JOB_ID=test-1 \
 JOB_TYPE=publish_inbox \
@@ -191,7 +197,7 @@ INBOX_ID=507f1f77bcf86cd799439011 \
 INBOX_PATH=/tmp/citadel-test/inbox \
 WAREHOUSE_PATH=/tmp/citadel-test/protected/example \
 CITADEL_CALLBACK_URL=http://127.0.0.1:8081/api/v1/job/callback \
-CITADEL_CALLBACK_SECRET_FILE=./dev/callback-secret \
+CITADEL_JOB_KEY_FILE=/tmp/citadel-test/job-key \
 CITADEL_TRANSFER_PARALLELISM=4 \
 CITADEL_TRANSFER_CHUNK_SIZE_MB=16 \
   cargo run --package citadel --bin citadel-job
@@ -200,7 +206,7 @@ CITADEL_TRANSFER_CHUNK_SIZE_MB=16 \
 The worker:
 1. Loads config from the environment (including `CITADEL_PROTECTED_BASE_PATH` and the `CITADEL_INBOX_*` security settings)
 2. Runs `storage::transfer::transfer_files` (lock → integrity scan → recursive symlink-safe collect → parallel copy+verify → atomic commit → delete sources)
-3. Sends a callback with the result
+3. Sends a callback with the result, signed with its key (`X-Citadel-Signature`)
 4. Exits `0` on success / `1` on failure
 
 ---
@@ -243,7 +249,8 @@ cargo test --package citadel -- --nocapture
 
 - `common::test_utils::start_test_keycloak` serves a JWKS for an RSA key **generated at runtime** (no key in the repository) and signs test JWTs with chosen roles/audience.
 - `tests::test_utils::test_app_state` uses `UNREACHABLE_MONGO_URI` (port 1, 200 ms server selection). A request that passes authentication reaches MongoDB and fails with `database_error` — asserting that code proves auth passed, without a running database.
-- Covered: worker secret path, missing `timestamp`/`nonce`, admin JWT without secret, non-admin (`403`) / invalid (`401`) JWT rejected even with a valid secret, malformed header, and user routes still requiring a JWT.
+- Covered: signed worker request accepted, a job's signature rejected for another job, signature bound to body and path, missing `timestamp`/`nonce`, no master loaded (`503`; admin JWT still works), admin JWT without signature, non-admin (`403`) / invalid (`401`) JWT rejected even with a valid signature, malformed header, and user routes still requiring a JWT.
+- End to end: [`tests/job_signing.rs`](../../tests/job_signing.rs) (`integration-tests`, MongoDB) runs the real `citadel-job` with its own key (accepted) and with another job's key (refused).
 
 Related unit suites: `compensate_tests` (compensation against `MockInboxTransitioner`; job update swallowed) and `barbican_client_tests` (service token attached, refresh-and-retry on `401` against a stub Barbican).
 
@@ -478,7 +485,7 @@ The image tag doubles as the version for both binaries. Set `CITADEL_JOB_IMAGE` 
 
 - The service is intended to run as a Deployment with `/health` and `/ready` probes
 - Jobs are executed as Kubernetes Jobs in `CITADEL_KUBE_NAMESPACE`
-- The callback secret is mounted as a file from a Kubernetes Secret; `CITADEL_BARBICAN_CLIENT_SECRET` is injected as an env var via `env.valueFrom.secretKeyRef` (rotation = pod restart)
+- The callback (master) secret is mounted as a file from a Kubernetes Secret into the Citadel pod only; each job pod gets just its own key from a per-job Secret `citadel-job-{job_id}-key` (needs `create`/`patch`/`delete` on `secrets` in the job namespace); `CITADEL_BARBICAN_CLIENT_SECRET` is injected as an env var via `env.valueFrom.secretKeyRef` (rotation = pod restart)
 - Callback endpoint is intended to be restricted by a NetworkPolicy (deployment-level, not yet wired)
 
 ### Health Checks

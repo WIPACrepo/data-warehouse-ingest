@@ -24,7 +24,7 @@ Citadel uses **JSON Web Tokens (JWT)** for authentication and **role-based acces
 |-------|--------|------------|
 | Public | `/health`, `/ready` | none |
 | User | `/api/v1/inbox/{id}/{create,publish,delete}`, `/api/v1/job/{job_id}`, `/api/v1/jobs`, `/api/v1/job/{job_id}/cancel` | Bearer JWT with the route's roles (`common::auth_middleware`; set per route group in `create_app`, see [Endpoint Permissions](#role-based-access-control)) |
-| Job | `/api/v1/job/callback`, `/api/v1/job/progress` | Bearer JWT with Citadel `admin`, **or** no `Authorization` header + `X-Callback-Secret` + `timestamp` + `nonce` ([`middleware/job_auth.rs`](../middleware/job_auth.rs), D11) |
+| Job | `/api/v1/job/callback`, `/api/v1/job/progress` | Bearer JWT with Citadel `admin`, **or** no `Authorization` header + `X-Citadel-Signature` (per-job key) + `timestamp` + `nonce` ([`middleware/job_auth.rs`](../middleware/job_auth.rs), D11) |
 
 Outbound, Citadel authenticates to Barbican with a **service token** (client-credentials grant) — see [Outbound: Citadel → Barbican](#outbound-citadel--barbican-service-token).
 
@@ -250,7 +250,7 @@ CITADEL_JWKS_MAX_STALE_SECS=86400
 
 | Endpoint | Required Roles |
 |----------|----------------|
-| `POST /api/v1/job/callback` | Bearer JWT with `admin`, **or** (no `Authorization` header) `X-Callback-Secret` + `timestamp` + `nonce` — see [Job Route Security](#job-route-security) |
+| `POST /api/v1/job/callback` | Bearer JWT with `admin`, **or** (no `Authorization` header) `X-Citadel-Signature` + `timestamp` + `nonce` — see [Job Route Security](#job-route-security) |
 | `POST /api/v1/job/progress` | same as the callback (P4.1) |
 | `GET /health` | None (public) |
 | `GET /ready` | None (public) |
@@ -282,18 +282,18 @@ startup error if set.
 | `Authorization` header not `Bearer <token>` | `401 auth_error` |
 | Bearer JWT invalid / expired | `401 auth_error` (JWKS unavailable → `503 service_unavailable`) |
 | Valid JWT **without** Citadel `admin` (`resource_access.citadel.roles`) | `403 forbidden` |
-| Valid JWT **with** `admin` | `JobCaller::Admin` — secret, `timestamp`, `nonce` **not** required; logged with the JWT `sub` |
-| No `Authorization` header | `JobCaller::Job` — `timestamp` + `nonce` required (missing → `401 auth_error`), then the secret/timestamp/nonce flow below |
+| Valid JWT **with** `admin` | `JobCaller::Admin` — signature, `timestamp`, `nonce` **not** required; logged with the JWT `sub` |
+| No `Authorization` header | `X-Citadel-Signature` verified with the key of the body's `job_id` (missing/invalid → `401 invalid_callback_signature`) → `JobCaller::Job { job_id }`; then the signature/timestamp/nonce flow below |
 
-- **No fall-through**: a present `Authorization` header is authoritative. An invalid or non-admin token is rejected even if a valid `X-Callback-Secret` is also sent; the two credentials never combine.
+- **No fall-through**: a present `Authorization` header is authoritative. An invalid or non-admin token is rejected even if a valid `X-Citadel-Signature` is also sent; the two credentials never combine.
 - **Admin replay protection** is the JWT signature + `exp`; no nonce is stored. Use the admin path for manual operator actions (e.g. finishing a stuck job). For error entries the handler uses the request `timestamp` if supplied, else the current time.
-- `timestamp` and `nonce` are optional JSON fields (`Option`) in `JobCallbackRequest` / `JobProgressRequest`; only the secret path enforces them.
+- `timestamp` and `nonce` are optional JSON fields (`Option`) in `JobCallbackRequest` / `JobProgressRequest`; only the signature path enforces them (missing → `401 auth_error`).
 
-### Worker (secret) path — flow
+### Worker (signature) path — flow
 
-From `validate_callback_credentials` in [`handlers/job_callback.rs`](../handlers/job_callback.rs):
+Step 1 runs in `job_caller_auth` ([`middleware/job_auth.rs`](../middleware/job_auth.rs)); the rest in `authenticate_job_caller` ([`handlers/job_callback.rs`](../handlers/job_callback.rs)):
 
-1. **Callback secret validation**: the `X-Callback-Secret` header is compared in constant time; missing/mismatch → `401 invalid_callback_secret`; no secret loaded → `503` (see [Callback Secret Validation](#callback-secret-validation-implemented))
+1. **Signature validation**: the job's key is derived from the master and the body's `job_id`, and `X-Citadel-Signature` is verified in constant time over method, path and exact body bytes; missing/invalid → `401 invalid_callback_signature`; no master loaded → `503` (see [Job Request Signatures](#job-request-signatures-implemented)). The body must then name the signing job (else `403 forbidden`), and carry `timestamp` + `nonce` (else `401 auth_error`)
 2. **Timestamp validation**: `now - timestamp` must be `< 300s` and `> -60s` (5-minute window, 1-minute clock skew). `citadel-job` stamps a fresh timestamp and UUID nonce on **every** send attempt (`build_callback_request` / `build_progress_request` in `job_main.rs`), so the window bounds network delay only, not job duration
 3. **Nonce validation & storage** (`db::claim_nonce`, one atomic upsert):
    - the nonce is recorded until `timestamp + 300 s` (`nonce_expiry`), the
@@ -335,19 +335,39 @@ pub struct CallbackNonceDB {
 }
 ```
 
-### Callback Secret Validation (implemented)
+### Job Request Signatures (implemented)
 
-The secret is **required**: Citadel exits at startup if
-`CITADEL_JOB_CALLBACK_SECRET_FILE` is missing, unreadable or blank
-(`secret_reloader::load_required_callback_secret`). The handler verifies the `X-Callback-Secret` request header using a
-**constant-time byte comparison** (`ct_eq`, in `handlers/job_callback.rs`)
-to prevent timing side-channels:
+`CITADEL_JOB_CALLBACK_SECRET_FILE` holds the **master** secret. It is
+**required**: Citadel exits at startup if the file is missing, unreadable or
+blank (`secret_reloader::load_required_callback_secret`). The master never
+leaves Citadel; each job gets only its own key
+([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key),
+logic in [`jobs/job_key.rs`](../jobs/job_key.rs)):
 
-- Secret configured + header present and matching → accepted
-- Secret configured + header missing or mismatching → rejected with
-  `401 invalid_callback_secret` (and `callback_errors_total` incremented)
-- No secret loaded (only possible for a state built in code) → rejected
+```text
+job_key   = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))
+signature = "v1=" || hex(HMAC-SHA256(job_key, "v1\n" || METHOD || "\n" || PATH || "\n" || hex(SHA-256(body))))
+```
+
+`job_start` derives the key and hands it to the executor, which delivers
+it to the job pod (Kubernetes: per-job Secret `citadel-job-{job_id}-key`
+mounted at `/etc/citadel/job-key`; mock: a `0600` temp file).
+`citadel-job` reads it from `CITADEL_JOB_KEY_FILE` and sends
+`X-Citadel-Signature` on every callback and progress report.
+`middleware::job_auth` reads the raw body (at most 64 KiB), takes `job_id`
+from it, derives that job's key and verifies the signature in constant time:
+
+- Master loaded + valid signature → accepted as `JobCaller::Job { job_id }`;
+  the handler then requires the body to name the same job (else
+  `403 forbidden`)
+- Master loaded + header missing or invalid → rejected with
+  `401 invalid_callback_signature` (and `callback_errors_total` incremented)
+- No master loaded (only possible for a state built in code) → rejected
   with `503 service_unavailable`; an `admin` JWT still works
+
+A job pod can therefore only report for its own job. Rotating the master
+invalidates running jobs' keys; the poller settles those jobs
+([decision 19](architecture.md#19-missed-callbacks-are-settled-from-evidence-through-the-callbacks-path)).
 
 > **Changed:** with no secret, the worker path used to
 > let every request through, so anyone who could reach Citadel could complete
@@ -358,8 +378,8 @@ to prevent timing side-channels:
 The secret is **hot-reloaded**: `secret_reloader.rs` watches the file via
 the `notify` crate and atomically swaps the in-memory value
 (`Arc<RwLock<Option<String>>>`) on change — no service restart needed.
-`citadel-job` reads the same secret file and attaches it as
-`X-Callback-Secret` on every callback.
+Keys of jobs already running were derived from the old master and stop
+verifying after a change.
 
 > **Remaining planned hardening**:
 > - K8s NetworkPolicy restricting the callback endpoint to internal pods
@@ -406,10 +426,11 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
 
 ### Job Route & Callback Hardening (implemented / remaining)
 
-- Job routes: a present `Authorization` header is authoritative (no fall-through to the secret path); only Citadel `admin` JWTs are accepted (D11)
+- Job routes: a present `Authorization` header is authoritative (no fall-through to the signature path); only Citadel `admin` JWTs are accepted (D11)
 
-- Shared file-based secret (`CITADEL_JOB_CALLBACK_SECRET_FILE`) with
-  constant-time comparison and hot-reload (implemented)
+- Per-job keys derived from a file-based master
+  (`CITADEL_JOB_CALLBACK_SECRET_FILE`, hot-reloaded); every job request is
+  signed (`X-Citadel-Signature`) and verified in constant time (implemented)
 - Replay protection via an atomic per-nonce claim (unique index on `nonce`)
   + 5-minute timestamp window; nonces expire with their timestamp and are
   removed by a **TTL index** on the BSON-date `expires_at` (implemented)
@@ -480,7 +501,7 @@ impl JwksCache {
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` | `exp`/`nbf` clock-skew leeway (maximum 60000) |
-| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to shared callback secret |
+| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the master secret from which per-job keys are derived (Citadel only; never mounted into job pods) |
 | `CITADEL_BARBICAN_CLIENT_ID` | (none) | Client ID for the Citadel → Barbican service token |
 | `CITADEL_BARBICAN_CLIENT_SECRET` | (none) | Client secret (env var; from a Kubernetes Secret) |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | (none) | Static token file, testing mode only (rejected in production mode) |
@@ -500,7 +521,7 @@ export CITADEL_ALLOWED_ALGORITHMS="RS256"
 export CITADEL_JWKS_REFRESH_SECS="60"
 export CITADEL_TOKEN_LEEWAY_MS="5000"
 
-# Callback secret
+# Master secret for per-job keys
 export CITADEL_JOB_CALLBACK_SECRET_FILE="/etc/citadel/secrets/callback-secret"
 ```
 

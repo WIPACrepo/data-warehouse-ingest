@@ -334,13 +334,15 @@ is not supported.
 
 ## Callback Authentication
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the shared callback secret file. **Required**: Citadel exits at startup if it is missing, unreadable or blank |
-| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host |
-| `CITADEL_KUBE_CALLBACK_SECRET` | `citadel-callback-secret` | Kubernetes Secret mounted into job pods at `/etc/citadel/secrets` (key `callback-secret`). Must exist **in `CITADEL_KUBE_NAMESPACE`**, with the same value as Citadel's file |
+| Variable | Default | Set on | Description |
+|----------|---------|--------|-------------|
+| `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Citadel service | Path to the **master** secret from which each job's key is derived. **Required**: Citadel exits at startup if it is missing, unreadable or blank. Never leaves Citadel and is not mounted into job pods |
+| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Citadel service | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host |
+| `CITADEL_JOB_KEY_FILE` | `/etc/citadel/job-key/job-key` | `citadel-job` (set by the executor) | File holding this job's own key. The Kubernetes executor mounts the per-job Secret `citadel-job-{job_id}-key` here (read-only); the mock executor points it at a `0600` temp file. A missing or empty file fails the job's callbacks |
 
-The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`). If no secret is loaded, which `main` prevents, the worker path is closed (`503`) rather than open. The configured secret is hot-reloaded from this file via the `notify` watcher.
+Each job gets `job_key = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, derived at job start and passed to the executor. `citadel-job` signs every callback and progress report with it and sends `X-Citadel-Signature: v1=<hex>` (no `Authorization` header); see [architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key). Requests with a Bearer JWT must instead carry Citadel `admin` and need no signature (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path Citadel derives the key of the body's `job_id`, verifies the signature in constant time and rejects a missing/invalid one with `401 invalid_callback_signature`; a valid signature only lets a job act for itself. If no master is loaded, which `main` prevents, the worker path is closed (`503`) and job starts fail. The master is hot-reloaded from this file via the `notify` watcher; changing it invalidates the keys of running jobs, whose results the poller then settles ([architecture decision 19](architecture.md#19-missed-callbacks-are-settled-from-evidence-through-the-callbacks-path)).
+
+**Kubernetes RBAC**: besides `jobs`, Citadel's service account needs `create`, `patch` and `delete` on `secrets` in `CITADEL_KUBE_NAMESPACE`. The executor creates the per-job Secret right before the Job, then makes the Job its owner (garbage-collected with the Job), and deletes it on cancel or when the Job cannot be created. The former shared Secret (`CITADEL_KUBE_CALLBACK_SECRET`) is no longer used.
 
 ```bash
 CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
@@ -507,7 +509,7 @@ CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=true
 CITADEL_INBOX_MAX_RECURSION_DEPTH=50
 CITADEL_INBOX_MAX_TOTAL_FILES=1000000
 
-# Callback
+# Master secret for per-job keys
 CITADEL_JOB_CALLBACK_SECRET_FILE=./dev/callback-secret
 
 # Logging
@@ -563,7 +565,7 @@ CITADEL_INBOX_MAX_TOTAL_FILES=50000
 CITADEL_INBOX_ATOMIC_TRANSFER=true
 CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 
-# Callback secret (Kubernetes Secret mounted as file)
+# Master secret for per-job keys (Kubernetes Secret mounted into the Citadel pod only)
 CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 
 # Logging
@@ -647,7 +649,7 @@ RUST_LOG=info,citadel=info
 
 ### Hot Reload
 
-Main configuration is **not** hot-reloaded. The **callback secret** is: `secret_reloader.rs` starts a `notify`-based file watcher on `CITADEL_JOB_CALLBACK_SECRET_FILE` that atomically swaps the in-memory `Arc<RwLock<Option<String>>>` when the file changes — no service restart required (see [Architecture](architecture.md)).
+Main configuration is **not** hot-reloaded. The **callback (master) secret** is: `secret_reloader.rs` starts a `notify`-based file watcher on `CITADEL_JOB_CALLBACK_SECRET_FILE` that atomically swaps the in-memory `Arc<RwLock<Option<String>>>` when the file changes — no service restart required (see [Architecture](architecture.md)).
 
 ---
 

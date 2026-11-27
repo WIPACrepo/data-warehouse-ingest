@@ -111,7 +111,6 @@ async fn report(
         Extension(JobCaller::Admin {
             subject: "tester".into(),
         }),
-        axum::http::HeaderMap::new(),
         Json(request),
     )
     .await
@@ -259,7 +258,6 @@ async fn test_incomplete_cleanup_is_recorded_on_completed_job() {
         Extension(JobCaller::Admin {
             subject: "tester".into(),
         }),
-        axum::http::HeaderMap::new(),
         Json(request),
     )
     .await

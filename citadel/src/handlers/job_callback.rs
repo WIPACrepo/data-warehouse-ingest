@@ -28,10 +28,10 @@ pub const TIMESTAMP_SKEW_SECS: i64 = 60;
 pub struct JobCallbackRequest {
     pub job_id: String,
     pub status: String,
-    /// Required for `citadel-job` (secret path); optional for an admin JWT.
+    /// Required for `citadel-job` (signed path); optional for an admin JWT.
     #[serde(default)]
     pub timestamp: Option<DateTime<Utc>>,
-    /// Required for `citadel-job` (secret path); optional for an admin JWT.
+    /// Required for `citadel-job` (signed path); optional for an admin JWT.
     #[serde(default)]
     pub nonce: Option<String>,
     pub result: Option<CallbackResult>,
@@ -102,102 +102,39 @@ async fn validate_and_store_nonce(
 /// calling (see `middleware::job_auth`).
 ///
 /// - [`JobCaller::Admin`]: already authenticated by a JWT with Citadel
-///   `admin`; no secret/timestamp/nonce needed.
-/// - [`JobCaller::Job`]: `timestamp` and `nonce` are mandatory, then the
-///   shared secret + timestamp + nonce check runs.
+///   `admin`; no timestamp/nonce needed.
+/// - [`JobCaller::Job`]: the signature was verified for `job_id`. The body
+///   must name that same job (it does: the middleware read `job_id` from
+///   these bytes; checked again here so a handler can never act on another
+///   job), and `timestamp` and `nonce` are mandatory: a fresh timestamp and
+///   an unused nonce stop replays of a signed request.
 pub(crate) async fn authenticate_job_caller(
     app_state: &AppState,
     caller: &JobCaller,
-    headers: &axum::http::HeaderMap,
+    request_job_id: &str,
     timestamp: Option<DateTime<Utc>>,
     nonce: Option<&str>,
 ) -> Result<()> {
     match caller {
         JobCaller::Admin { .. } => Ok(()),
-        JobCaller::Job => {
+        JobCaller::Job { job_id } => {
+            if job_id != request_job_id {
+                app_state.metrics.callback_errors_total.inc();
+                return Err(AppError::Forbidden(
+                    "The request is signed for another job".to_string(),
+                ));
+            }
             let (Some(timestamp), Some(nonce)) = (timestamp, nonce) else {
                 app_state.metrics.callback_errors_total.inc();
                 return Err(AppError::AuthError(
                     "Requests without a Bearer token must include timestamp and nonce".to_string(),
                 ));
             };
-            validate_callback_credentials(app_state, headers, timestamp, nonce).await
-        }
-    }
-}
-
-/// Validate the shared callback credentials (timestamp + secret + nonce).
-///
-/// Reused by both the job callback and the job-progress endpoint so
-/// `citadel-job` has exactly one trust edge (D9).
-pub(crate) async fn validate_callback_credentials(
-    app_state: &AppState,
-    headers: &axum::http::HeaderMap,
-    timestamp: DateTime<Utc>,
-    nonce: &str,
-) -> Result<()> {
-    // Check timestamp
-    if !validate_timestamp(timestamp) {
-        return Err(AppError::CallbackTimestampExpired);
-    }
-
-    // Validate callback secret (X-Callback-Secret header, constant-time compare)
-    validate_callback_secret(app_state, headers).await?;
-
-    // Check nonce
-    validate_and_store_nonce(app_state, nonce, timestamp).await?;
-
-    Ok(())
-}
-
-/// Constant-time byte comparison to prevent timing side channels when
-/// validating the shared callback secret.
-pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// Validate the callback secret from the X-Callback-Secret header.
-///
-/// - Secret configured + header present: constant-time comparison; mismatch
-///   is rejected with [`AppError::InvalidCallbackSecret`].
-/// - Secret configured + header missing: rejected.
-/// - No secret loaded: rejected with `503`. This
-///   used to let every request through, so anyone who could reach Citadel
-///   could complete or fail any job. `main` refuses to start without a
-///   secret; this guards states built in code.
-async fn validate_callback_secret(
-    app_state: &AppState,
-    headers: &axum::http::HeaderMap,
-) -> Result<()> {
-    let configured_secret = app_state.callback_secret.read().await.clone();
-
-    match configured_secret {
-        Some(configured) => {
-            let provided = headers
-                .get("X-Callback-Secret")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string());
-
-            match provided {
-                Some(value) if ct_eq(value.as_bytes(), configured.as_bytes()) => Ok(()),
-                _ => {
-                    warn!("Callback rejected: missing or invalid X-Callback-Secret");
-                    app_state.metrics.callback_errors_total.inc();
-                    Err(AppError::InvalidCallbackSecret)
-                }
+            if !validate_timestamp(timestamp) {
+                app_state.metrics.callback_errors_total.inc();
+                return Err(AppError::CallbackTimestampExpired);
             }
-        }
-        None => {
-            error!("Callback rejected: no callback secret is loaded");
-            app_state.metrics.callback_errors_total.inc();
-            Err(AppError::ServiceUnavailable(
-                "Job callbacks are disabled: Citadel has no callback secret loaded \
-                 (CITADEL_JOB_CALLBACK_SECRET_FILE). Operators can still use an admin JWT."
-                    .to_string(),
-            ))
+            validate_and_store_nonce(app_state, nonce, timestamp).await
         }
     }
 }
@@ -268,14 +205,14 @@ async fn record_interruption(app_state: &AppState, job: &crate::models::JobDB) {
 pub async fn job_callback(
     State(app_state): State<AppState>,
     Extension(caller): Extension<JobCaller>,
-    headers: axum::http::HeaderMap,
     Json(request): Json<JobCallbackRequest>,
 ) -> Result<(StatusCode, Json<JobCallbackResponse>)> {
-    // Authenticate the callback (admin JWT, or secret + timestamp + nonce)
+    // Authenticate the callback (admin JWT, or job signature + timestamp +
+    // nonce)
     authenticate_job_caller(
         &app_state,
         &caller,
-        &headers,
+        &request.job_id,
         request.timestamp,
         request.nonce.as_deref(),
     )

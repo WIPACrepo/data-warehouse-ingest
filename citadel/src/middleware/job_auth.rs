@@ -5,23 +5,29 @@
 //!
 //! 1. **Bearer JWT with Citadel `admin`** — an operator acting on a job by
 //!    hand (e.g. finishing a stuck job). The JWT signature and `exp` are the
-//!    replay protection; the handler skips the callback-secret checks.
-//! 2. **No `Authorization` header** — the `citadel-job` worker. The handler
-//!    then requires `X-Callback-Secret` + a fresh `timestamp` + an unused
-//!    `nonce` (see `handlers::job_callback::validate_callback_credentials`).
-//!    This is the D9 trust edge: job pods have no Keycloak identity.
+//!    replay protection; the handler skips the timestamp/nonce checks.
+//! 2. **No `Authorization` header** — the `citadel-job` worker. The request
+//!    must carry an [`X-Citadel-Signature`](crate::jobs::job_key::SIGNATURE_HEADER)
+//!    made with the key of the job named in the body's `job_id`
+//!    ([`crate::jobs::job_key`], architecture decision 25). This middleware
+//!    checks it over the exact body bytes; the handler then requires a fresh
+//!    `timestamp` and an unused `nonce` (both inside the signed body). A job
+//!    can only act for itself: it holds no other job's key, and Citadel's
+//!    master secret never leaves Citadel.
 //!
 //! **No fall-through:** when an `Authorization` header is present it is
 //! authoritative. An invalid token (401) or a valid token without `admin`
-//! (403) is rejected even if the request also carries a valid callback
-//! secret, so the two credentials never combine.
+//! (403) is rejected even if the request also carries a valid signature, so
+//! the two credentials never combine.
 
 use axum::{
-    extract::{Request, State},
+    body::Body,
+    extract::{OriginalUri, Request, State},
     middleware::Next,
     response::Response,
 };
-use tracing::{info, warn};
+use serde::Deserialize;
+use tracing::{error, info, warn};
 
 use crate::AppState;
 use crate::error::AppError;
@@ -36,9 +42,19 @@ const SERVICE: &str = "citadel";
 pub enum JobCaller {
     /// Authenticated operator holding Citadel `admin` (JWT `sub` kept for audit).
     Admin { subject: String },
-    /// Unauthenticated at this layer; the handler must verify the callback
-    /// secret, timestamp and nonce.
-    Job,
+    /// The `citadel-job` worker of `job_id`: its signature was verified with
+    /// that job's key. The handler must still check timestamp and nonce,
+    /// and act only on this job.
+    Job { job_id: String },
+}
+
+/// Largest job-route body accepted (callbacks and progress reports are a
+/// few hundred bytes).
+pub const MAX_JOB_BODY_BYTES: usize = 64 * 1024;
+
+#[derive(Deserialize)]
+struct JobIdOnly {
+    job_id: String,
 }
 
 /// Middleware for the job routes; see the module docs for the rules.
@@ -53,7 +69,11 @@ pub async fn job_caller_auth(
         .map(|v| v.to_str().unwrap_or_default().to_string());
 
     let caller = match auth_header {
-        None => JobCaller::Job,
+        None => {
+            let (caller, verified) = verify_job_signature(&state, request).await?;
+            request = verified;
+            caller
+        }
         Some(header) => {
             let token = header.strip_prefix("Bearer ").ok_or_else(|| {
                 warn!("Job route: malformed Authorization header");
@@ -94,4 +114,61 @@ pub async fn job_caller_auth(
 
     request.extensions_mut().insert(caller);
     Ok(next.run(request).await)
+}
+
+/// Check the worker's signature (module docs) and return the caller with
+/// the request, its body restored for the handler.
+async fn verify_job_signature(
+    state: &AppState,
+    request: Request,
+) -> Result<(JobCaller, Request), AppError> {
+    use crate::jobs::job_key::{SIGNATURE_HEADER, derive_job_key, verify_request};
+
+    // Without a master nothing can be verified: closed, whatever is sent.
+    let master = state.callback_secret.read().await.clone();
+    let Some(master) = master else {
+        error!("Job request rejected: no callback secret is loaded");
+        state.metrics.callback_errors_total.inc();
+        return Err(AppError::ServiceUnavailable(
+            "Job callbacks are disabled: Citadel has no callback secret loaded \
+             (CITADEL_JOB_CALLBACK_SECRET_FILE). Operators can still use an admin JWT."
+                .to_string(),
+        ));
+    };
+
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_JOB_BODY_BYTES)
+        .await
+        .map_err(|_| AppError::ValidationError("Job request body too large".to_string()))?;
+    let reject = |why: &str| {
+        warn!("Job route: {why}");
+        state.metrics.callback_errors_total.inc();
+        AppError::InvalidCallbackSignature
+    };
+
+    let Some(signature) = parts
+        .headers
+        .get(SIGNATURE_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Err(reject("missing signature"));
+    };
+    let Ok(JobIdOnly { job_id }) = serde_json::from_slice::<JobIdOnly>(&bytes) else {
+        return Err(reject("no job_id in the body"));
+    };
+    // The path the client used (this router is nested under `/api/v1`).
+    let path = parts
+        .extensions
+        .get::<OriginalUri>()
+        .map(|u| u.path().to_string())
+        .unwrap_or_else(|| parts.uri.path().to_string());
+
+    let key = derive_job_key(&master, &job_id);
+    if !verify_request(&key, parts.method.as_str(), &path, &bytes, signature) {
+        return Err(reject("invalid signature"));
+    }
+    Ok((
+        JobCaller::Job { job_id },
+        Request::from_parts(parts, Body::from(bytes)),
+    ))
 }

@@ -24,6 +24,8 @@ base64 = "0.22"
 # store chrono dates as BSON dates (needed for TTL indexes).
 bson = { version = "2.15", features = ["chrono-0_4"] }
 hex = "0.4"
+# Per-job callback keys and request signatures (citadel `jobs::job_key`).
+hmac = "0.12"
 jsonwebtoken = "9.3"
 jwks = "0.4"
 k8s-openapi = { version = "0.21", features = ["v1_28"] }

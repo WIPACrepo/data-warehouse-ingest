@@ -1399,18 +1399,6 @@ mod recursive_transfer_tests {
         token.cancelled().await; // must resolve after cancellation
     }
 
-    // ── 22. Constant-time comparison ────────────────────────────────────
-
-    #[test]
-    fn test_ct_eq() {
-        use crate::handlers::job_callback::ct_eq;
-        assert!(ct_eq(b"secret", b"secret"));
-        assert!(!ct_eq(b"secret", b"secret2"));
-        assert!(!ct_eq(b"secret", b"screret"));
-        assert!(!ct_eq(b"", b"x"));
-        assert!(ct_eq(b"", b""));
-    }
-
     // ── 24. Parallel ordering / many files ──────────────────────────────
 
     #[tokio::test]

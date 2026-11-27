@@ -123,17 +123,6 @@ impl MockExecutor {
             // No MongoDB settings (architecture decision 13), as in a pod.
         ];
 
-        // Add callback secret if file exists
-        if self.config.job_callback_secret_file.exists() {
-            env.push((
-                "CITADEL_CALLBACK_SECRET_FILE".to_string(),
-                self.config
-                    .job_callback_secret_file
-                    .to_string_lossy()
-                    .to_string(),
-            ));
-        }
-
         // Forward the protected base path and inbox security settings so the
         // job validates and transfers with the same configuration as this
         // Citadel instance.
@@ -148,9 +137,31 @@ impl MockExecutor {
     }
 }
 
+/// Write `job_key` to a new file readable only by this user, for the job
+/// process (`CITADEL_JOB_KEY_FILE`).
+fn write_job_key_file(job_id: &str, job_key: &str) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(format!("citadel-job-key-{job_id}"));
+    let _ = std::fs::remove_file(&path);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(job_key.as_bytes()).map(|()| f))
+        .map_err(|e| {
+            crate::error::AppError::InternalError(format!(
+                "Cannot write the key file for job {job_id}: {e}"
+            ))
+        })?;
+    let _ = file.flush();
+    Ok(path)
+}
+
 #[async_trait::async_trait]
 impl JobExecutor for MockExecutor {
-    async fn submit(&self, job: &JobDB) -> Result<String> {
+    async fn submit(&self, job: &JobDB, job_key: &str) -> Result<String> {
         info!("Mock executor submitting job {}", job.job_id);
 
         // Build environment for the job
@@ -159,6 +170,19 @@ impl JobExecutor for MockExecutor {
         // Try to spawn the binary
         let binary_path = self.get_job_binary();
         let mut env_vars = env_vars;
+        // The job's own key, in a file only we can read (as the Kubernetes
+        // executor's per-job Secret). Removed when the process exits.
+        let key_file = match binary_path {
+            Some(_) => {
+                let path = write_job_key_file(&job.job_id, job_key)?;
+                env_vars.push((
+                    "CITADEL_JOB_KEY_FILE".to_string(),
+                    path.to_string_lossy().to_string(),
+                ));
+                Some(path)
+            }
+            None => None,
+        };
         if let Some(ref path) = binary_path
             && self.config.inbox_ownership == InboxOwnership::Enforce
         {
@@ -189,9 +213,13 @@ impl JobExecutor for MockExecutor {
                     let running_jobs = self.running_jobs.clone();
                     let pids = self.pids.clone();
 
+                    let key_file = key_file.clone();
                     tokio::spawn(async move {
                         let waited = child.wait().await;
                         pids.write().await.remove(&job_id);
+                        if let Some(path) = key_file {
+                            let _ = std::fs::remove_file(path);
+                        }
                         match waited {
                             Ok(status) => {
                                 let final_status = if status.success() {
@@ -457,7 +485,7 @@ mod tests {
             },
             "mock",
         );
-        executor.submit(&job).await.unwrap();
+        executor.submit(&job, "key").await.unwrap();
         let pid = executor.pids.read().await.get("cancel-me").copied();
         assert!(pid.is_some(), "the process must be tracked");
 

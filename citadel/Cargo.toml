@@ -25,6 +25,7 @@ chrono = { workspace = true }
 common = { workspace = true, features = ["auth"] }
 futures = { workspace = true }
 hex = { workspace = true }
+hmac = { workspace = true }
 k8s-openapi = { workspace = true }
 kube = { workspace = true }
 mongodb = { workspace = true }

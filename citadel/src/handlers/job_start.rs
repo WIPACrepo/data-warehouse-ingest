@@ -63,6 +63,19 @@ pub fn is_stale_queued(
     now - created_at >= chrono::Duration::seconds(STALE_QUEUED_AFTER_SECS)
 }
 
+/// The callback key of job `job_id`, derived from Citadel's callback secret
+/// (`jobs::job_key`). Without a loaded secret no job could authenticate its
+/// callbacks, so the job is not started.
+async fn job_key(state: &AppState, job_id: &str) -> Result<String> {
+    match state.callback_secret.read().await.as_deref() {
+        Some(master) => Ok(crate::jobs::job_key::derive_job_key(master, job_id)),
+        None => Err(AppError::ServiceUnavailable(
+            "No callback secret loaded (CITADEL_JOB_CALLBACK_SECRET_FILE); jobs cannot be started"
+                .to_string(),
+        )),
+    }
+}
+
 /// Run `fut` in its own task and wait for it.
 ///
 /// The work runs to completion even if the caller's future is dropped (client
@@ -306,9 +319,14 @@ async fn start_job_inner(
         return Err(e);
     }
 
-    // 4. Submit to the executor. The job is not running if this fails, so it
-    // is safe to compensate: inbox → failed via Barbican, job → failed.
-    let executor_id = match state.executor.submit(&job).await {
+    // 4. Submit to the executor with the job's own callback key (architecture
+    // decision 25). The job is not running if this fails, so it is safe to
+    // compensate: inbox → failed via Barbican, job → failed.
+    let submitted = match job_key(&state, &job.job_id).await {
+        Ok(key) => state.executor.submit(&job, &key).await,
+        Err(e) => Err(e),
+    };
+    let executor_id = match submitted {
         Ok(id) => id,
         Err(e) => {
             compensate(

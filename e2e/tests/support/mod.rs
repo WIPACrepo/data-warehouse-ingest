@@ -42,7 +42,7 @@ pub struct ScriptedExecutor {
 
 #[async_trait::async_trait]
 impl JobExecutor for ScriptedExecutor {
-    async fn submit(&self, job: &JobDB) -> CitadelResult<String> {
+    async fn submit(&self, job: &JobDB, _job_key: &str) -> CitadelResult<String> {
         self.submitted.lock().unwrap().push(job.job_id.clone());
         Ok(format!("scripted-{}", job.job_id))
     }

@@ -8,7 +8,10 @@ use crate::models::JobDB;
 /// Job executor trait
 #[async_trait::async_trait]
 pub trait JobExecutor: Send + Sync {
-    async fn submit(&self, job: &JobDB) -> Result<String>;
+    /// Start `job`. `job_key` is the job's own callback key
+    /// (`jobs::job_key::derive_job_key`); the executor must hand it to the
+    /// job, and only to that job, so it can sign its callbacks.
+    async fn submit(&self, job: &JobDB, job_key: &str) -> Result<String>;
     async fn cancel(&self, job_id: &str) -> Result<()>;
     async fn status(&self, job_id: &str) -> Result<ExecutorJobState>;
 }

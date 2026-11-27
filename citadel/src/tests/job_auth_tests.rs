@@ -1,5 +1,5 @@
-//! Router-level tests for job-route authentication (admin JWT *or* callback
-//! secret + timestamp + nonce) and the user-route JWT gate.
+//! Router-level tests for job-route authentication (admin JWT *or* the
+//! job's signature + timestamp + nonce) and the user-route JWT gate.
 //!
 //! Requests that pass authentication continue into the handler and hit the
 //! deliberately unreachable MongoDB, returning `database_error`. Asserting
@@ -55,54 +55,125 @@ fn body_for(route: &str, with_replay_fields: bool) -> Value {
     }
 }
 
+/// A request to `route` with `body` (exact bytes), signed with the key of
+/// the body's job under `master`, as `citadel-job` sends it.
+fn signed(server: &TestServer, route: &str, body: &Value, master: &str) -> axum_test::TestRequest {
+    signed_as(
+        server,
+        route,
+        body,
+        master,
+        body["job_id"].as_str().unwrap(),
+    )
+}
+
+/// As [`signed`], but with the key of job `key_job_id`.
+fn signed_as(
+    server: &TestServer,
+    route: &str,
+    body: &Value,
+    master: &str,
+    key_job_id: &str,
+) -> axum_test::TestRequest {
+    use crate::jobs::job_key::{SIGNATURE_HEADER, derive_job_key, sign_request};
+    let bytes = serde_json::to_vec(body).unwrap();
+    let key = derive_job_key(master, key_job_id);
+    server
+        .post(route)
+        .add_header(SIGNATURE_HEADER, sign_request(&key, "POST", route, &bytes))
+        .content_type("application/json")
+        .bytes(bytes.into())
+}
+
+fn assert_bad_signature(resp: &axum_test::TestResponse, what: &str) {
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        error_code(&resp.text()),
+        "invalid_callback_signature",
+        "{what}"
+    );
+}
+
 #[tokio::test]
-async fn test_job_secret_path_accepted() {
+async fn test_signed_job_request_accepted() {
     let (server, _kc) = server().await;
     for route in JOB_ROUTES {
-        let resp = server
-            .post(route)
-            .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-            .json(&body_for(route, true))
-            .await;
+        let resp = signed(&server, route, &body_for(route, true), TEST_CALLBACK_SECRET).await;
         // Auth passed; the nonce store (MongoDB) is unreachable.
         assert_eq!(error_code(&resp.text()), "database_error", "{route}");
     }
 }
 
+/// Architecture decision 25: a job cannot act for another job. A request
+/// about job-1 signed with job-2's key (what a compromised job-2 pod has) is
+/// refused, as are a key under another master and a missing signature.
 #[tokio::test]
-async fn test_job_secret_path_wrong_secret_rejected() {
+async fn test_job_cannot_act_for_another_job() {
     let (server, _kc) = server().await;
     for route in JOB_ROUTES {
-        let resp = server
-            .post(route)
-            .add_header("X-Callback-Secret", "wrong")
-            .json(&body_for(route, true))
-            .await;
-        resp.assert_status(StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            error_code(&resp.text()),
-            "invalid_callback_secret",
-            "{route}"
-        );
+        let body = body_for(route, true);
+        let resp = signed_as(&server, route, &body, TEST_CALLBACK_SECRET, "job-2").await;
+        assert_bad_signature(&resp, &format!("{route}: other job's key"));
+
+        let resp = signed(&server, route, &body, "another-master").await;
+        assert_bad_signature(&resp, &format!("{route}: other master"));
+
+        let resp = server.post(route).json(&body).await;
+        assert_bad_signature(&resp, &format!("{route}: unsigned"));
     }
 }
 
+/// The signature covers the exact body (job id, status, timestamp, nonce)
+/// and the path: changing either after signing is refused.
 #[tokio::test]
-async fn test_job_secret_path_requires_timestamp_and_nonce() {
+async fn test_signature_covers_body_and_path() {
+    use crate::jobs::job_key::{SIGNATURE_HEADER, derive_job_key, sign_request};
+    let (server, _kc) = server().await;
+    let key = derive_job_key(TEST_CALLBACK_SECRET, "job-1");
+    let body = callback_body(true);
+    let signature = sign_request(
+        &key,
+        "POST",
+        "/api/v1/job/callback",
+        &serde_json::to_vec(&body).unwrap(),
+    );
+
+    let mut changed = body.clone();
+    changed["status"] = json!("failed");
+    let resp = server
+        .post("/api/v1/job/callback")
+        .add_header(SIGNATURE_HEADER, signature.clone())
+        .json(&changed)
+        .await;
+    assert_bad_signature(&resp, "changed body");
+
+    let resp = server
+        .post("/api/v1/job/progress")
+        .add_header(SIGNATURE_HEADER, signature)
+        .content_type("application/json")
+        .bytes(serde_json::to_vec(&body).unwrap().into())
+        .await;
+    assert_bad_signature(&resp, "other path");
+}
+
+#[tokio::test]
+async fn test_signed_job_request_requires_timestamp_and_nonce() {
     let (server, _kc) = server().await;
     for route in JOB_ROUTES {
-        let resp = server
-            .post(route)
-            .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-            .json(&body_for(route, false))
-            .await;
+        let resp = signed(
+            &server,
+            route,
+            &body_for(route, false),
+            TEST_CALLBACK_SECRET,
+        )
+        .await;
         resp.assert_status(StatusCode::UNAUTHORIZED);
         assert_eq!(error_code(&resp.text()), "auth_error", "{route}");
     }
 }
 
 #[tokio::test]
-async fn test_admin_jwt_accepted_without_secret_timestamp_or_nonce() {
+async fn test_admin_jwt_accepted_without_signature_timestamp_or_nonce() {
     let (server, kc) = server().await;
     let token = kc.token("citadel", "citadel", &["admin"], 300);
     for route in JOB_ROUTES {
@@ -117,15 +188,12 @@ async fn test_admin_jwt_accepted_without_secret_timestamp_or_nonce() {
 }
 
 #[tokio::test]
-async fn test_non_admin_jwt_forbidden_even_with_valid_secret() {
+async fn test_non_admin_jwt_forbidden_even_with_valid_signature() {
     let (server, kc) = server().await;
     let token = kc.token("citadel", "citadel", &["write"], 300);
     for route in JOB_ROUTES {
-        let resp = server
-            .post(route)
+        let resp = signed(&server, route, &body_for(route, true), TEST_CALLBACK_SECRET)
             .authorization_bearer(&token)
-            .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-            .json(&body_for(route, true))
             .await;
         resp.assert_status(StatusCode::FORBIDDEN);
         assert_eq!(error_code(&resp.text()), "forbidden", "{route}");
@@ -133,16 +201,13 @@ async fn test_non_admin_jwt_forbidden_even_with_valid_secret() {
 }
 
 #[tokio::test]
-async fn test_invalid_jwt_rejected_even_with_valid_secret() {
+async fn test_invalid_jwt_rejected_even_with_valid_signature() {
     let (server, kc) = server().await;
     let expired = kc.token("citadel", "citadel", &["admin"], -600);
     for token in [expired.as_str(), "not-a-jwt"] {
         for route in JOB_ROUTES {
-            let resp = server
-                .post(route)
+            let resp = signed(&server, route, &body_for(route, true), TEST_CALLBACK_SECRET)
                 .authorization_bearer(token)
-                .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-                .json(&body_for(route, true))
                 .await;
             resp.assert_status(StatusCode::UNAUTHORIZED);
             assert_eq!(error_code(&resp.text()), "auth_error", "{route}");
@@ -153,12 +218,14 @@ async fn test_invalid_jwt_rejected_even_with_valid_secret() {
 #[tokio::test]
 async fn test_malformed_authorization_header_rejected() {
     let (server, _kc) = server().await;
-    let resp = server
-        .post("/api/v1/job/callback")
-        .add_header("Authorization", "Basic dXNlcjpwYXNz")
-        .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-        .json(&callback_body(true))
-        .await;
+    let resp = signed(
+        &server,
+        "/api/v1/job/callback",
+        &callback_body(true),
+        TEST_CALLBACK_SECRET,
+    )
+    .add_header("Authorization", "Basic dXNlcjpwYXNz")
+    .await;
     resp.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(error_code(&resp.text()), "auth_error");
 }
@@ -166,11 +233,13 @@ async fn test_malformed_authorization_header_rejected() {
 #[tokio::test]
 async fn test_user_routes_still_require_jwt() {
     let (server, _kc) = server().await;
-    let resp = server
-        .post("/api/v1/inbox/000000000000000000000000/create")
-        .add_header("X-Callback-Secret", TEST_CALLBACK_SECRET)
-        .json(&json!({ "warehouse_path": "/x" }))
-        .await;
+    let resp = signed(
+        &server,
+        "/api/v1/inbox/000000000000000000000000/create",
+        &json!({ "job_id": "job-1", "warehouse_path": "/x" }),
+        TEST_CALLBACK_SECRET,
+    )
+    .await;
     resp.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(error_code(&resp.text()), "auth_error");
 }
@@ -184,22 +253,21 @@ async fn server_without_secret() -> (TestServer, TestKeycloak) {
     (TestServer::new(crate::create_app(state)).unwrap(), kc)
 }
 
-/// With no secret loaded, the secret path is closed (503), whatever the
-/// caller sends. It used to let every request through.
+/// With no secret loaded, the signed path is closed (503), whatever the
+/// caller sends.
 #[tokio::test]
-async fn test_job_secret_path_rejected_when_no_secret_loaded() {
+async fn test_job_signed_path_rejected_when_no_secret_loaded() {
     let (server, _kc) = server_without_secret().await;
     for route in JOB_ROUTES {
-        for header in [None, Some(""), Some(TEST_CALLBACK_SECRET)] {
-            let mut req = server.post(route).json(&body_for(route, true));
-            if let Some(value) = header {
-                req = req.add_header("X-Callback-Secret", value);
-            }
-            let resp = req.await;
+        let body = body_for(route, true);
+        for resp in [
+            server.post(route).json(&body).await,
+            signed(&server, route, &body, TEST_CALLBACK_SECRET).await,
+        ] {
             assert_eq!(
                 resp.status_code(),
                 StatusCode::SERVICE_UNAVAILABLE,
-                "{route} {header:?}"
+                "{route}"
             );
             assert_eq!(error_code(&resp.text()), "service_unavailable");
             assert!(resp.text().contains("callback secret"), "{}", resp.text());
