@@ -23,6 +23,23 @@ pub const RESERVED_INFIX: &str = ".citadel-";
 /// The path relative to the warehouse root, e.g. `"/exp/run1/"` →
 /// `exp/run1`.
 ///
+/// Check a destination name: 1–63 characters of `a-z`, `0-9` and `-`
+/// (usable in Kubernetes object names and config keys). User-facing
+/// message on error.
+pub fn check_destination_name(name: &str) -> Result<(), String> {
+    let ok = (1..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "destination '{name}' must be 1-63 characters of a-z, 0-9 and '-'"
+        ))
+    }
+}
+
 /// Most bytes in one path segment (`NAME_MAX`) and in the whole path.
 pub const MAX_SEGMENT_BYTES: usize = 255;
 pub const MAX_PATH_BYTES: usize = 4096;
@@ -137,12 +154,13 @@ fn status(s: InboxStatus) -> Bson {
     mongodb::bson::to_bson(&s).expect("InboxStatus serializes")
 }
 
-/// One MongoDB filter matching every inbox that blocks a new inbox at the
-/// canonical `path` (table above). The exact-path and prefix-regex parts use
-/// the `warehouse_path` index.
-pub fn conflict_filter(path: &str) -> Document {
+/// One MongoDB filter matching every inbox **of `destination`** that blocks
+/// a new inbox at the canonical `path` (table above); other destinations
+/// never conflict. Uses the `{destination, warehouse_path}` index.
+pub fn conflict_filter(destination: &str, path: &str) -> Document {
     let open = doc! { "$nin": [status(InboxStatus::Published), status(InboxStatus::Deleted)] };
     doc! {
+        "destination": destination,
         "$or": [
             { "warehouse_path": path },
             { "warehouse_path": { "$in": ancestor_paths(path) }, "status": open },

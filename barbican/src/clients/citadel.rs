@@ -82,6 +82,7 @@ impl CitadelClient {
     pub async fn trigger_create(
         &self,
         inbox_id: &str,
+        destination: &str,
         warehouse_path: &str,
     ) -> Result<CreateStartedResponse, CitadelError> {
         let url = format!(
@@ -91,6 +92,7 @@ impl CitadelClient {
         self.call_with_retry(
             &url,
             &CreateInboxRequest {
+                destination: destination.into(),
                 warehouse_path: warehouse_path.into(),
             },
             "create",

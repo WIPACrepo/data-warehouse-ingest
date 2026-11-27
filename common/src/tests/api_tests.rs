@@ -33,8 +33,9 @@ fn error_body() {
 #[test]
 fn create_inbox_request() {
     round_trip(
-        json!({"warehouse_path": "/data/exp/x"}),
+        json!({"destination": "warehouse", "warehouse_path": "/data/exp/x"}),
         CreateInboxRequest {
+            destination: "warehouse".to_string(),
             warehouse_path: "/data/exp/x".into(),
         },
     );

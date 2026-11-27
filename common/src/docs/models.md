@@ -65,7 +65,8 @@ pub struct InboxDB {
 | `name` | `String` | — | Inbox display name. |
 | `size` | `u64` | `0` via reader defaults / builder | Declared size in bytes. Citadel limits a publish to this plus a tolerance (and its global cap); `0` = not declared. |
 | `status` | `InboxStatus` | — | Current lifecycle state (see below). |
-| `warehouse_path` | `String` | — | Destination inside the data warehouse: data is published to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`. Plain segments only; Barbican stores the canonical form `/a/b` (see `common::warehouse`). |
+| `destination` | `String` | — | Warehouse area the inbox publishes into (resolved by Barbican; its default when the request names none). `warehouse_path` is unique and nesting-checked within it. |
+| `warehouse_path` | `String` | — | Path inside the destination: data is published to `{destination path}/{warehouse_path}`. Plain segments only; Barbican stores the canonical form `/a/b` (see `common::warehouse`). |
 | `owner` | `InboxOwner` | — (required) | `{ username, uid, gid }` of the user who created the inbox, from their token (`Claims::posix_identity`). Barbican restricts access to the owner and `admin`; Citadel makes the inbox directory owned by `uid:gid`. |
 | `inbox_path` | `Option<String>` | `None` | Physical staging directory once created by Citadel. |
 | `lifetime` | `Option<u64>` | `None` | Expected lifetime / retention hint for the inbox. |

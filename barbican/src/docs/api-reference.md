@@ -96,6 +96,7 @@ A token without them gets `403 forbidden`; the body cannot set an owner.
 {
   "name": "example-inbox",
   "size": 1048576,
+  "destination": "sim",
   "warehouse_path": "/data/warehouse/example",
   "lifetime": 86400,
   "archive_enabled": true,
@@ -127,6 +128,13 @@ unique index on `warehouse_path` turns a concurrent exact duplicate into a
 Paths are first come, first served: there are no per-user or per-group
 namespaces. The message names a conflicting path only when it is above the
 requested one. See [architecture decision 14](architecture.md#14-warehouse-path-nesting).
+
+**`destination`** (optional) names the warehouse area to publish into, one
+of `BARBICAN_DESTINATIONS`; absent means `BARBICAN_DEFAULT_DESTINATION`. The
+resolved name is stored on the inbox (changing the default never moves
+existing inboxes). An unknown name is `400 validation_error`. Path
+uniqueness and nesting (table above) apply **within one destination**: the
+same `warehouse_path` in two destinations is fine.
 
 **`size`** is the inbox's declared size in bytes. It is a limit: a publish
 may write at most `size` plus a tolerance (Citadel's

@@ -101,7 +101,7 @@ async fn test_warehouse_conflict_filter_policy() {
     let blocked = |path: &'static str| {
         let coll = coll.clone();
         async move {
-            coll.find_one(conflict_filter(path))
+            coll.find_one(conflict_filter("warehouse", path))
                 .await
                 .unwrap()
                 .map(|i| i.warehouse_path)
@@ -126,6 +126,15 @@ async fn test_warehouse_conflict_filter_policy() {
     assert_eq!(blocked("/deep/y").await, None);
     assert_eq!(blocked("/reXx/a").await, None);
     assert_eq!(blocked("/re.x/a").await.as_deref(), Some("/re.x"));
+
+    // Another destination never conflicts, even on the same path.
+    assert_eq!(
+        coll.find_one(conflict_filter("other", "/open"))
+            .await
+            .unwrap()
+            .map(|i| i.warehouse_path),
+        None
+    );
 
     // Above a published inbox: refused (could never commit).
     let mut inbox = common::test_utils::create_test_inbox_with_status("t", 0, Published);

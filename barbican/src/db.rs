@@ -7,8 +7,9 @@ use mongodb::{Collection, IndexModel, options::IndexOptions};
 
 use common::InboxDB;
 
-/// Name of the unique `warehouse_path` index.
-pub const UNIQ_WAREHOUSE_PATH_INDEX: &str = "uniq_warehouse_path";
+/// Name of the unique `{destination, warehouse_path}` index (paths are
+/// unique per destination).
+pub const UNIQ_WAREHOUSE_PATH_INDEX: &str = "uniq_destination_warehouse_path";
 
 /// Name of the index serving per-owner inbox lists (DESIGN_GOALS F11).
 pub const OWNER_INDEX: &str = "owner_created";
@@ -25,13 +26,14 @@ pub fn owner_index_spec() -> IndexModel {
         .build()
 }
 
-/// Build the unique index spec on `warehouse_path` (idempotent).
+/// Build the unique index spec on `{destination, warehouse_path}`
+/// (idempotent).
 ///
 /// A pure helper so it can be unit-tested without touching MongoDB; the
 /// caller performs the actual `create_index_one` I/O.
 pub fn ensure_inbox_indexes_spec() -> IndexModel {
     IndexModel::builder()
-        .keys(mongodb::bson::doc! { "warehouse_path": 1 })
+        .keys(mongodb::bson::doc! { "destination": 1, "warehouse_path": 1 })
         .options(
             IndexOptions::builder()
                 .unique(true)
@@ -78,11 +80,8 @@ mod tests {
     #[test]
     fn test_ensure_inbox_indexes_spec_is_unique_on_warehouse_path() {
         let spec = ensure_inbox_indexes_spec();
-        let keys = &spec.keys;
-        assert_eq!(
-            keys.get("warehouse_path"),
-            Some(&mongodb::bson::Bson::Int32(1))
-        );
+        let keys: Vec<_> = spec.keys.keys().cloned().collect();
+        assert_eq!(keys, vec!["destination", "warehouse_path"]);
         let options = spec.options.unwrap();
         assert_eq!(options.unique, Some(true));
         assert_eq!(options.name.as_deref(), Some(UNIQ_WAREHOUSE_PATH_INDEX));

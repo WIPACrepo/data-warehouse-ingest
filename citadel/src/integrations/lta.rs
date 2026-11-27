@@ -165,6 +165,7 @@ mod tests {
             name: "test".to_string(),
             size: 0,
             status: common::models::InboxStatus::Active,
+            destination: "warehouse".to_string(),
             warehouse_path: "/data/test".to_string(),
             owner: common::test_utils::test_owner(),
             inbox_path: Some("/inboxes/test".to_string()),

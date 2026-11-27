@@ -396,6 +396,8 @@ The owner's POSIX ids are read from the user's token
 |----------|---------|-------------|
 | `BARBICAN_UID_CLAIM` | `uidNumber` | Claim with the user's numeric uid; must not be empty |
 | `BARBICAN_GID_CLAIM` | `gidNumber` | Claim with the user's numeric primary gid; must not be empty |
+| `BARBICAN_DESTINATIONS` | `warehouse` | Comma-separated destination names (`a-z`, `0-9`, `-`, 1–63 characters) an inbox may publish into. Must match Citadel's destinations |
+| `BARBICAN_DEFAULT_DESTINATION` | `warehouse` | Destination for a create that names none; must be one of `BARBICAN_DESTINATIONS` |
 | `BARBICAN_MAX_UID` | `65533` | Highest uid/gid accepted as an owner (≥ `BARBICAN_MIN_UID`); `nobody`/`nogroup` (65534), 65535 and `(uid_t)-1` (4294967295, which `chown` treats as "unchanged") are always refused (`common::ids`) |
 | `BARBICAN_MIN_UID` | `1000` | Lowest uid/gid accepted as an owner (≥ 1); keeps root and system accounts from owning inbox directories |
 

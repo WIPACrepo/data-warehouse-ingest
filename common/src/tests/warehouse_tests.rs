@@ -89,6 +89,18 @@ fn test_segment_rules() {
     assert!(canonical_warehouse_path("/a/inner space").is_ok());
 }
 
+#[test]
+fn test_destination_names() {
+    use crate::warehouse::check_destination_name;
+    for ok in ["warehouse", "sim", "raw-2027", "a"] {
+        assert!(check_destination_name(ok).is_ok(), "{ok}");
+    }
+    let long = "a".repeat(64);
+    for bad in ["", "Sim", "a_b", "a/b", "a.b", long.as_str()] {
+        assert!(check_destination_name(bad).is_err(), "{bad}");
+    }
+}
+
 mod nesting {
     use crate::warehouse::{ancestor_paths, conflict_filter, conflict_message, descendant_regex};
 
@@ -124,7 +136,8 @@ mod nesting {
 
     #[test]
     fn filter_has_the_three_rules() {
-        let f = conflict_filter("/a/b");
+        let f = conflict_filter("warehouse", "/a/b");
+        assert_eq!(f.get_str("destination"), Ok("warehouse"));
         let or = f.get_array("$or").unwrap();
         assert_eq!(or.len(), 3);
         assert_eq!(

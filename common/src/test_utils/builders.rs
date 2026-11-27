@@ -140,6 +140,7 @@ impl InboxBuilder {
             name: self.name,
             size: self.size,
             status: self.status,
+            destination: "warehouse".to_string(),
             warehouse_path: self.warehouse_path,
             owner: self.owner,
             inbox_path: self.inbox_path,
@@ -227,6 +228,7 @@ impl CreateInboxBuilder {
         CreateInbox {
             name: self.name,
             size: self.size,
+            destination: None,
             warehouse_path: self.warehouse_path,
             lifetime: self.lifetime,
             archive_enabled: self.archive_enabled,

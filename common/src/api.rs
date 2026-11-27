@@ -39,6 +39,9 @@ pub struct ErrorBody {
 /// Publish and delete triggers send an empty JSON object (`{}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateInboxRequest {
+    /// The inbox's destination (already resolved by Barbican); Citadel
+    /// refuses a name it does not know.
+    pub destination: String,
     pub warehouse_path: String,
 }
 

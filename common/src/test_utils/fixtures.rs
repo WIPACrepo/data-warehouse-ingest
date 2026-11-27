@@ -13,6 +13,7 @@ pub fn create_test_inbox(name: &str, size: u64) -> InboxDB {
         name: name.to_string(),
         size,
         status: InboxStatus::Active,
+        destination: "warehouse".to_string(),
         warehouse_path: format!("/test/warehouse/{}", name),
         owner: crate::test_utils::test_owner(),
         inbox_path: None,
@@ -36,6 +37,7 @@ pub fn create_test_inbox_with_id(id: ObjectId, name: &str, size: u64) -> InboxDB
         name: name.to_string(),
         size,
         status: InboxStatus::Active,
+        destination: "warehouse".to_string(),
         warehouse_path: format!("/test/warehouse/{}", name),
         owner: crate::test_utils::test_owner(),
         inbox_path: None,
@@ -61,6 +63,7 @@ pub fn create_test_request(name: &str, size: u64) -> CreateInbox {
     CreateInbox {
         name: name.to_string(),
         size,
+        destination: None,
         warehouse_path: format!("/test/warehouse/{}", name),
         lifetime: None,
         archive_enabled: false,

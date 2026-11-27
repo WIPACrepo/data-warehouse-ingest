@@ -147,3 +147,35 @@ fn test_ownership_settings() {
         assert!(err.to_string().contains(name), "{name}={value:?}: {err}");
     }
 }
+
+/// Destinations: a list plus a default that must be in it.
+#[test]
+fn test_destinations() {
+    let c = load(&[]).unwrap();
+    assert_eq!(c.destinations, vec!["warehouse"]);
+    assert_eq!(c.default_destination, "warehouse");
+    let c = load(&[
+        ("BARBICAN_DESTINATIONS", "sim, raw"),
+        ("BARBICAN_DEFAULT_DESTINATION", "raw"),
+    ])
+    .unwrap();
+    assert_eq!(c.destinations, vec!["sim", "raw"]);
+    assert_eq!(c.default_destination, "raw");
+    for (vars, name) in [
+        (
+            vec![("BARBICAN_DESTINATIONS", " , ")],
+            "BARBICAN_DESTINATIONS",
+        ),
+        (
+            vec![("BARBICAN_DESTINATIONS", "Sim")],
+            "BARBICAN_DESTINATIONS",
+        ),
+        (
+            vec![("BARBICAN_DEFAULT_DESTINATION", "raw")],
+            "BARBICAN_DEFAULT_DESTINATION",
+        ),
+    ] {
+        let err = load(&vars).unwrap_err().to_string();
+        assert!(err.contains(name), "{vars:?}: {err}");
+    }
+}

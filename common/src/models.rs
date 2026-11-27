@@ -25,6 +25,10 @@ pub struct InboxDB {
     #[serde(default)]
     pub size: u64,
     pub status: InboxStatus,
+    /// The destination (a warehouse area) the inbox publishes into; always
+    /// set (Barbican stores the default when the request names none).
+    /// `warehouse_path` is unique and nesting-checked within it.
+    pub destination: String,
     pub warehouse_path: String,
     /// The user who owns the inbox (set from the creator's token; never
     /// from the request body). Barbican restricts access to the owner and
@@ -93,6 +97,9 @@ pub struct CreateInbox {
     pub name: String,
     /// Declared size in bytes (see `InboxDB::size`); `0` = not declared.
     pub size: u64,
+    /// Destination to publish into; absent: Barbican's default destination.
+    #[serde(default)]
+    pub destination: Option<String>,
     pub warehouse_path: String,
     #[serde(default)]
     pub lifetime: Option<u64>,

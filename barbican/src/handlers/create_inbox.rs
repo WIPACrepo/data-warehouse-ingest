@@ -46,6 +46,19 @@ pub async fn create_inbox(
     let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
         .map_err(AppError::ValidationError)?;
 
+    // The destination is stored resolved, so a later change of the default
+    // never moves existing inboxes.
+    let destination = input
+        .destination
+        .map(|d| d.trim().to_string())
+        .unwrap_or_else(|| state.config.default_destination.clone());
+    if !state.config.destinations.contains(&destination) {
+        return Err(AppError::ValidationError(format!(
+            "unknown destination '{destination}' (expected one of: {})",
+            state.config.destinations.join(", ")
+        )));
+    }
+
     // Path rules (`common::warehouse::conflict_filter`): the exact path is
     // taken forever; an open inbox blocks paths above and below it; a
     // published one blocks paths above it. One query, friendly 400.
@@ -56,7 +69,10 @@ pub async fn create_inbox(
     // commit (its destination is not empty), which the policy allows.
     let existing = state
         .store
-        .find_one(common::warehouse::conflict_filter(&warehouse_path))
+        .find_one(common::warehouse::conflict_filter(
+            &destination,
+            &warehouse_path,
+        ))
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?;
 
@@ -72,6 +88,7 @@ pub async fn create_inbox(
         name: input.name,
         size: input.size,
         status: InboxStatus::Active,
+        destination,
         warehouse_path,
         owner,
         inbox_path: None,
@@ -104,12 +121,16 @@ pub async fn create_inbox(
     // the in-Barbican fallback (D2) so the inbox never stays `Active`/stuck.
     if let Some(ref citadel) = state.citadel_client {
         let warehouse_path = inbox.warehouse_path.clone();
+        let destination = inbox.destination.clone();
         let citadel_clone = citadel.clone();
         let store = state.store.clone();
         let id = inserted_id;
         let id_str = id.map(|v| v.to_hex()).unwrap_or_default();
         tokio::spawn(async move {
-            match citadel_clone.trigger_create(&id_str, &warehouse_path).await {
+            match citadel_clone
+                .trigger_create(&id_str, &destination, &warehouse_path)
+                .await
+            {
                 Ok(resp) => tracing::info!("Citadel created inbox at {}", resp.inbox_path),
                 Err(e) => {
                     tracing::error!("Failed to trigger Citadel create: {}", e);

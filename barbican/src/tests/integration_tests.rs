@@ -42,6 +42,7 @@ async fn test_full_inbox_lifecycle() {
     let create_inbox_data = CreateInbox {
         name: "lifecycle-test".to_string(),
         size: 250,
+        destination: None,
         warehouse_path: "/test/lifecycle".to_string(),
         lifetime: None,
         archive_enabled: false,
@@ -53,6 +54,7 @@ async fn test_full_inbox_lifecycle() {
         name: create_inbox_data.name.clone(),
         size: create_inbox_data.size,
         status: InboxStatus::Creating,
+        destination: "warehouse".to_string(),
         warehouse_path: create_inbox_data.warehouse_path.clone(),
         owner: common::test_utils::test_owner(),
         inbox_path: None,
@@ -72,6 +74,7 @@ async fn test_full_inbox_lifecycle() {
     mock_store
         .expect_find_one()
         .with(predicate::eq(common::warehouse::conflict_filter(
+            "warehouse",
             "/test/lifecycle",
         )))
         .times(1)
@@ -154,6 +157,7 @@ async fn test_delete_inbox() {
         name: "delete-test".to_string(),
         size: 100,
         status: InboxStatus::Ready,
+        destination: "warehouse".to_string(),
         warehouse_path: "/test/delete".to_string(),
         owner: common::test_utils::test_owner(),
         inbox_path: None,
@@ -228,6 +232,7 @@ async fn test_publish_inbox() {
         name: "publish-test".to_string(),
         size: 100,
         status: InboxStatus::Ready,
+        destination: "warehouse".to_string(),
         warehouse_path: "/test/publish".to_string(),
         owner: common::test_utils::test_owner(),
         inbox_path: None,

@@ -279,7 +279,7 @@ mod tests {
         let mut mock_store = MockInboxStore::new();
         mock_store
             .expect_find_one()
-            .withf(|filter| *filter == common::warehouse::conflict_filter("/exp/run1"))
+            .withf(|filter| *filter == common::warehouse::conflict_filter("warehouse", "/exp/run1"))
             .times(1)
             .returning(|_| Ok(None));
         mock_store
@@ -293,5 +293,66 @@ mod tests {
             .with_state(state)
             .layer(axum::Extension(crate::test_utils::owner_claims()));
         assert_eq!(post_create(app, "exp//run1/").await, StatusCode::ACCEPTED);
+    }
+
+    /// POST a create with an optional `destination`.
+    async fn post_create_to(app: Router, destination: Option<&str>) -> StatusCode {
+        let mut body = serde_json::json!({"name": "t", "size": 1, "warehouse_path": "/exp/run1"});
+        if let Some(d) = destination {
+            body["destination"] = serde_json::json!(d);
+        }
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/inbox")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    /// A create without a destination gets the default; a named one is
+    /// kept; the conflict check is scoped to it; an unknown one is a 400
+    /// before the store is touched.
+    #[tokio::test]
+    async fn test_create_inbox_destination() {
+        for (requested, stored) in [(None, "sim"), (Some("raw"), "raw")] {
+            let mut mock_store = MockInboxStore::new();
+            mock_store
+                .expect_find_one()
+                .withf(move |f| *f == common::warehouse::conflict_filter(stored, "/exp/run1"))
+                .times(1)
+                .returning(|_| Ok(None));
+            mock_store
+                .expect_insert_one()
+                .withf(move |inbox| inbox.destination == stored)
+                .times(1)
+                .returning(|_| Ok(mongodb::results::InsertOneResult::default()));
+            let app = app_with_destinations(Arc::new(mock_store));
+            assert_eq!(
+                post_create_to(app, requested).await,
+                StatusCode::ACCEPTED,
+                "{requested:?}"
+            );
+        }
+        // No expectations: any store call would panic.
+        let app = app_with_destinations(Arc::new(MockInboxStore::new()));
+        assert_eq!(
+            post_create_to(app, Some("nope")).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    fn app_with_destinations(store: Arc<MockInboxStore>) -> Router {
+        let mut state = (*create_test_state(store)).clone();
+        state.config.destinations = vec!["sim".into(), "raw".into()];
+        state.config.default_destination = "sim".into();
+        Router::new()
+            .route("/api/v1/inbox", post(create_inbox))
+            .with_state(Arc::new(state))
+            .layer(axum::Extension(crate::test_utils::owner_claims()))
     }
 }

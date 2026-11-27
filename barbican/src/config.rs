@@ -49,6 +49,14 @@ pub struct Config {
     /// Highest uid/gid accepted (`BARBICAN_MAX_UID`, default 65533). The
     /// reserved ids (`common::ids::RESERVED_IDS`) are refused regardless.
     pub max_uid: u32,
+
+    /// Destinations an inbox may publish into (`BARBICAN_DESTINATIONS`,
+    /// comma-separated; default `warehouse`). Must match Citadel's names.
+    pub destinations: Vec<String>,
+    /// Used when a create names no destination
+    /// (`BARBICAN_DEFAULT_DESTINATION`, default `warehouse`; one of
+    /// `destinations`).
+    pub default_destination: String,
 }
 
 impl Config {
@@ -78,6 +86,8 @@ impl Default for Config {
             gid_claim: "gidNumber".to_string(),
             min_uid: common::ids::DEFAULT_MIN_ID,
             max_uid: common::ids::DEFAULT_MAX_ID,
+            destinations: vec!["warehouse".to_string()],
+            default_destination: "warehouse".to_string(),
         }
     }
 }
@@ -144,6 +154,36 @@ impl Config {
         }
         if let Some(v) = lookup("BARBICAN_MAX_UID") {
             config.max_uid = parse("BARBICAN_MAX_UID", v)?;
+        }
+        if let Some(v) = lookup("BARBICAN_DESTINATIONS") {
+            config.destinations = v
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+        }
+        if let Some(v) = lookup("BARBICAN_DEFAULT_DESTINATION") {
+            config.default_destination = v.trim().to_string();
+        }
+        if config.destinations.is_empty() {
+            return Err(ConfigError::InvalidValue(
+                "BARBICAN_DESTINATIONS".to_string(),
+                "must name at least one destination".to_string(),
+            ));
+        }
+        for name in &config.destinations {
+            common::warehouse::check_destination_name(name)
+                .map_err(|e| ConfigError::InvalidValue("BARBICAN_DESTINATIONS".to_string(), e))?;
+        }
+        if !config.destinations.contains(&config.default_destination) {
+            return Err(ConfigError::InvalidValue(
+                "BARBICAN_DEFAULT_DESTINATION".to_string(),
+                format!(
+                    "'{}' is not one of BARBICAN_DESTINATIONS",
+                    config.default_destination
+                ),
+            ));
         }
         for (name, value) in [
             ("BARBICAN_UID_CLAIM", &config.uid_claim),
