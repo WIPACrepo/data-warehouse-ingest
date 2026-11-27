@@ -64,6 +64,31 @@ fn test_rejects_reserved_infix() {
     assert!(relative_warehouse_path("/exp/citadel-run").is_ok());
 }
 
+/// NFC and NFD spellings are one path; long, control-character and
+/// space-padded segments are refused.
+#[test]
+fn test_segment_rules() {
+    let nfd = "/data/caf\u{65}\u{301}"; // e + combining acute
+    let nfc = "/data/caf\u{e9}";
+    assert_eq!(canonical_warehouse_path(nfd).unwrap(), nfc);
+    assert_eq!(canonical_warehouse_path(nfc).unwrap(), nfc);
+    assert!(canonical_warehouse_path("/Messdaten/Überlauf").is_ok());
+
+    let long = "x".repeat(256);
+    for bad in [
+        format!("/a/{long}"),
+        "/a/line\nbreak".to_string(),
+        "/a/tab\there".to_string(),
+        "/a/ padded".to_string(),
+        "/a/padded ".to_string(),
+        format!("/{}", vec!["y".repeat(200); 25].join("/")),
+    ] {
+        assert!(canonical_warehouse_path(&bad).is_err(), "{bad:?}");
+    }
+    assert!(canonical_warehouse_path(&format!("/a/{}", "x".repeat(255))).is_ok());
+    assert!(canonical_warehouse_path("/a/inner space").is_ok());
+}
+
 mod nesting {
     use crate::warehouse::{ancestor_paths, conflict_filter, conflict_message, descendant_regex};
 

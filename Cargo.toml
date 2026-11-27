@@ -49,6 +49,7 @@ sha2 = "0.10"
 tempfile = "3.0"
 thiserror = "2.0"
 tokio = { version = "1.49.0", features = ["full"] }
+unicode-normalization = "0.1"
 tokio-util = { version = "0.7", features = ["full"] }
 tower = "0.5"
 tower-governor = { package = "tower_governor", version = "0.5" }

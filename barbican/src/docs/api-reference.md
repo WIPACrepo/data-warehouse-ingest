@@ -142,8 +142,11 @@ same value is sent to catalog and LTA. Rules (`common::warehouse`):
 - only plain path segments; empty, `/`, any `.` or `..` segment, and any
   segment containing `.citadel-` (reserved for Citadel's transfer
   bookkeeping) are rejected with `400 validation_error`;
+- each segment is at most 255 bytes, has no control character and does not
+  start or end with whitespace; the whole path is at most 4096 bytes;
 - it is stored in one canonical spelling: a leading `/`, no trailing or
-  repeated `/` (`exp//run1/` → `/exp/run1`). The duplicate check and the
+  repeated `/` (`exp//run1/` → `/exp/run1`), segments in Unicode NFC (so
+  `é` typed as one or as two code points is the same path). The duplicate check and the
   unique index compare canonical values, so two spellings of one directory
   collide.
 

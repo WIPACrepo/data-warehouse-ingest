@@ -23,9 +23,20 @@ pub const RESERVED_INFIX: &str = ".citadel-";
 /// The path relative to the warehouse root, e.g. `"/exp/run1/"` →
 /// `exp/run1`.
 ///
+/// Most bytes in one path segment (`NAME_MAX`) and in the whole path.
+pub const MAX_SEGMENT_BYTES: usize = 255;
+pub const MAX_PATH_BYTES: usize = 4096;
+
 /// Errors (as a user-facing message) when the path is empty, contains a NUL
 /// byte, or has any segment other than a plain name (`..`, `.`).
+///
+/// Segments are Unicode-normalised to NFC, so the NFC and NFD spellings of
+/// a name (`é` as one or two code points) are one path. After that a segment
+/// must be at most [`MAX_SEGMENT_BYTES`], contain no control character, and
+/// not start or end with whitespace (look-alike paths); the whole path at
+/// most [`MAX_PATH_BYTES`].
 pub fn relative_warehouse_path(raw: &str) -> Result<PathBuf, String> {
+    use unicode_normalization::UnicodeNormalization;
     if raw.contains('\0') {
         return Err("warehouse_path must not contain a NUL byte".to_string());
     }
@@ -45,7 +56,26 @@ pub fn relative_warehouse_path(raw: &str) -> Result<PathBuf, String> {
                  (reserved for Citadel's transfer bookkeeping)"
             ));
         }
+        let segment: String = segment.nfc().collect();
+        if segment.len() > MAX_SEGMENT_BYTES {
+            return Err(format!(
+                "warehouse_path segments may be at most {MAX_SEGMENT_BYTES} bytes"
+            ));
+        }
+        if segment.chars().any(char::is_control) {
+            return Err("warehouse_path must not contain control characters".to_string());
+        }
+        if segment.starts_with(char::is_whitespace) || segment.ends_with(char::is_whitespace) {
+            return Err(format!(
+                "warehouse_path segment '{segment}' must not start or end with whitespace"
+            ));
+        }
         rel.push(segment);
+    }
+    if rel.as_os_str().len() > MAX_PATH_BYTES {
+        return Err(format!(
+            "warehouse_path may be at most {MAX_PATH_BYTES} bytes"
+        ));
     }
     if rel.as_os_str().is_empty() {
         return Err("warehouse_path must name a directory inside the warehouse".to_string());
