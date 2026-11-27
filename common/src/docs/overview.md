@@ -104,7 +104,7 @@ Documented in [infrastructure.md](infrastructure.md).
 - `logging_setup` — `tracing`/`tracing-subscriber` initialization with env-var filter control
 - `shutdown_signal` — graceful shutdown (SIGINT/SIGTERM)
 - `router_logging_layer(router, timeout)` — `tower-http` trace + request timeout + panic → JSON 500
-- `metrics_app`, `router_prometheus`, `start_metrics_server` — Prometheus metrics
+- `metrics_app`, `endpoint_label`, `method_label`, `start_metrics_server` — Prometheus metrics
 
 ### 5. Authentication (feature `auth`)
 
@@ -141,7 +141,7 @@ common/src/
 ├── config.rs            # logging_setup, shutdown_signal
 ├── db.rs                # db_setup, db_database, db_collection
 ├── error.rs             # AppError, AppJson, log_app_errors
-├── metrics.rs           # metrics_app, router_prometheus, start_metrics_server (+ re-exports auth metrics under `auth`)
+├── metrics.rs           # metrics_app, endpoint_label, method_label, start_metrics_server (+ re-exports auth metrics under `auth`)
 ├── middleware.rs        # router_logging_layer (trace + 10s timeout)
 ├── models.rs            # InboxDB, InboxStatus, InboxProgress, InboxError, CreateInbox
 ├── traits.rs            # InboxStore trait (+ MockInboxStore via mockall, test/test-utils only)

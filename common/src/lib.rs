@@ -30,7 +30,7 @@
 //! - **Storage**: [`InboxStore`] trait, [`MongoInboxStore`] adapter
 //! - **Errors**: [`AppError`], [`AppJson`], [`log_app_errors`]
 //! - **Infrastructure**: [`db_collection`], [`db_setup`], [`logging_setup`], [`shutdown_signal`],
-//!   [`metrics_app`], [`router_prometheus`], [`start_metrics_server`], [`router_logging_layer`]
+//!   [`metrics_app`], [`endpoint_label`], [`method_label`], [`start_metrics_server`], [`router_logging_layer`]
 
 pub mod adapters;
 pub mod api;
@@ -61,7 +61,8 @@ pub use error::{AppError, AppJson, log_app_errors};
 #[cfg(feature = "auth")]
 pub use metrics::init_auth_metrics;
 pub use metrics::{
-    metrics_app, router_prometheus, start_metrics_server, start_metrics_server_with_router,
+    endpoint_label, method_label, metrics_app, start_metrics_server,
+    start_metrics_server_with_router,
 };
 pub use middleware::router_logging_layer;
 pub use models::{CreateInbox, InboxDB, InboxError, InboxOwner, InboxProgress, InboxStatus};

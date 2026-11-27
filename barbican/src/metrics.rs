@@ -8,13 +8,15 @@
 //!   collection is also mutated by Citadel through the transition endpoints.
 //! - `barbican_api_requests_total{endpoint,method,status}` — a per-request
 //!   counter recorded by [`record_request_metrics`]. `endpoint` is the matched
-//!   route template (e.g. `/api/v1/inbox/{id}/publish/complete`), not the raw
-//!   URL, so cardinality stays bounded.
+//!   route template (e.g. `/api/v1/inbox/{id}/publish/complete`) or
+//!   `unmatched`, never the raw URL, and `method` is a standard method or
+//!   `other`, so cardinality stays bounded even for unauthenticated junk
+//!   requests (`common::metrics::{endpoint_label, method_label}`).
 
 use axum::{
     Router,
     body::Body,
-    extract::{MatchedPath, State},
+    extract::State,
     http::{Request, StatusCode},
     middleware::Next,
     response::Response,
@@ -147,17 +149,15 @@ pub async fn record_request_metrics(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    let method = req.method().to_string();
-    let endpoint = req
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|mp| mp.as_str().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
+    // Bounded labels (`common::metrics`): route template or "unmatched",
+    // standard method or "other". This runs before authentication.
+    let method = common::metrics::method_label(req.method());
+    let endpoint = common::metrics::endpoint_label(&req);
     let response = next.run(req).await;
     let status = response.status().as_u16().to_string();
     metrics
         .api_requests_total
-        .with_label_values(&[&endpoint, &method, &status])
+        .with_label_values(&[&endpoint, method, &status])
         .inc();
     response
 }

@@ -421,8 +421,12 @@ Two Barbican-owned instruments (P4.3):
   background interval (`find_many` grouped by status; `set()` semantics, so
   unused status labels report 0 rather than lingering).
 - `barbican_api_requests_total{endpoint,method,status}` — a per-request
-  counter recorded by middleware; `endpoint` is the matched route template
-  (e.g. `/api/v1/inbox/{id}/publish/complete`), keeping cardinality bounded.
+  counter recorded by middleware, before authentication. `endpoint` is the
+  matched route template (e.g. `/api/v1/inbox/{id}/publish/complete`) or
+  `unmatched` for any path no route matches; `method` is a standard HTTP
+  method or `other`. The raw path is never a label: it would let anyone
+  create a new series per request (`GET /x<random>`) and grow memory here
+  and in Prometheus without bound.
 
 **Example Metrics:**
 ```

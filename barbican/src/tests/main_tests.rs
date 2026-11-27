@@ -266,3 +266,59 @@ async fn test_user_api_roles_per_route() {
         }
     }
 }
+
+/// Request metrics stay bounded for unauthenticated junk: random paths are
+/// all counted under `endpoint="unmatched"` and extension methods under
+/// `method="other"`, never as new label values.
+#[tokio::test]
+async fn test_request_metrics_labels_are_bounded() {
+    use prometheus::core::Collector;
+    let metrics = Arc::new(crate::metrics::BarbicanMetrics::new().unwrap());
+    let state = Arc::new(AppState {
+        store: Arc::new(create_test_store()),
+        citadel_client: None,
+        config: Config::default(),
+        auth_state: crate::test_utils::test_auth_state(),
+        metrics: metrics.clone(),
+    });
+    let server = axum_test::TestServer::new(create_app(state)).unwrap();
+
+    for i in 0..20 {
+        server.get(&format!("/probe-{i}")).await;
+    }
+    server
+        .method(axum::http::Method::from_bytes(b"BREW").unwrap(), "/health")
+        .await;
+    server.get("/health").await;
+
+    let mut labels = std::collections::BTreeSet::new();
+    for family in metrics.api_requests_total.collect() {
+        for m in family.get_metric() {
+            let get = |name: &str| {
+                m.get_label()
+                    .iter()
+                    .find(|l| l.get_name() == name)
+                    .map(|l| l.get_value().to_string())
+                    .unwrap()
+            };
+            labels.insert((get("endpoint"), get("method")));
+        }
+    }
+    assert!(
+        labels.contains(&("unmatched".to_string(), "GET".to_string())),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&("/health".to_string(), "GET".to_string())),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&("/health".to_string(), "other".to_string())),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().all(|(e, _)| !e.starts_with("/probe")),
+        "{labels:?}"
+    );
+    assert!(labels.len() <= 3, "{labels:?}");
+}

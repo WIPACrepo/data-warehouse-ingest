@@ -98,7 +98,7 @@ common/src/
 ├── config.rs            # logging_setup, shutdown_signal
 ├── db.rs                # db_setup, db_database, db_collection (MongoDB helpers)
 ├── error.rs             # AppError, AppJson, log_app_errors
-├── metrics.rs           # metrics_app, router_prometheus, start_metrics_server
+├── metrics.rs           # metrics_app, endpoint_label, method_label, start_metrics_server
 ├── middleware.rs        # router_logging_layer (trace + timeout)
 ├── models.rs            # InboxDB, InboxStatus, InboxProgress, InboxError, CreateInbox
 ├── traits.rs            # InboxStore trait (+ MockInboxStore via mockall, test/test-utils only)
