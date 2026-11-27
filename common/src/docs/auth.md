@@ -138,7 +138,7 @@ Services treat a `ConfigError` as fatal at startup.
 |-----------|-----------|
 | Keys younger than `{P}_JWKS_REFRESH_SECS` | Served from memory. |
 | Keys older than that | One refresh. Concurrent requests wait for that single fetch instead of fetching themselves. |
-| Token with an unknown `kid` (key rotation) | Refresh at once, at most once every 10 s (`UNKNOWN_KID_REFRESH_INTERVAL_SECS`) counted between such forced refreshes, so made-up `kid`s cannot flood Keycloak. Still unknown afterwards → `401`. |
+| Token with an unknown `kid` (key rotation) | Refresh at once, at most once every 10 s (`UNKNOWN_KID_REFRESH_INTERVAL_SECS`) counted between such forced refreshes, so made-up `kid`s cannot flood Keycloak. Such a refresh never waits for a fetch already running: it fails at once (`503`), so a slow Keycloak cannot hold a flood of connections open. Still unknown afterwards → `401`. |
 | Fetch fails | The last good keys keep being used for up to `{P}_JWKS_MAX_STALE_SECS` (default 24 h) after they were fetched (metric `auth_jwks_stale_served_total`). Further attempts back off: 1 s, 2 s, 4 s … up to 60 s, reset on success (`auth_jwks_refresh_rate_limited_total`). |
 | No keys, or keys older than the stale limit | `503 service_unavailable` (`JwksNotAvailable`). |
 | Keycloak stalls | Fetches time out: 5 s to connect, 10 s in total. |

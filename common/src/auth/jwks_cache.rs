@@ -172,7 +172,19 @@ impl JwksCache {
     /// Fetch the key set, once at a time, honouring the backoff and the
     /// unknown-`kid` rate limit. Returns `Ok` when no fetch was needed.
     async fn refresh(&self, trigger: Trigger<'_>) -> Result<(), AuthError> {
-        let _one_at_a_time = self.refresh_lock.lock().await;
+        // An unknown `kid` never waits for a fetch already running: under a
+        // flood of such tokens, a slow fetch would otherwise hold every
+        // connection open. The scheduled refresh waits as before.
+        let _one_at_a_time = match trigger {
+            Trigger::UnknownKid(_) => match self.refresh_lock.try_lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    crate::metrics::JWKS_REFRESH_RATE_LIMITED.inc();
+                    return Err(AuthError::JwksNotAvailable);
+                }
+            },
+            Trigger::Expired => self.refresh_lock.lock().await,
+        };
         let now = Utc::now();
         {
             let state = self.state.read().await;

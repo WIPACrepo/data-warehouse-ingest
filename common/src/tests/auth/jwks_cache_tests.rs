@@ -188,6 +188,28 @@ mod tests {
         assert_eq!(server.hits(), 1);
     }
 
+    /// An unknown-`kid` refresh never queues behind one already running:
+    /// the second caller fails at once instead of waiting for the slow
+    /// fetch.
+    #[tokio::test]
+    async fn test_unknown_kid_does_not_wait_for_a_running_fetch() {
+        let server = Server::start(other_keys()).await;
+        let cache = Arc::new(JwksCache::new(server.url.clone(), 3600));
+        cache.initialize().await.unwrap();
+        *server.delay.lock().unwrap() = Duration::from_millis(500);
+
+        let first = {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.refresh_on_unknown_kid("k1").await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await; // first holds the lock
+        let started = Instant::now();
+        assert!(cache.refresh_on_unknown_kid("k2").await.is_err());
+        assert!(started.elapsed() < Duration::from_millis(200), "it waited");
+        let _ = first.await.unwrap();
+        assert_eq!(server.hits(), 2, "initialize + one forced fetch");
+    }
+
     /// A stalled endpoint times out instead of hanging requests.
     #[tokio::test]
     async fn test_stalled_endpoint_times_out() {
