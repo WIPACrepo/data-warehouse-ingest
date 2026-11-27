@@ -161,7 +161,10 @@ Boundaries:
 - A root-level adversary on the storage or Kubernetes hosts.
 - The upload mechanism and its access control.
 - Writes during a publish through a file descriptor the uploader opened
-  **before** the take-over and still holds.
+  **before** the take-over and still holds. The published copy of such a
+  file can be torn while its checksum verifies (accepted risk; see Citadel
+  security considerations, *Accepted Risks* 1a, which also describes the
+  candidate mitigation).
 - NFS with `root_squash` (clients cannot chown).
 - Filesystem snapshots.
 

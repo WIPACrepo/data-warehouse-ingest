@@ -87,7 +87,9 @@
 //!   path-based tools that follow (transfer, `remove_dir_all`) have similar
 //!   limits from `PATH_MAX`.
 //! - A file descriptor the user opened for writing **before** the take-over
-//!   survives it.
+//!   survives it; the copy of such a file can be torn while its checksum
+//!   verifies (accepted risk, see `docs/security-considerations.md`,
+//!   *Accepted Risks* 1a).
 //! - Only the classic mode bits are fixed. On POSIX ACLs, `chmod 0700` sets
 //!   the mask to `---`, which disables every named user/group entry; other
 //!   ACL models (NFSv4) are not handled.

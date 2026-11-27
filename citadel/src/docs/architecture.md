@@ -660,7 +660,10 @@ the kubelet would recursively change the group of the users' files on every
 pod start.
 
 **Not covered**: data a user wrote through a file descriptor opened before
-the take-over and still open; a root-level actor.
+the take-over and still open (the copy can be torn while its checksum
+verifies; accepted risk with a candidate mitigation in
+[security considerations](security-considerations.md#accepted-risks), 1a); a
+root-level actor.
 
 ### 24. A Setuid Helper Gives New Inboxes to Their Users
 

@@ -93,7 +93,9 @@ reached an entry the user can no longer add, remove, rename or rewrite
 anything there. The swap is then only
 possible through a file descriptor the user opened for writing **before**
 the take-over and still holds (residual risk: the content of that file
-may change during the copy; it cannot be swapped for another file).
+may change during the copy, and the published copy can be torn while its
+checksum verifies; it cannot be swapped for another file). See
+[Accepted Risks](#accepted-risks), 1a.
 
 **Second line:** the copy opens only the file the
 scan approved (`open_verified_source`). The scan records each file's
@@ -245,12 +247,34 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
 
 ## Accepted Risks
 
-1. **Ownership does not stop root**, and a file descriptor opened for
-   writing before the take-over still works afterwards. `flock()`
-   (advisory, bypassable) and `inotify` (monitoring, not prevention) were
-   explicitly rejected; the compensating controls are the atomic pattern,
-   the scan, checksums of what was read, and audit logging. A root-level
-   actor is out of scope.
+1. **Ownership does not stop root.** A root-level actor is out of scope.
+1a. **Writes through descriptors opened before the take-over (not
+   mitigated).** Permissions are checked at `open()`, so a file the user
+   opened for writing (or `mmap`ed shared) before the take-over stays
+   writable after the chown and `chmod 0600`. If they write while the job
+   copies that file:
+   - the published copy can be **torn** (part old, part new content);
+   - its SHA-512 still **verifies**, because it is computed over the bytes
+     read, so the checksum gives false assurance about what the user
+     uploaded;
+   - the warehouse itself is not exposed: the job copies (it never renames
+     user files into the warehouse), the file cannot be swapped for another
+     (`open_verified_source` checks `(dev, ino)`), and nothing outside the
+     inbox is reached.
+
+   This is accepted for now (a deliberate decision, not an oversight). It
+   cannot be fully prevented on a shared filesystem. `flock()` (advisory,
+   bypassable), `inotify` (monitoring, not prevention) and read leases
+   (`F_SETLEASE`, local filesystems only) were rejected. **Candidate
+   mitigation** if this needs closing: in the copy worker, `fstat` the
+   already-open source descriptor before and after the copy and fail the
+   transfer (with its own code, forwarded to Barbican) when size, `mtime` or
+   `ctime` (nanoseconds) changed. Compare only the file's own before/after
+   values, never against clock time (CephFS clients set timestamps from
+   their own clocks). Known blind spots: NFS attribute caching can hide a
+   write from another client, and writes through a shared `mmap` update
+   `mtime` only on write-back. Meanwhile, users should close all handles to
+   their files before publishing.
 2. **Hard links** (see vector 4). A publish now **refuses** any
    non-directory with more than one link (`hard_link`): taking ownership of
    it would also take the other link's file. This also rejects legitimate
