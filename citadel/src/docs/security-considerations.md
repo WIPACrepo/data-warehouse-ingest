@@ -11,6 +11,7 @@ response for the recursive transfer engine
 - [Threat Model](#threat-model)
 - [Symlink Attack Vectors](#symlink-attack-vectors)
 - [Mitigations](#mitigations)
+- [Filesystem Requirements](#filesystem-requirements)
 - [Job Callback Replay Protection](#job-callback-replay-protection)
 - [Accepted Risks](#accepted-risks)
 - [Configuration Hardening Guide](#configuration-hardening-guide)
@@ -232,6 +233,31 @@ not let a compromised Citadel process hand out directories it should not:
 
 Exit codes: 0 done, 2 usage, 3 configuration, 4 refused, 5 I/O; the
 message goes to stderr and into Citadel's create error.
+
+## Filesystem Requirements
+
+The inbox and warehouse controls assume local POSIX semantics on the shared
+storage. They are designed for **CephFS** (kernel client); anything else must
+be checked first.
+
+| The code relies on | Used by | If missing |
+|--------------------|---------|------------|
+| A root client may `chown`/`chmod` any file (no `root_squash`) | take-over init container, setuid helper | publishes fail with `ownership_failed` |
+| `O_PATH`, `O_NOFOLLOW`, `AT_EMPTY_PATH`, `*at` calls on directory descriptors | take-over walk, setuid helper, transfer source checks | walk or helper fails |
+| Permission checks at `open()` against the server-side owner and mode | the take-over's freeze | a user could keep writing after the take-over |
+| Stable `(st_dev, st_ino)` for a file during a transfer | `open_verified_source` | spurious `SourceChangedDuringTransfer`, or a swap not detected |
+| `rename` within one directory is atomic | atomic commit | a crash could leave a half-visible destination |
+| `protected_hardlinks` (or equivalent) on clients where users run | hard-link refusal at take-over | a user could hard-link files they do not own into an inbox before the take-over |
+
+**NFS** (planned for warehouse destinations): only without `root_squash`;
+attribute caching can delay owner and mode changes seen by other clients.
+**Lustre/GPFS**: not verified.
+
+Verify on the production filesystem before relying on it: the tests create
+their files under `TMPDIR`, so run them as root with `TMPDIR` on that
+filesystem, e.g. `TMPDIR=/data/test-dir cargo test -p citadel ownership
+mkinbox rerun`. Some ownership tests (such as
+`world_writable_directory_is_frozen`) only run as root.
 
 ## Job Callback Replay Protection
 

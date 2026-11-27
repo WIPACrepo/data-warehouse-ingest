@@ -660,7 +660,7 @@ Alternatives considered:
   at all, because it removes the inbox directory from the base. The
   descriptor walk already makes a redirect impossible.
 
-**Requirements**: storage whose clients may chown (CephFS; NFS only without
+**Requirements** (details and a verification checklist: [security considerations, Filesystem Requirements](security-considerations.md#filesystem-requirements)): storage whose clients may chown (CephFS; NFS only without
 `root_squash`, which is not supported). Job pods no longer set `fsGroup`:
 the kubelet would recursively change the group of the users' files on every
 pod start.
