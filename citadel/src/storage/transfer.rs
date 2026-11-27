@@ -672,9 +672,12 @@ pub(crate) struct CopySource {
 
 /// Open a source for copying and prove it is the file the scan approved.
 ///
-/// Users keep write access to inbox subdirectories during a transfer, so a
-/// path checked by the scan can point elsewhere by the time it is opened (a
-/// file swapped for a symlink, or a directory along the path swapped). So:
+/// After the take-over users cannot change the inbox itself, but a path the
+/// scan checked can still point elsewhere by the time it is opened: targets
+/// under an allowed external-symlink root stay writable by their owners,
+/// testing mode skips the take-over, and the storage may not behave as
+/// assumed (a file swapped for a symlink, or a directory along the path
+/// swapped). So, as a second line of defence:
 /// - a regular entry is opened with `O_NOFOLLOW` (a symlink in its place
 ///   fails at once);
 /// - the opened file is checked with `fstat`: it must be a regular file
