@@ -481,6 +481,24 @@ docker build -t citadel:latest .
 
 The image tag doubles as the version for both binaries. Set `CITADEL_JOB_IMAGE` to the same tag the deployment uses.
 
+How the build is pinned (the image ships the setuid-root `citadel-mkinbox`):
+
+- **Base images** by tag and **multi-arch index digest**
+  (`FROM rust:1.97.1-trixie@sha256:...`). The index digest resolves to the
+  native image on x86 and ARM machines alike; a per-platform digest would
+  not. Look one up with `docker buildx imagetools inspect <image:tag>` (the
+  top-level `Digest`), or let Dependabot propose it.
+- **Dependencies**: every `cargo install` uses `--locked`, so the build uses
+  exactly `Cargo.lock`.
+- **Release version**: the `VERSION` build argument is applied by
+  [`scripts/set-version.py`](../../../scripts/set-version.py), which sets it
+  in the workspace's `Cargo.toml` files and their `Cargo.lock` entries (it
+  replaced the unpinned `cargo set-version` tool, whose lock changes would
+  have broken `--locked`).
+- **Updates** arrive as weekly grouped Dependabot PRs
+  ([`.github/dependabot.yml`](../../../.github/dependabot.yml)) for the base
+  image digests, GitHub Actions and Cargo dependencies.
+
 ### Kubernetes (planned)
 
 - The service is intended to run as a Deployment with `/health` and `/ready` probes

@@ -633,23 +633,14 @@ rustc --version  # Should be 1.70+
 
 ### Docker Build
 
-```dockerfile
-# Dockerfile
-FROM rust:1.70 as builder
-WORKDIR /app
-COPY . .
-RUN cargo build --release --package barbican
-
-FROM debian:bullseye-slim
-RUN apt-get update && apt-get install -y ca-certificates
-COPY --from=builder /app/target/release/barbican /usr/local/bin/
-EXPOSE 8080 9091
-CMD ["barbican"]
-```
+The repository [`Dockerfile`](../../../Dockerfile) builds every workspace
+binary (Barbican, Citadel, `citadel-job`, `citadel-mkinbox`) into one image;
+see [Citadel development: Docker](../../../citadel/src/docs/development.md#docker)
+for how it is pinned.
 
 ```bash
-docker build -t barbican:latest .
-docker run -p 8080:8080 barbican:latest
+docker build -t data-warehouse-ingest:dev .
+docker run -p 8080:8080 data-warehouse-ingest:dev barbican
 ```
 
 ### Kubernetes Deployment
