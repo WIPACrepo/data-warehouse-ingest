@@ -26,7 +26,14 @@ async fn test_create_calls_create_failure_with_code_and_message() {
     let mut mock = MockInboxTransitioner::new();
     mock.expect_create_failure()
         .withf(move |i, job, code, msg| {
-            i == &id && job == "job-1" && code == codes::STORAGE_ERROR && msg.contains("disk full")
+            // The user-visible message names code and job, never the
+            // internal error text.
+            i == &id
+                && job == "job-1"
+                && code == codes::STORAGE_ERROR
+                && msg.contains(codes::STORAGE_ERROR)
+                && msg.contains("job-1")
+                && !msg.contains("disk full")
         })
         .times(1)
         .returning(|_, _, _, _| Box::pin(async { Ok(inbox()) }));

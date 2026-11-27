@@ -125,7 +125,7 @@ The `IntoResponse` impl maps each variant to an HTTP status and a **JSON body of
 | `InternalError` | `500 Internal Server Error` | `internal_error` |
 | `TooManyRequests` | `429 Too Many Requests` | `too_many_requests` |
 
-Server errors are logged at `error!`, client errors at `warn!`, everything else at `debug!`; clients see only the sanitized `{error, message}` body.
+Server errors are logged at `error!`, client errors at `warn!`, everything else at `debug!`. For **every 5xx** the client gets the error code and a generic message with a reference id, `"The server could not complete the request (reference <id>)"`; the variant's own text (database or Kubernetes errors, upstream bodies, setting names) goes only to the log line carrying the same `reference`. 4xx messages are returned as written.
 
 ### `AppJson`
 

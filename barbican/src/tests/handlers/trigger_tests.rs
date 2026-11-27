@@ -175,9 +175,10 @@ mod tests {
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{op:?}: {body}");
             assert_eq!(body["error"], "service_unavailable", "{op:?}: {body}");
             let msg = body["message"].as_str().unwrap_or_default();
+            // 5xx detail stays in the log; the client gets a reference.
             assert!(
-                msg.contains("no Citadel client") && msg.contains("startup log"),
-                "{op:?}: message must say what failed and where to look: {msg}"
+                msg.contains("reference") && !msg.contains("Citadel client"),
+                "{op:?}: {msg}"
             );
         }
     }

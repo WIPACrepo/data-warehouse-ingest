@@ -270,7 +270,7 @@ async fn test_job_signed_path_rejected_when_no_secret_loaded() {
                 "{route}"
             );
             assert_eq!(error_code(&resp.text()), "service_unavailable");
-            assert!(resp.text().contains("callback secret"), "{}", resp.text());
+            assert!(resp.text().contains("reference"), "{}", resp.text());
         }
     }
 }

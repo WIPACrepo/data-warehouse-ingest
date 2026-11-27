@@ -234,10 +234,16 @@ impl IntoResponse for AppError {
             ),
         };
 
-        // Log at appropriate level based on status class
+        // Log at appropriate level based on status class. Server errors
+        // carry internal detail (database/Kubernetes errors, upstream bodies,
+        // setting names): the client gets a reference to the log line only.
+        let mut message = message;
         match status {
             s if s.is_server_error() => {
-                tracing::error!(?self, error_code, "Server error");
+                let reference = uuid::Uuid::new_v4().simple().to_string();
+                tracing::error!(?self, error_code, reference, "Server error");
+                message =
+                    format!("The server could not complete the request (reference {reference})");
             }
             s if s.is_client_error() && !matches!(self, AppError::JsonRejection(_)) => {
                 tracing::warn!(?self, error_code, "Client error");

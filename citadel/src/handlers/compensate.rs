@@ -58,22 +58,33 @@ pub async fn compensate(
         "Compensating failed operation: {}",
         message
     );
+    // Barbican stores this as the user-visible inbox error: no internal
+    // detail (database/Kubernetes errors, upstream bodies), only what to
+    // quote to an operator. The job document keeps the detail.
+    let what = match op {
+        Operation::Create => "create",
+        Operation::Publish => "publish",
+        Operation::Delete => "delete",
+    };
+    let user_message = format!(
+        "The {what} could not be started ({code}); operators can find the details under job {job_id}"
+    );
 
     let barbican = &state.barbican_client;
     let result = match op {
         Operation::Create => {
             barbican
-                .create_failure(inbox_id, job_id, code, &message)
+                .create_failure(inbox_id, job_id, code, &user_message)
                 .await
         }
         Operation::Publish => {
             barbican
-                .publish_failure(inbox_id, job_id, code, &message)
+                .publish_failure(inbox_id, job_id, code, &user_message)
                 .await
         }
         Operation::Delete => {
             barbican
-                .delete_failure(inbox_id, job_id, code, &message)
+                .delete_failure(inbox_id, job_id, code, &user_message)
                 .await
         }
     };

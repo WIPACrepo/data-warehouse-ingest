@@ -338,9 +338,8 @@ pub async fn job_callback(
             "Job stopped after a cancel request".to_string(),
         ),
         other => {
-            return Err(AppError::InternalError(format!(
-                "Unknown callback status: {}",
-                other
+            return Err(AppError::ValidationError(format!(
+                "unknown callback status '{other}'"
             )));
         }
     };
