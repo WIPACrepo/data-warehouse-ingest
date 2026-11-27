@@ -255,6 +255,12 @@ CITADEL_JWKS_MAX_STALE_SECS=86400
 | `GET /health` | None (public) |
 | `GET /ready` | None (public) |
 
+> **Deployment requirement**: Citadel has **no per-user authorization**.
+> Any token with Citadel `write` can create, publish or delete *any* inbox,
+> and `read` sees every job. Ownership is enforced by Barbican, in front of
+> it. Grant Citadel's client roles only to Barbican's service account
+> (`write`) and to operators (`read`, `admin`), never to ordinary users.
+
 ### Where Roles Are Checked
 
 Only in the router. `create_app` puts each route group behind
