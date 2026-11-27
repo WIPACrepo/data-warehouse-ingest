@@ -38,13 +38,21 @@ impl Run {
     async fn transfer(
         &self,
     ) -> crate::storage::transfer::Result<crate::storage::transfer::TransferResult> {
+        self.transfer_as(None).await
+    }
+
+    /// Transfer as the publish of inbox `inbox_id`.
+    async fn transfer_as(
+        &self,
+        inbox_id: Option<mongodb::bson::oid::ObjectId>,
+    ) -> crate::storage::transfer::Result<crate::storage::transfer::TransferResult> {
         transfer_files(
             &self.inbox,
             &self.warehouse,
             &self.fixture.config,
             2,
             1,
-            AuditContext::new(None, None),
+            AuditContext::new(inbox_id, None),
         )
         .await
     }
@@ -115,6 +123,35 @@ async fn test_rerun_after_stop_during_cleanup() {
     assert!(result.success);
     assert_eq!(result.files_transferred.len(), 2);
     assert_eq!(result.total_bytes, 5);
+    assert!(!r.inbox.exists());
+    assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
+}
+
+/// The marker names the inbox that committed. A rerun of that inbox's
+/// publish completes the cleanup; another inbox finding it (a path reused
+/// after an inbox document was removed) must not delete its own inbox and
+/// report the old data as its result: it fails and leaves everything.
+#[tokio::test]
+async fn test_marker_of_another_inbox_is_not_completed() {
+    use mongodb::bson::oid::ObjectId;
+    let r = Run::new();
+    let committer = ObjectId::new();
+    fs::create_dir_all(&r.warehouse).unwrap();
+    fs::write(r.warehouse.join("old.txt"), "old").unwrap();
+    fs::write(commit_marker_path(&r.warehouse), committer.to_hex()).unwrap();
+
+    let err = r.transfer_as(Some(ObjectId::new())).await.unwrap_err();
+    assert!(err.to_string().contains(&committer.to_hex()), "{err}");
+    assert!(r.inbox.join("a.txt").exists(), "this inbox is untouched");
+    assert!(commit_marker_path(&r.warehouse).exists());
+    assert_eq!(
+        fs::read_to_string(r.warehouse.join("old.txt")).unwrap(),
+        "old"
+    );
+
+    // The committing inbox's own rerun completes it.
+    let result = r.transfer_as(Some(committer)).await.unwrap();
+    assert!(result.success);
     assert!(!r.inbox.exists());
     assert!(r.leftovers().is_empty(), "{:?}", r.leftovers());
 }

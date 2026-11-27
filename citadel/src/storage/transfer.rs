@@ -1486,14 +1486,18 @@ async fn tally_tree(dir: &Path) -> Result<(Vec<FileInfo>, u64)> {
 /// previous one left:
 ///
 /// - temporary directories from before a commit: removed;
-/// - commit marker **and** destination: the previous run committed but did
-///   not finish removing the inbox. Remove the inbox and the marker and
-///   return the committed result (`Some`), without transferring again;
+/// - commit marker **and** destination: a previous run committed. The
+///   marker holds the committing inbox's id (`owner`); if it is ours, that
+///   run did not finish removing the inbox: remove the inbox and the marker
+///   and return the committed result (`Some`), without transferring again.
+///   A marker of another inbox is an error for an operator: completing it
+///   would delete this inbox and report someone else's data as ours;
 /// - commit marker without destination: it stopped before the rename; the
 ///   marker is removed and the transfer runs normally (`None`).
 pub(crate) async fn resume_interrupted_commit(
     inbox_path: &Path,
     warehouse_path: &Path,
+    owner: &str,
 ) -> Result<Option<TransferResult>> {
     remove_stale_temp_dirs(warehouse_path).await;
     let marker = commit_marker_path(warehouse_path);
@@ -1509,6 +1513,15 @@ pub(crate) async fn resume_interrupted_commit(
         return Ok(None);
     }
 
+    let recorded = fs::read_to_string(&marker).await?;
+    if recorded.trim() != owner {
+        return Err(TransferError::StorageError(format!(
+            "{marker:?} belongs to inbox '{}', not this one ('{owner}'): {warehouse_path:?} \
+             was committed by another publish. An operator must check it and remove the \
+             marker",
+            recorded.trim()
+        )));
+    }
     warn!(
         "A previous run committed {:?} but did not finish cleanup; completing it",
         warehouse_path
@@ -1687,8 +1700,14 @@ pub async fn transfer_files_with_metrics(
         };
 
     // Step 1b: Continue from an interrupted run of this transfer.
+    // Who a commit marker belongs to: the inbox being published.
+    let marker_owner = audit_context
+        .inbox_id
+        .map(|id| id.to_hex())
+        .unwrap_or_default();
     if config.inbox.atomic_transfer
-        && let Some(result) = resume_interrupted_commit(inbox_path, &warehouse_canonical).await?
+        && let Some(result) =
+            resume_interrupted_commit(inbox_path, &warehouse_canonical, &marker_owner).await?
     {
         if let Some(p) = progress.as_ref() {
             p.update_phase("committed").await;
@@ -2100,12 +2119,14 @@ pub async fn transfer_files_with_metrics(
                 })?;
             }
             if let Some(marker) = &marker {
-                fs::write(marker, b"").await.map_err(|e| {
-                    TransferError::StorageError(format!(
-                        "Failed to write commit marker {:?}: {}",
-                        marker, e
-                    ))
-                })?;
+                fs::write(marker, marker_owner.as_bytes())
+                    .await
+                    .map_err(|e| {
+                        TransferError::StorageError(format!(
+                            "Failed to write commit marker {:?}: {}",
+                            marker, e
+                        ))
+                    })?;
             }
             fs::rename(&temp, &warehouse_canonical).await.map_err(|e| {
                 TransferError::StorageError(format!(

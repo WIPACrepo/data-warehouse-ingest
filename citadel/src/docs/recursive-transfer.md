@@ -331,8 +331,11 @@ With `atomic_transfer = true` (default):
 0. RESUME    (rerun of an interrupted job)
                 - remove stale {warehouse}.citadel-transfer-* temp dirs
                 - commit marker + warehouse present → the previous run
-                  committed: remove the inbox and the marker, report the
-                  committed files, done (no second copy)
+                  committed. The marker holds the committing inbox's id:
+                  if it is this inbox, remove the inbox and the marker,
+                  report the committed files, done (no second copy); if it
+                  is another inbox's, fail and touch nothing (an operator
+                  must check the destination and remove the marker)
                 - commit marker only → remove it, continue normally
 1. TEMP      {warehouse}.citadel-transfer-{epoch_ms}-{random}   created next
             to the warehouse (same filesystem ⇒ rename is atomic)
@@ -341,6 +344,7 @@ With `atomic_transfer = true` (default):
                 - if the warehouse path exists it must be EMPTY (it is
                   removed) — a non-empty warehouse is rejected, never clobbered
                 - write the commit marker {warehouse}.citadel-commit
+                  (content: the inbox id)
                 - rename(temp → warehouse)
                 - a failed commit removes the temp dir and marker
 4. CLEANUP   remove the inbox, then the commit marker. Never fails the
