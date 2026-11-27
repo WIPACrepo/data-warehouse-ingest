@@ -129,7 +129,19 @@ impl JwtValidator {
                 }
             })?;
 
-        // 9. Record metrics
+        // 9. Only access tokens. Keycloak signs ID and refresh tokens with
+        // the same keys and issuer (ID tokens may carry the same audience)
+        // and marks them with another `typ`.
+        if token_data.claims.extra.get("typ").and_then(|v| v.as_str()) != Some("Bearer") {
+            metrics::TOKEN_VALIDATION_TOTAL
+                .with_label_values(&["not_access_token"])
+                .inc();
+            return Err(AuthError::InvalidToken(
+                "Not an access token (typ must be Bearer)".to_string(),
+            ));
+        }
+
+        // 10. Record metrics
         let duration = Utc::now().signed_duration_since(start).num_milliseconds() as f64 / 1000.0;
         metrics::TOKEN_VALIDATION_DURATION.observe(duration);
         metrics::TOKEN_VALIDATION_TOTAL

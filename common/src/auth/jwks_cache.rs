@@ -268,7 +268,9 @@ impl JwksCache {
         let jwk = jwks
             .keys
             .iter()
-            .find(|k| k.kid.as_deref() == Some(kid))
+            // Only signing keys: a key published for encryption (`use: enc`)
+            // never verifies a token. Keys without `use` are accepted.
+            .find(|k| k.kid.as_deref() == Some(kid) && k.use_.as_deref().is_none_or(|u| u == "sig"))
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
         // Without an `alg`, infer it from the key (it used to default to

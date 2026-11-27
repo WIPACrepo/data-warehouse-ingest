@@ -140,6 +140,7 @@ pub fn test_claims(
     let now = chrono::Utc::now().timestamp();
     json!({
         "sub": "test-subject",
+        "typ": "Bearer",
         "iss": issuer,
         "aud": aud,
         "iat": now,

@@ -263,6 +263,48 @@ mod tests {
         (JwtValidator::new(cache, config.clone()), config)
     }
 
+    /// Only access tokens: Keycloak ID and refresh tokens (same keys,
+    /// issuer and possibly audience) carry another `typ` and are refused,
+    /// as is a token without `typ`.
+    #[tokio::test]
+    async fn test_only_access_tokens_are_accepted() {
+        let server = Server::start(test_signing_jwks()).await;
+        let (validator, config) = validator(&server, &["RS256"]);
+        let token = |typ: Option<&str>| {
+            let mut c = test_claims(&config.issuer(), "svc", "svc", &["read"], 300);
+            match typ {
+                Some(t) => c["typ"] = json!(t),
+                None => {
+                    c.as_object_mut().unwrap().remove("typ");
+                }
+            }
+            sign_test_jwt(&c)
+        };
+        assert!(validator.validate(&token(Some("Bearer"))).await.is_ok());
+        for typ in [Some("ID"), Some("Refresh"), None] {
+            let err = validator.validate(&token(typ)).await.unwrap_err();
+            assert!(
+                matches!(err, crate::auth::AuthError::InvalidToken(_)),
+                "{typ:?}: {err:?}"
+            );
+        }
+    }
+
+    /// A key published for encryption (`use: enc`) never verifies a token.
+    #[tokio::test]
+    async fn test_encryption_keys_are_not_used_for_signatures() {
+        let mut jwks = test_signing_jwks();
+        jwks["keys"][0]["use"] = json!("enc");
+        let server = Server::start(jwks).await;
+        let (validator, config) = validator(&server, &["RS256"]);
+        let token = sign_test_jwt(&test_claims(&config.issuer(), "svc", "svc", &["read"], 300));
+        let err = validator.validate(&token).await.unwrap_err();
+        assert!(
+            matches!(err, crate::auth::AuthError::UnknownKeyId(_)),
+            "{err:?}"
+        );
+    }
+
     /// `nbf` in the future is rejected; in the past, or absent, is fine.
     #[tokio::test]
     async fn test_nbf_is_checked() {
