@@ -86,7 +86,7 @@ filesystem and own their files while the inbox is open.
 any scan, the job takes ownership of the whole inbox for the service
 account (init container, `storage::ownership`). Each directory is chowned
 **and** made `0700` before it is listed (a chown alone keeps group/other
-write bits: REVIEW.md rev. 3, S1), and the walk acts only through
+write bits), and the walk acts only through
 descriptors of already-frozen parents, so a swapped-in symlink cannot
 redirect it. A publish also makes every file `0600`. Once the walk has
 reached an entry the user can no longer add, remove, rename or rewrite
@@ -180,6 +180,15 @@ untouched); an existing *empty* directory is removed and replaced.
 | Bounded error collection + coordinated cancellation | `TransferContext`, `CancellationToken` |
 | Security audit events (every violation, incl. on failure) | `SecurityAuditEvent`, `TransferError::TransferFailed` |
 | Metrics without paths (privacy) | `CitadelMetrics` |
+
+## Job Pod Credentials
+
+Job pods process untrusted user content, so they get as little as possible:
+
+| Credential | Job pod has it? | Notes |
+|------------|-----------------|-------|
+| MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response (architecture decision 13). Previously the full URI, credentials included, was a plain pod env var |
+| Callback secret | Yes (Secret volume) | Shared by all jobs, not bound to one job |
 
 ## Inbox Take-Over (DESIGN_GOALS F11)
 

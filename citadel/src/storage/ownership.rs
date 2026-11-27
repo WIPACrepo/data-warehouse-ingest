@@ -42,7 +42,7 @@
 //! so a directory the user had made `0777` would stay writable for them,
 //! and they could swap a sub-directory for a symlink between the check and
 //! the listing. The root init container would then walk (and, in delete
-//! mode, chown) another user's inbox (REVIEW.md rev. 3, S1). That is why
+//! mode, chown) another user's inbox. That is why
 //! the mode is fixed in the same step, which needs `CAP_FOWNER`.
 //!
 //! The inbox itself is handled by path (`AT_FDCWD`); the inbox base is not
@@ -87,7 +87,7 @@
 //!   path-based tools that follow (transfer, `remove_dir_all`) have similar
 //!   limits from `PATH_MAX`.
 //! - A file descriptor the user opened for writing **before** the take-over
-//!   survives it (REVIEW.md rev. 3, S6).
+//!   survives it.
 //! - Only the classic mode bits are fixed. On POSIX ACLs, `chmod 0700` sets
 //!   the mask to `---`, which disables every named user/group entry; other
 //!   ACL models (NFSv4) are not handled.
@@ -409,7 +409,7 @@ pub fn take_ownership(
 /// The order matters: once the directory is service-owned **and** `0700`,
 /// the user can neither change its mode back nor add, remove or rename
 /// entries in it, so the names listed afterwards stay put. A chown alone is
-/// not enough: it keeps group/other write bits (REVIEW.md rev. 3, S1).
+/// not enough: it keeps group/other write bits.
 /// Changing the mode before opening also lets the walk enter a directory
 /// the user made `0000` without relying on `CAP_DAC_READ_SEARCH`.
 fn take_dir(

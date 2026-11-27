@@ -117,25 +117,10 @@ impl MockExecutor {
                 self.config.transfer_chunk_size_mb.to_string(),
             ),
             (
-                "CITADEL_JOB_METADATA_POLL_INTERVAL_SECS".to_string(),
-                self.config.job_metadata_poll_interval_secs.to_string(),
-            ),
-            (
                 "CITADEL_PROGRESS_UPDATE_INTERVAL_SECS".to_string(),
                 self.config.progress_update_interval_secs.to_string(),
             ),
-            (
-                "CITADEL_MONGODB_URI".to_string(),
-                self.config.mongodb_uri.clone(),
-            ),
-            (
-                "CITADEL_MONGODB_DATABASE".to_string(),
-                self.config.mongodb_database.clone(),
-            ),
-            (
-                "CITADEL_MONGODB_INBOX_COLLECTION".to_string(),
-                self.config.mongodb_inbox_collection.clone(),
-            ),
+            // No MongoDB settings (architecture decision 13), as in a pod.
         ];
 
         // Add callback secret if file exists
@@ -398,17 +383,9 @@ mod tests {
             env_map.get("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS"),
             Some(&"30".to_string())
         );
-        assert_eq!(
-            env_map.get("CITADEL_MONGODB_URI"),
-            Some(&"mongodb://localhost:27017".to_string())
-        );
-        assert_eq!(
-            env_map.get("CITADEL_MONGODB_DATABASE"),
-            Some(&"data_warehouse".to_string())
-        );
-        assert_eq!(
-            env_map.get("CITADEL_MONGODB_INBOX_COLLECTION"),
-            Some(&"inboxes".to_string())
+        assert!(
+            !env_map.keys().any(|k| k.contains("MONGODB")),
+            "no MongoDB settings for the job: {env_map:?}"
         );
     }
 

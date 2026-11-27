@@ -444,7 +444,19 @@ Authenticated exactly like the job callback (admin JWT, or `X-Callback-Secret` +
 
 Field semantics: `transferred_bytes` is **bytes processed** by the job's operation — bytes copied for a publish job, bytes removed for a delete job (the wire name is kept for worker compatibility). Each send attempt (up to 3, backoff 1 s / 2 s) carries a fresh `timestamp` + `nonce`.
 
-**Behavior:** validates the callback credentials, loads the job, stores the counts as the job's `progress` (only while it is still in progress; this write is not version-checked and does not bump `version`, since no other write touches `progress`), and forwards the counts to Barbican for the matching job type: publish → `publish/progress` (`transferred_bytes`); delete → `delete/progress` with `transferred_bytes` sent as **`deleted_bytes`** (plus `total_bytes`, `phase`). Note: `citadel-job`'s `execute_delete` does not currently report progress, so delete jobs only reach Barbican's `delete/start` and terminal transitions in practice. Forwarding is **best-effort** — failures are logged (and metered by the Barbican client) but the handler still returns `200 {"acknowledged": true}` so a Barbican outage never disturbs the transfer.
+**Behavior:** validates the callback credentials, loads the job, stores the counts as the job's `progress` (only while it is still in progress; this write is not version-checked and does not bump `version`, since no other write touches `progress`), and forwards the counts to Barbican for the matching job type: publish → `publish/progress` (`transferred_bytes`); delete → `delete/progress` with `transferred_bytes` sent as **`deleted_bytes`** (plus `total_bytes`, `phase`). Note: `citadel-job`'s `execute_delete` does not currently report progress, so delete jobs only reach Barbican's `delete/start` and terminal transitions in practice. Forwarding is **best-effort** — failures are logged (and metered by the Barbican client) but the handler still returns `200` so a Barbican outage never disturbs the transfer.
+
+**Response** (`JobProgressResponse`, also deserialized by `citadel-job`):
+
+```json
+{ "acknowledged": true, "stop": false }
+```
+
+```json
+{ "acknowledged": true, "stop": true, "stop_reason": "inbox status changed to Failed during publish" }
+```
+
+For a publish job, Citadel re-reads the inbox and sets `stop: true` only when it is confirmed to be no longer `publishing` ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)); `citadel-job` then cancels its transfer. A missing inbox or a read error does not stop the job. Delete jobs always get `stop: false`. This replaces the job pod's own MongoDB poll, so job pods hold no database credential. `stop` defaults to `false` when absent.
 
 ---
 

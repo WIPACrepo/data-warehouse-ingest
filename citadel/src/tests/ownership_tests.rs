@@ -204,7 +204,7 @@ fn delete_fixes_directories_only() {
     assert_eq!(mode(&inbox.join("a.txt")), 0o444);
 }
 
-/// REVIEW.md rev. 3, S1: a directory the user made world-writable must not
+/// Architecture decision 23: a directory the user made world-writable must not
 /// stay writable for them after the take-over. Run as root, with the inbox
 /// owned by an unprivileged "user" who then tries to add an entry; skipped
 /// otherwise (an unprivileged test cannot change owners or act as another
@@ -250,7 +250,7 @@ fn world_writable_directory_is_frozen() {
     assert!(!inbox.join("sub/planted").exists());
 }
 
-/// REVIEW.md rev. 3, S1: a symlink to a directory is never walked, not even
+/// Architecture decision 23: a symlink to a directory is never walked, not even
 /// in delete mode (which chowns every directory it reaches).
 #[test]
 fn symlinked_directory_is_not_walked() {

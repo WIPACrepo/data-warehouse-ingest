@@ -165,30 +165,13 @@ impl KubernetesExecutor {
                 value_from: None,
             },
             EnvVar {
-                name: "CITADEL_JOB_METADATA_POLL_INTERVAL_SECS".to_string(),
-                value: Some(config.job_metadata_poll_interval_secs.to_string()),
-                value_from: None,
-            },
-            EnvVar {
                 name: "CITADEL_PROGRESS_UPDATE_INTERVAL_SECS".to_string(),
                 value: Some(config.progress_update_interval_secs.to_string()),
                 value_from: None,
             },
-            EnvVar {
-                name: "CITADEL_MONGODB_URI".to_string(),
-                value: Some(config.mongodb_uri.clone()),
-                value_from: None,
-            },
-            EnvVar {
-                name: "CITADEL_MONGODB_DATABASE".to_string(),
-                value: Some(config.mongodb_database.clone()),
-                value_from: None,
-            },
-            EnvVar {
-                name: "CITADEL_MONGODB_INBOX_COLLECTION".to_string(),
-                value: Some(config.mongodb_inbox_collection.clone()),
-                value_from: None,
-            },
+            // No MongoDB settings: the job has no database access; Citadel
+            // decides the bail-out in its progress response (architecture
+            // decision 13).
         ];
         // INBOX_PATH / WAREHOUSE_PATH are Citadel's own paths; the shared
         // volumes are mounted at the same paths below (B5/B12).
@@ -484,7 +467,7 @@ fn ownership_report_path() -> String {
 ///
 /// It is the job's only privileged step: uid 0 with just `CHOWN` (change
 /// owners), `FOWNER` (set `0700`/`0600` on what it just gave the service
-/// account, before listing it: REVIEW.md rev. 3, S1) and `DAC_READ_SEARCH`
+/// account, before listing it: architecture decision 23) and `DAC_READ_SEARCH`
 /// (list the user's `0700` directories; read only, it grants no write
 /// access). No privilege escalation, read-only
 /// root filesystem, no callback secret, no MongoDB settings: it only sees
@@ -652,7 +635,6 @@ mod tests {
             transfer_parallelism: 4,
             transfer_chunk_size_mb: 16,
             job_max_duration_secs: 86400,
-            job_metadata_poll_interval_secs: 15,
             queue_publish_cpu_limit: "2".to_string(),
             queue_publish_memory_limit: "4Gi".to_string(),
             queue_delete_cpu_limit: "1".to_string(),
@@ -702,9 +684,9 @@ mod tests {
                     assert_eq!(sec.read_only_root_filesystem, Some(true));
                 }
 
-                // P4.1: the new job knobs (progress cadence + shared Mongo)
-                // are forwarded to citadel-job so the metadata bail-out poll
-                // and progress reporting work in-cluster.
+                // P4.1: the progress cadence is forwarded to citadel-job.
+                // S2: no MongoDB setting reaches the job pod (the bail-out
+                // decision comes back in the progress response).
                 let env = containers[0]
                     .env
                     .clone()
@@ -719,19 +701,9 @@ mod tests {
                         .map(String::as_str),
                     Some("30")
                 );
-                assert_eq!(
-                    env_map.get("CITADEL_MONGODB_URI").map(String::as_str),
-                    Some("mongodb://localhost:27017")
-                );
-                assert_eq!(
-                    env_map.get("CITADEL_MONGODB_DATABASE").map(String::as_str),
-                    Some("data_warehouse")
-                );
-                assert_eq!(
-                    env_map
-                        .get("CITADEL_MONGODB_INBOX_COLLECTION")
-                        .map(String::as_str),
-                    Some("inboxes")
+                assert!(
+                    !env_map.keys().any(|k| k.contains("MONGODB")),
+                    "no MongoDB settings in the job pod: {env_map:?}"
                 );
             }
         }
@@ -754,7 +726,6 @@ mod namespace_tests {
             transfer_parallelism: 4,
             transfer_chunk_size_mb: 16,
             job_max_duration_secs: 86400,
-            job_metadata_poll_interval_secs: 15,
             queue_publish_cpu_limit: "2".to_string(),
             queue_publish_memory_limit: "4Gi".to_string(),
             queue_delete_cpu_limit: "1".to_string(),

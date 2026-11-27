@@ -216,7 +216,7 @@ citadel/src/
 │   ├── mod.rs           # Module exports
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo, ExecutorJobState, Job
 │   ├── finish.rs        # finish_job: the one path that ends a job (callback, poller); storage evidence
-│   ├── metadata_poll.rs # citadel-job bail-out poll: observe inbox status, decide continue/warn/cancel
+│   ├── metadata_poll.rs # publish bail-out: observe inbox status, decide continue/warn/cancel (run by the progress handler)
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait (submit/cancel/status); job_path_env (INBOX_PATH/WAREHOUSE_PATH, decision 14)
 │       ├── kubernetes.rs# KubernetesExecutor: K8s Job spec (PVCs at Citadel's base paths) + submit/cancel/status
@@ -467,7 +467,9 @@ Update job: Completed / Failed / TimedOut
 
 ### 13. The Metadata Poll Cancels Only on a Confirmed Status Change
 
-**Decision**: During a publish, `citadel-job` re-reads its inbox every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` (first read one interval after the start) and cancels the transfer **only** when the inbox exists and is no longer `publishing`. Not found and read errors log a warning and the transfer continues. `INBOX_ID` is parsed as an `ObjectId` when the job starts (a bad id is a startup error), and the collection is `CITADEL_MONGODB_INBOX_COLLECTION`. Logic: `jobs/metadata_poll.rs` (`observe` + pure `decide`).
+**Decision**: During a publish, the inbox is re-read on every progress report (`CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`, first one interval after the start) and the transfer is cancelled **only** when the inbox exists and is no longer `publishing`. Not found and read errors log a warning and the transfer continues. The inbox id is an `ObjectId`, and the collection is `CITADEL_MONGODB_INBOX_COLLECTION`. Logic: `jobs/metadata_poll.rs` (`observe` + pure `decide`).
+
+**Revision (job pods without database access)**: the poll used to run **in the job pod**, which therefore got Citadel's MongoDB URI, credentials included, as a plain pod environment variable (readable by anyone who can read the Job or Pod objects). With it, a compromised job pod could write `jobs` and `callback_nonces` and settle any job without the callback secret. Now **Citadel** runs the check in `POST /api/v1/job/progress` and answers `{"acknowledged": true, "stop": true, "stop_reason": "..."}`; the job cancels its transfer on `stop`. Job pods hold no database credential, and Citadel's HTTP API is their only coordination channel (D9). The separate `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` is removed: the check runs at the progress cadence (default 30 s instead of 15 s), and a job that cannot reach Citadel keeps transferring, as it did when MongoDB was unreachable. Alternative considered: a dedicated read-only MongoDB user via `secretKeyRef`. Rejected: it still puts a database credential into every pod that processes untrusted content, plus a second user to manage.
 
 **Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds (REVIEW.md rev. 2, B4). The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
 
@@ -630,7 +632,7 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
   the normal callback; a failing init container would only show up as a
   failed pod.
 
-**Revision (REVIEW.md rev. 3, S1)**: the first version only chowned
+**Revision (mode bits and descriptor walk)**: the first version only chowned
 (path-based `lchown`, `read_dir`) and left modes to the main container.
 A chown keeps the mode bits, so a directory the user had made `0777` stayed
 writable for them: they could still add files to a "frozen" tree, and

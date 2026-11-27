@@ -10,6 +10,13 @@
 //! Progress reporting is **best-effort**: failures are logged (and, for
 //! Barbican, metered by the client) but never fail the callback or the
 //! transfer.
+//!
+//! The response also carries the **bail-out decision** for a publish
+//! (`stop`, `stop_reason`): Citadel re-reads the inbox and asks the job to
+//! stop when it is confirmed to be no longer `publishing`
+//! ([`crate::jobs::metadata_poll`]). Job pods therefore need no MongoDB
+//! access (architecture decision 13). The decision does not depend on whether
+//! forwarding to Barbican worked.
 
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
@@ -52,9 +59,37 @@ pub struct JobProgressRequest {
     pub phase: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Response to a progress report. `citadel-job` deserializes it too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobProgressResponse {
     pub acknowledged: bool,
+    /// The job should stop its transfer (publish only: the inbox is no
+    /// longer `publishing`).
+    #[serde(default)]
+    pub stop: bool,
+    /// Why, when `stop` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+}
+
+impl JobProgressResponse {
+    /// Acknowledged; keep going.
+    pub fn proceed() -> Self {
+        Self {
+            acknowledged: true,
+            stop: false,
+            stop_reason: None,
+        }
+    }
+
+    /// Acknowledged; stop the transfer for `reason`.
+    pub fn stop(reason: impl Into<String>) -> Self {
+        Self {
+            acknowledged: true,
+            stop: true,
+            stop_reason: Some(reason.into()),
+        }
+    }
 }
 
 /// Handle a progress report, forwarding to Barbican for the matching job type.
@@ -93,6 +128,13 @@ pub async fn job_progress(
         }
     };
 
+    let response = match &job.job_type {
+        JobType::PublishInbox { inbox_id, .. } => {
+            publish_decision(&app_state, &request.job_id, inbox_id).await
+        }
+        JobType::DeleteInbox { .. } => JobProgressResponse::proceed(),
+    };
+
     match forward_result {
         Ok(_) => {
             info!(
@@ -115,10 +157,36 @@ pub async fn job_progress(
         }
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(JobProgressResponse { acknowledged: true }),
-    ))
+    Ok((StatusCode::OK, Json(response)))
+}
+
+/// Whether a publish job should go on: re-read its inbox and apply
+/// [`metadata_poll::decide`](crate::jobs::metadata_poll::decide). Only a
+/// confirmed status other than `publishing` stops it; a missing inbox or a
+/// read error is logged here and the job continues.
+async fn publish_decision(
+    app_state: &AppState,
+    job_id: &str,
+    inbox_id: &ObjectId,
+) -> JobProgressResponse {
+    use crate::jobs::metadata_poll::{PollDecision, decide, observe};
+    let coll = crate::db::inboxes_collection(&app_state.db_client, &app_state.config);
+    match decide(observe(&coll, inbox_id).await) {
+        PollDecision::Continue => JobProgressResponse::proceed(),
+        PollDecision::Warn(msg) => {
+            tracing::warn!("Job {} (inbox {}): {}", job_id, inbox_id, msg);
+            JobProgressResponse::proceed()
+        }
+        PollDecision::Cancel(status) => {
+            tracing::warn!(
+                "Job {}: inbox {} is {:?}, no longer publishing; telling the job to stop",
+                job_id,
+                inbox_id,
+                status
+            );
+            JobProgressResponse::stop(format!("inbox status changed to {status:?} during publish"))
+        }
+    }
 }
 
 /// Store the latest progress on the job (B24: `JobDB.progress` was never

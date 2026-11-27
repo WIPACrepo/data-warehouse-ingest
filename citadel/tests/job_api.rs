@@ -15,7 +15,7 @@ use mongodb::bson::{doc, oid::ObjectId};
 
 use citadel::error::AppError;
 use citadel::handlers::get_job::get_job;
-use citadel::handlers::job_progress::{JobProgressRequest, job_progress};
+use citadel::handlers::job_progress::{JobProgressRequest, JobProgressResponse, job_progress};
 use citadel::handlers::list_jobs::{JOB_STATUSES, ListJobsParams, list_jobs};
 use citadel::jobs::executor::MockExecutor;
 use citadel::jobs::types::{JobStatus, JobType};
@@ -93,7 +93,11 @@ async fn test_list_jobs_rejects_unknown_status() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-async fn report(state: &citadel::AppState, job_id: &str, processed_files: u64) {
+async fn report(
+    state: &citadel::AppState,
+    job_id: &str,
+    processed_files: u64,
+) -> JobProgressResponse {
     let request: JobProgressRequest = serde_json::from_value(serde_json::json!({
         "job_id": job_id,
         "phase": "transferring",
@@ -103,7 +107,7 @@ async fn report(state: &citadel::AppState, job_id: &str, processed_files: u64) {
         "transferred_bytes": processed_files * 100,
     }))
     .unwrap();
-    let (status, _) = job_progress(
+    let (status, Json(answer)) = job_progress(
         State(state.clone()),
         Extension(JobCaller::Admin {
             subject: "tester".into(),
@@ -114,6 +118,68 @@ async fn report(state: &citadel::AppState, job_id: &str, processed_files: u64) {
     .await
     .unwrap();
     assert_eq!(status, axum::http::StatusCode::OK);
+    answer
+}
+
+/// Architecture decision 13: the bail-out decision comes back in the progress
+/// response (the job pod has no MongoDB access). Only a confirmed status
+/// other than `publishing` stops a publish; a missing inbox does not; a
+/// delete job is never stopped this way.
+#[tokio::test]
+async fn test_progress_response_carries_bail_out() {
+    use common::InboxStatus;
+    let (client, config) = fresh_db("citadel_jobapi").await;
+    let state = support::app_state(
+        &config,
+        &client,
+        Arc::new(RecordingTransitioner::default()),
+        Arc::new(MockExecutor::new(config.clone())),
+    );
+    let jobs = citadel::db::jobs_collection(&client, &config);
+    let inboxes = citadel::db::inboxes_collection(&client, &config);
+
+    // Inbox missing: keep going (most likely a configuration mistake).
+    let publish = job(JobStatus::Running);
+    jobs.insert_one(&publish).await.unwrap();
+    assert_eq!(
+        report(&state, &publish.job_id, 1).await,
+        JobProgressResponse::proceed()
+    );
+
+    // Inbox publishing: keep going.
+    let mut inbox =
+        common::test_utils::create_test_inbox_with_status("s2", 1, InboxStatus::Publishing);
+    inbox.id = Some(publish.inbox_id);
+    inboxes.insert_one(&inbox).await.unwrap();
+    assert_eq!(
+        report(&state, &publish.job_id, 2).await,
+        JobProgressResponse::proceed()
+    );
+
+    // Inbox left `publishing`: stop.
+    inboxes
+        .update_one(
+            doc! { "_id": publish.inbox_id },
+            doc! { "$set": { "status": "failed" } },
+        )
+        .await
+        .unwrap();
+    let answer = report(&state, &publish.job_id, 3).await;
+    assert!(answer.stop, "{answer:?}");
+    assert!(answer.stop_reason.unwrap().contains("Failed"));
+
+    // A delete job is not stopped by the inbox status.
+    let mut delete = job(JobStatus::Running);
+    delete.job_type = JobType::DeleteInbox {
+        inbox_id: publish.inbox_id,
+        owner_uid: Some(5000),
+    };
+    jobs.insert_one(&delete).await.unwrap();
+    assert_eq!(
+        report(&state, &delete.job_id, 1).await,
+        JobProgressResponse::proceed()
+    );
+    client.database(&config.mongodb_database).drop().await.ok();
 }
 
 /// Progress is stored on a running job (it was never written), and a late

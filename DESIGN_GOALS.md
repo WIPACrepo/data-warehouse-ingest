@@ -31,7 +31,7 @@ does not own the upload mechanism, the file catalog, or the archive.
 |-----------|----------------|----------|
 | **Barbican** | User-facing API; owns inbox **metadata** and the inbox state machine | Users (JWT), Citadel, MongoDB |
 | **Citadel** | Backend; owns the **protected area**, inbox directories and **jobs**; starts and settles every operation | Barbican (internal routes), Kubernetes, MongoDB, catalog/LTA |
-| **`citadel-job`** | One-shot worker (a Kubernetes Job per operation) that performs a publish transfer or a delete | Citadel (callback, progress), MongoDB (read-only metadata poll), shared storage |
+| **`citadel-job`** | One-shot worker (a Kubernetes Job per operation) that performs a publish transfer or a delete | Citadel (callback, progress; the progress response carries the bail-out decision), shared storage. No database access |
 | **`common`** | Shared models, Barbican↔Citadel wire types, auth, config and infrastructure helpers | — |
 | **`e2e`** | Test-only crate running both services together | — |
 

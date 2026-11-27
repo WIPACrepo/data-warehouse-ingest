@@ -1801,16 +1801,6 @@ mod config_tests {
     }
 
     #[test]
-    fn test_job_status_poll_interval_is_distinct_from_metadata_interval() {
-        let c = CitadelConfig::default();
-        assert_eq!(c.job_metadata_poll_interval_secs, 15);
-        assert_ne!(
-            c.job_status_poll_interval_secs,
-            c.job_metadata_poll_interval_secs
-        );
-    }
-
-    #[test]
     fn test_parse_job_status_poll_interval() {
         assert_eq!(parse_job_status_poll_interval("45").unwrap(), 45);
         assert_eq!(parse_job_status_poll_interval(" 5 ").unwrap(), 5);

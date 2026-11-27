@@ -1,10 +1,20 @@
-//! Metadata bail-out poll for `citadel-job` publish transfers (REVIEW.md
-//! rev. 2, B4).
+//! Metadata bail-out check for publish transfers (REVIEW.md rev. 2, B4).
 //!
-//! While a publish runs, the job pod re-reads its inbox from the shared
-//! MongoDB collection every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` and
-//! stops the transfer if the inbox has left `publishing` (for example, an
-//! operator marked it failed).
+//! While a publish runs, `citadel-job` reports progress to Citadel every
+//! `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` (`POST /api/v1/job/progress`).
+//! For each report, **Citadel** re-reads the inbox from the shared MongoDB
+//! collection and tells the job to stop (`stop: true` in the response) if
+//! the inbox has left `publishing` (for example, an operator marked it
+//! failed).
+//!
+//! # Why Citadel and not the job
+//!
+//! The job pod used to run this poll itself, with Citadel's MongoDB URI
+//! (credentials included) in its plain pod environment. A compromised job
+//! pod could then write `jobs` and `callback_nonces` directly and bypass
+//! callback authentication. Job pods process
+//! untrusted content, so they now hold no database credential: Citadel's
+//! HTTP API is their only coordination channel (D9).
 //!
 //! # Why "not found" does not cancel
 //!
@@ -54,7 +64,7 @@ pub fn decide(observation: PollObservation) -> PollDecision {
         PollObservation::NotFound => PollDecision::Warn(
             "inbox not found in the metadata collection; check \
              CITADEL_MONGODB_DATABASE / CITADEL_MONGODB_INBOX_COLLECTION. \
-             Continuing the transfer"
+             The job continues"
                 .to_string(),
         ),
         PollObservation::Error(e) => {

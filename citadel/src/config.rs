@@ -204,9 +204,6 @@ pub struct CitadelConfig {
     pub request_timeout_secs: u64,
 
     // Polling intervals
-    /// Worker-side: how often `citadel-job` re-reads the inbox document to
-    /// bail out of a cancelled/deleted inbox (passed to the job pod).
-    pub job_metadata_poll_interval_secs: u64,
     /// Service-side: cadence of the background K8s job-status poller
     /// (`polling/job_status.rs`). `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`.
     pub job_status_poll_interval_secs: u64,
@@ -273,7 +270,6 @@ impl Default for CitadelConfig {
             barbican_api_timeout_secs: 5,
             barbican_breaker_threshold: 5,
             request_timeout_secs: 25,
-            job_metadata_poll_interval_secs: 15,
             job_status_poll_interval_secs: 30,
             job_cancel_grace_secs: 60,
             progress_update_interval_secs: 30,
@@ -424,12 +420,6 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_REQUEST_TIMEOUT_SECS") {
             config.request_timeout_secs =
                 parse_positive_secs("CITADEL_REQUEST_TIMEOUT_SECS", &val)?;
-        }
-        if let Ok(val) = std::env::var("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS") {
-            // Zero is rejected here as in `citadel-job` (B19); it used to pass
-            // Citadel and then fail every job at startup.
-            config.job_metadata_poll_interval_secs =
-                parse_positive_secs("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_JOB_STATUS_POLL_INTERVAL_SECS") {
             config.job_status_poll_interval_secs = parse_job_status_poll_interval(&val)?;

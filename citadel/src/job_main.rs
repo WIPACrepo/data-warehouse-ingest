@@ -19,12 +19,9 @@
 //! - `CITADEL_CALLBACK_SECRET_FILE` - /etc/citadel/secrets/callback-secret
 //! - `CITADEL_TRANSFER_PARALLELISM` - 4
 //! - `CITADEL_TRANSFER_CHUNK_SIZE_MB` - 16
-//! - `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` - 15
-//! - `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` - 30
+//! - `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` - 30 (progress reports, which
+//!   also carry Citadel's bail-out decision)
 //! - `CITADEL_PROTECTED_BASE_PATH` - warehouse validation base (from CitadelConfig)
-//! - `CITADEL_MONGODB_URI` / `CITADEL_MONGODB_DATABASE` /
-//!   `CITADEL_MONGODB_INBOX_COLLECTION` (default `inboxes`) - shared Mongo
-//!   (for the metadata bail-out poll)
 //! - `CITADEL_INBOX_*` - inbox security settings (see citadel/src/docs/configuration.md)
 //!
 //! Inbox ownership (DESIGN_GOALS F11):
@@ -43,20 +40,22 @@
 //! report); the main run reads the report first and fails the job with its
 //! code if the take-over failed.
 //!
-//! # Progress / metadata polling (P4.1)
+//! # Progress and bail-out (P4.1)
 //!
-//! While a publish transfer runs, `citadel-job` polls the shared MongoDB
-//! inbox collection every `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`, starting
-//! one interval after the transfer starts:
-//! - **Bail-out**: if the inbox is no longer `publishing`, the transfer is
-//!   cancelled via a `CancellationToken` (surfaced as `MetadataChanged`).
-//!   Not found or a read error only logs a warning
-//!   (`citadel::jobs::metadata_poll`, REVIEW.md rev. 2 B4).
-//! - **Progress**: every `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` the current
-//!   `ProgressTracker` snapshot is POSTed to Citadel's
-//!   `POST /api/v1/job/progress` (X-Callback-Secret auth), which forwards it
-//!   to Barbican. Progress-report failures are logged + retried with bounded
-//!   backoff and never fail the transfer.
+//! While a publish transfer runs, every
+//! `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` (first one interval after the
+//! start) the current `ProgressTracker` snapshot is POSTed to Citadel's
+//! `POST /api/v1/job/progress` (X-Callback-Secret auth), which forwards it
+//! to Barbican.
+//! - **Bail-out**: the response says whether to stop (`stop: true` when
+//!   Citadel confirmed the inbox is no longer `publishing`,
+//!   `citadel::jobs::metadata_poll`, REVIEW.md rev. 2 B4). The transfer is
+//!   then cancelled via a `CancellationToken`.
+//! - The job has **no MongoDB access** (architecture decision 13): Citadel's
+//!   HTTP API is its only coordination channel.
+//! - Progress-report failures are logged + retried with bounded backoff and
+//!   never fail the transfer; while Citadel is unreachable the job keeps
+//!   transferring.
 
 use std::env;
 use std::path::PathBuf;
@@ -65,7 +64,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use citadel::config::InboxOwnership;
-use citadel::jobs::metadata_poll::{self, PollDecision};
+use citadel::handlers::job_progress::JobProgressResponse;
 use citadel::jobs::types::WorkerFailure;
 use citadel::storage::ownership::{self, OwnershipMode, OwnershipReport, OwnershipSpec};
 use mongodb::bson::oid::ObjectId;
@@ -87,9 +86,6 @@ pub enum JobError {
 
     #[error("Callback failed: {0}")]
     CallbackFailed(String),
-
-    #[error("Metadata poll detected state change: {0}")]
-    MetadataChanged(String),
 
     #[error("IO error: {0}")]
     IoError(#[from] std::io::Error),
@@ -138,11 +134,7 @@ pub struct JobConfig {
     pub callback_secret_file: PathBuf,
     pub transfer_parallelism: usize,
     pub transfer_chunk_size_mb: usize,
-    pub metadata_poll_interval_secs: u64,
     pub progress_update_interval_secs: u64,
-    pub mongodb_uri: String,
-    pub mongodb_database: String,
-    pub mongodb_inbox_collection: String,
     /// The take-ownership check (DESIGN_GOALS F11); `None` when
     /// `CITADEL_INBOX_OWNERSHIP=off`.
     pub ownership: Option<OwnershipCheck>,
@@ -230,21 +222,7 @@ impl JobConfig {
                 .unwrap_or_else(|| PathBuf::from("/etc/citadel/secrets/callback-secret")),
             transfer_parallelism: positive("CITADEL_TRANSFER_PARALLELISM", 4)? as usize,
             transfer_chunk_size_mb: positive("CITADEL_TRANSFER_CHUNK_SIZE_MB", 16)? as usize,
-            metadata_poll_interval_secs: positive("CITADEL_JOB_METADATA_POLL_INTERVAL_SECS", 15)?,
             progress_update_interval_secs: positive("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS", 30)?,
-            mongodb_uri: lookup("CITADEL_MONGODB_URI")
-                .unwrap_or_else(|| "mongodb://localhost:27017".to_string()),
-            mongodb_database: lookup("CITADEL_MONGODB_DATABASE")
-                .unwrap_or_else(|| "data_warehouse".to_string()),
-            mongodb_inbox_collection: match lookup("CITADEL_MONGODB_INBOX_COLLECTION") {
-                None => citadel::db::COLLECTION_INBOXES.to_string(),
-                Some(v) if v.trim().is_empty() => {
-                    return Err(JobError::ConfigError(
-                        "CITADEL_MONGODB_INBOX_COLLECTION must not be empty".to_string(),
-                    ));
-                }
-                Some(v) => v,
-            },
             ownership: {
                 let testing = common::config::is_testing_mode(&lookup);
                 let mode = match lookup("CITADEL_INBOX_OWNERSHIP") {
@@ -289,11 +267,7 @@ mod tests {
             callback_secret_file: PathBuf::from("/tmp/secret"),
             transfer_parallelism: 4,
             transfer_chunk_size_mb: 16,
-            metadata_poll_interval_secs: 15,
             progress_update_interval_secs: 30,
-            mongodb_uri: "mongodb://localhost:27017".to_string(),
-            mongodb_database: "data_warehouse".to_string(),
-            mongodb_inbox_collection: "inboxes".to_string(),
             ownership: None,
         }
     }
@@ -358,7 +332,6 @@ mod tests {
         let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
         assert_eq!(c.transfer_parallelism, 4);
         assert_eq!(c.transfer_chunk_size_mb, 16);
-        assert_eq!(c.metadata_poll_interval_secs, 15);
         assert_eq!(c.progress_update_interval_secs, 30);
     }
 
@@ -368,7 +341,6 @@ mod tests {
         for var in [
             "CITADEL_TRANSFER_PARALLELISM",
             "CITADEL_TRANSFER_CHUNK_SIZE_MB",
-            "CITADEL_JOB_METADATA_POLL_INTERVAL_SECS",
             "CITADEL_PROGRESS_UPDATE_INTERVAL_SECS",
         ] {
             for bad in ["abc", "0", "-3"] {
@@ -387,8 +359,30 @@ mod tests {
         assert!(err.to_string().contains("INBOX_PATH"), "{err}");
     }
 
-    /// B4: the id is parsed once at startup, so a bad id fails loudly instead
-    /// of making every metadata poll miss.
+    /// S2: the bail-out decision comes from Citadel's progress response.
+    /// Only an explicit `stop` stops; no answer or `stop: false` carries on.
+    #[test]
+    fn test_bail_out_reason() {
+        use citadel::handlers::job_progress::JobProgressResponse;
+        assert_eq!(bail_out_reason(None), None);
+        assert_eq!(bail_out_reason(Some(JobProgressResponse::proceed())), None);
+        assert_eq!(
+            bail_out_reason(Some(JobProgressResponse::stop("inbox failed"))),
+            Some("inbox failed".to_string())
+        );
+        // Older/partial answers: `stop` defaults to false.
+        let answer: JobProgressResponse =
+            serde_json::from_str(r#"{"acknowledged": true}"#).unwrap();
+        assert_eq!(bail_out_reason(Some(answer)), None);
+        let answer: JobProgressResponse =
+            serde_json::from_str(r#"{"acknowledged": true, "stop": true}"#).unwrap();
+        assert_eq!(
+            bail_out_reason(Some(answer)).as_deref(),
+            Some("no reason given")
+        );
+    }
+
+    /// B4: the id is parsed once at startup, so a bad id fails loudly.
     #[test]
     fn test_job_config_parses_inbox_id_as_object_id() {
         let vars = job_vars(&[("INBOX_ID", "65a1b2c3d4e5f6a7b8c9d0e1")]);
@@ -400,24 +394,6 @@ mod tests {
             let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
             assert!(err.to_string().contains("INBOX_ID"), "{bad}: {err}");
         }
-    }
-
-    #[test]
-    fn test_job_config_inbox_collection() {
-        let vars = job_vars(&[]);
-        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
-        assert_eq!(c.mongodb_inbox_collection, "inboxes");
-
-        let vars = job_vars(&[("CITADEL_MONGODB_INBOX_COLLECTION", "inbox_v2")]);
-        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
-        assert_eq!(c.mongodb_inbox_collection, "inbox_v2");
-
-        let vars = job_vars(&[("CITADEL_MONGODB_INBOX_COLLECTION", " ")]);
-        let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
-        assert!(
-            err.to_string().contains("CITADEL_MONGODB_INBOX_COLLECTION"),
-            "{err}"
-        );
     }
 
     /// B12: WAREHOUSE_PATH is required for publish and optional for delete
@@ -888,10 +864,14 @@ fn progress_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(2_u64.pow(attempt.saturating_sub(1)))
 }
 
-/// POST a progress snapshot to Citadel with bounded retry + backoff.
-/// Never fails the transfer: after the final attempt the error is logged and
-/// the function returns. Each attempt carries a fresh timestamp and nonce.
-async fn send_progress(config: &JobConfig, progress: &citadel::jobs::types::JobProgress) {
+/// POST a progress snapshot to Citadel with bounded retry + backoff, and
+/// return Citadel's answer (`None` if no attempt got one). Never fails the
+/// transfer: after the final attempt the error is logged and the function
+/// returns. Each attempt carries a fresh timestamp and nonce.
+async fn send_progress(
+    config: &JobConfig,
+    progress: &citadel::jobs::types::JobProgress,
+) -> Option<JobProgressResponse> {
     let url = format!("{}/api/v1/job/progress", config.citadel_base_url());
 
     let client = match reqwest::Client::builder()
@@ -901,7 +881,7 @@ async fn send_progress(config: &JobConfig, progress: &citadel::jobs::types::JobP
         Ok(c) => c,
         Err(e) => {
             warn!("Failed to build progress client: {}", e);
-            return;
+            return None;
         }
     };
 
@@ -933,7 +913,17 @@ async fn send_progress(config: &JobConfig, progress: &citadel::jobs::types::JobP
                     body.transferred_bytes,
                     body.total_bytes
                 );
-                return;
+                return match resp.json::<JobProgressResponse>().await {
+                    Ok(answer) => Some(answer),
+                    Err(e) => {
+                        // An unreadable answer is not a reason to stop.
+                        warn!(
+                            "Unreadable progress response for job {}: {}",
+                            config.job_id, e
+                        );
+                        None
+                    }
+                };
             }
             Ok(resp) => {
                 warn!(
@@ -953,7 +943,7 @@ async fn send_progress(config: &JobConfig, progress: &citadel::jobs::types::JobP
                 "Giving up progress report for job {} after {} attempts",
                 config.job_id, attempt
             );
-            return;
+            return None;
         }
         tokio::time::sleep(progress_retry_delay(attempt)).await;
     }
@@ -966,14 +956,15 @@ struct ProgressMonitor {
     cancel: CancellationToken,
 }
 
-/// Spawn the metadata bail-out poll + progress-report loop for a publish job.
+/// Spawn the progress-report loop for a publish job.
 ///
-/// The poll reads the shared `inboxes` collection; if the inbox is no longer
-/// `publishing`, `cancel` is triggered so the in-flight transfer unwinds.
-/// Progress snapshots are POSTed to Citadel on the progress cadence.
+/// Progress snapshots are POSTed to Citadel on the progress cadence. If
+/// Citadel answers `stop` (the inbox is no longer `publishing`), `cancel`
+/// is triggered so the in-flight transfer unwinds. No answer (Citadel
+/// unreachable) means carry on.
 ///
 /// The transfer's token is a child of `stop` (cancelled on SIGTERM), so a
-/// cancel and a metadata bail-out both stop the transfer.
+/// cancel and a bail-out both stop the transfer.
 fn spawn_progress_monitor(config: &JobConfig, stop: &CancellationToken) -> ProgressMonitor {
     let tracker = Arc::new(citadel::storage::progress::ProgressTracker::new(
         0,
@@ -985,60 +976,41 @@ fn spawn_progress_monitor(config: &JobConfig, stop: &CancellationToken) -> Progr
     let tracker_for_loop = tracker.clone();
     let cancel_for_loop = cancel.clone();
     tokio::spawn(async move {
-        // Connect to the shared MongoDB. If it is unavailable, log and skip
-        // the bail-out poll (progress reporting still works via the tracker).
-        let client: Option<Arc<mongodb::Client>> =
-            match common::db_setup(&cfg.mongodb_uri, &cfg.mongodb_database).await {
-                Ok(c) => Some(Arc::new(c)),
-                Err(e) => {
-                    warn!(
-                        "Failed to connect to MongoDB for metadata poll: {}; bail-out disabled",
-                        e
-                    );
-                    None
-                }
-            };
-
-        let mut poll_interval =
-            tokio::time::interval(Duration::from_secs(cfg.metadata_poll_interval_secs.max(1)));
         let mut report_interval = tokio::time::interval(Duration::from_secs(
             cfg.progress_update_interval_secs.max(1),
         ));
-        // The first `interval` tick fires immediately; consume both so the
-        // first report and the first metadata poll happen one interval in.
+        // The first `interval` tick fires immediately; consume it so the
+        // first report happens one interval in.
         report_interval.tick().await;
-        poll_interval.tick().await;
 
         loop {
             tokio::select! {
-                _ = poll_interval.tick() => {
-                    let Some(client) = client.as_ref() else { continue };
-                    let inbox_coll = common::db::db_collection::<common::InboxDB>(
-                        client, &cfg.mongodb_database, &cfg.mongodb_inbox_collection,
-                    );
-                    let observation = metadata_poll::observe(&inbox_coll, &cfg.inbox_id).await;
-                    match metadata_poll::decide(observation) {
-                        PollDecision::Continue => {}
-                        PollDecision::Warn(msg) => warn!("Inbox {}: {}", cfg.inbox_id, msg),
-                        PollDecision::Cancel(status) => {
-                            warn!(
-                                "Inbox {} status changed to {:?}; cancelling transfer",
-                                cfg.inbox_id, status
-                            );
-                            cancel_for_loop.cancel();
-                            return;
-                        }
-                    }
-                }
+                _ = cancel_for_loop.cancelled() => return,
                 _ = report_interval.tick() => {
                     let p = tracker_for_loop.get_progress().await;
-                    send_progress(&cfg, &p).await;
+                    if let Some(reason) = bail_out_reason(send_progress(&cfg, &p).await) {
+                        warn!("Citadel asked job {} to stop: {}", cfg.job_id, reason);
+                        cancel_for_loop.cancel();
+                        return;
+                    }
                 }
             }
         }
     });
 
     ProgressMonitor { tracker, cancel }
+}
+
+/// The reason to stop, if Citadel's answer to a progress report asks for it.
+fn bail_out_reason(answer: Option<JobProgressResponse>) -> Option<String> {
+    match answer {
+        Some(JobProgressResponse {
+            stop: true,
+            stop_reason,
+            ..
+        }) => Some(stop_reason.unwrap_or_else(|| "no reason given".to_string())),
+        _ => None,
+    }
 }
 
 /// Callback status for a finished run (REVIEW.md rev. 2, B11, B16).
@@ -1202,7 +1174,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
         Some(config.job_id.clone()),
     );
 
-    // Wire the ProgressTracker + metadata bail-out poll (D5/P4.1).
+    // Wire the ProgressTracker + progress reports / bail-out (D5/P4.1).
     let monitor = spawn_progress_monitor(config, stop);
 
     match citadel::storage::transfer::transfer_files_with_metrics(

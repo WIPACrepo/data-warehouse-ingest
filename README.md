@@ -330,12 +330,11 @@ Breaking configuration changes in this release:
   (`BARBICAN_CITADEL_API_TIMEOUT_SECS`, `BARBICAN_CITADEL_API_RETRY_MAX`,
   `BARBICAN_PROMETHEUS_PORT`) and the `citadel-job` pod
   (`CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`,
-  `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`,
   `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`) now exit with an error naming the
   variable instead of silently using the default.
 - **New `CITADEL_MONGODB_INBOX_COLLECTION` (default `inboxes`).** Citadel
-  and its `citadel-job` pods now read the inbox collection named here instead
-  of a hard-coded `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
+  now reads the inbox collection named here instead of a hard-coded
+  `inboxes`. If you set `BARBICAN_MONGODB_INBOX_COLLECTION`,
   set this to the same value.
 - **Production mode by default; `PRODUCTION` removed.** Services run in
   production mode unless `CI_TESTING` is set (any non-empty value), which
@@ -382,7 +381,7 @@ Breaking configuration changes in this release:
   `warehouse_path` may contain only plain segments (no `.`/`..`), and Barbican
   stores it canonically (`/a/b`). Existing inboxes with a non-conforming path
   get `400 invalid_publish_parameters` on publish.
-- **Publish no longer cancels itself.** The `citadel-job` metadata poll
+- **Publish no longer cancels itself.** The metadata bail-out poll
   looked the inbox up by a string id that never matched, and cancelled every
   publish as soon as MongoDB was reachable. It now uses the `ObjectId`, and
   only a confirmed status change cancels a transfer.
@@ -419,6 +418,13 @@ Breaking configuration changes in this release:
     files or FIFOs/sockets/devices. The `chmod 555` inbox lock is gone.
   - *Development/CI*: `CITADEL_INBOX_OWNERSHIP=off` (only with `CI_TESTING`)
     skips the chown steps.
+- **Job pods no longer talk to MongoDB.** `citadel-job` used to receive
+  Citadel's `CITADEL_MONGODB_URI` (with credentials) in its plain pod
+  environment for the publish bail-out poll. Citadel now makes that decision
+  when the job reports progress, and answers `stop: true` in the
+  `POST /api/v1/job/progress` response. `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS`
+  is removed; the bail-out now runs on `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`
+  (default 30 s, was 15 s). Job pods need no network path to MongoDB.
 
 ## Testing
 
