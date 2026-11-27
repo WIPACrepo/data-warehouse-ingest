@@ -185,6 +185,7 @@ untouched); an existing *empty* directory is removed and replaced.
 | Bounded error collection + coordinated cancellation | `TransferContext`, `CancellationToken` |
 | Security audit events (every violation, incl. on failure) | `SecurityAuditEvent`, `TransferError::TransferFailed` |
 | Metrics without paths (privacy) | `CitadelMetrics` |
+| Warehouse permission policy: published files `0644`, directories `0755` (world-readable, writable only by the service account), independent of the image's umask | `citadel-job` sets umask `022` at start |
 
 ## Job Pod Credentials
 

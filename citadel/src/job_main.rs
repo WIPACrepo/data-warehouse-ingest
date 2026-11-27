@@ -1202,6 +1202,10 @@ fn main() {
     if env::args().nth(1).as_deref() == Some("take-ownership") {
         std::process::exit(run_take_ownership());
     }
+    // Warehouse permission policy: published data is world-readable and
+    // writable only by the service account (files 0644, directories 0755),
+    // whatever umask the container image sets.
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
