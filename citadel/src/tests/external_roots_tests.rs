@@ -60,14 +60,19 @@ async fn only_targets_under_a_root_are_published() {
     }
 }
 
-/// Defence in depth: the canonical target is checked, so a root that is a
-/// symlink into the warehouse, or a root containing the inbox base (other
-/// users' inboxes), still cannot publish those areas.
+/// Defence in depth: the canonical target is checked, so a root containing
+/// the inbox base (other users' inboxes) still cannot publish it, and
+/// Citadel's in-progress entries (`.citadel-*`, another publish's
+/// half-written data) are refused under any root. A published dataset in a
+/// destination listed as a link source is readable (decision 28).
 #[tokio::test]
 async fn forbidden_areas_win_over_roots() {
     let fixture = TestFixture::new();
     fs::create_dir_all(fixture.protected_base.join("dataset")).unwrap();
     fs::write(fixture.protected_base.join("dataset/f"), "published").unwrap();
+    let in_progress = fixture.protected_base.join("next.citadel-transfer-1-abc");
+    fs::create_dir_all(&in_progress).unwrap();
+    fs::write(in_progress.join("f"), "half").unwrap();
     let other_inbox = fixture.inbox_base.join("someone-else");
     fs::create_dir_all(&other_inbox).unwrap();
     fs::write(other_inbox.join("f"), "private").unwrap();
@@ -83,13 +88,19 @@ async fn forbidden_areas_win_over_roots() {
     ];
     let policy = ExternalPolicy::for_config(&config).await;
     let canonical = |p: PathBuf| fs::canonicalize(p).unwrap();
-    assert!(!policy.allows(&canonical(fixture.protected_base.join("dataset/f"))));
+    assert!(policy.allows(&canonical(fixture.protected_base.join("dataset/f"))));
+    assert!(!policy.allows(&canonical(in_progress.join("f"))));
     assert!(!policy.allows(&canonical(other_inbox.join("f"))));
 
-    // And end to end through a symlink in an inbox.
+    // And end to end through a symlink in an inbox: the in-progress file is
+    // refused.
     let inbox = fixture.inbox_base.join("mine");
     fs::create_dir_all(&inbox).unwrap();
-    symlink(warehouse_alias.join("dataset/f"), inbox.join("link")).unwrap();
+    symlink(
+        warehouse_alias.join("next.citadel-transfer-1-abc/f"),
+        inbox.join("link"),
+    )
+    .unwrap();
     assert!(
         publish(
             &fixture,

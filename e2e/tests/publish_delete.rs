@@ -191,3 +191,67 @@ async fn test_warehouse_path_nesting() {
 
     h.cleanup().await;
 }
+
+/// Destinations (architecture decision 28): the same warehouse path may be
+/// used in two destinations; a publish into a non-default destination
+/// completes; a destination Citadel does not know (configured in Barbican
+/// only) leaves the inbox `failed` at create.
+#[tokio::test]
+async fn test_destinations() {
+    let h = Harness::start(Options::default()).await;
+    let create = |destination: Option<&str>| {
+        let h = &h;
+        let mut body = serde_json::json!({
+            "name": "d", "size": 1, "warehouse_path": "/shared/run1",
+        });
+        if let Some(d) = destination {
+            body["destination"] = serde_json::json!(d);
+        }
+        async move { h.barbican(Method::POST, "/api/v1/inbox", Some(body)).await }
+    };
+
+    let (status, default) = create(None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{default}");
+    let (status, other) = create(Some("other")).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "same path, other destination: {other}"
+    );
+    let (status, body) = create(Some("other")).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "same path, same destination: {body}"
+    );
+    let (status, body) = create(Some("nope")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown: {body}");
+
+    let default_id = default["inbox_id"].as_str().unwrap();
+    let other_id = other["inbox_id"].as_str().unwrap();
+    assert_eq!(
+        h.wait_for_status(default_id, "ready").await["destination"],
+        "warehouse"
+    );
+    assert_eq!(
+        h.wait_for_status(other_id, "ready").await["destination"],
+        "other"
+    );
+
+    let (_, body) = h
+        .barbican(
+            Method::POST,
+            &format!("/api/v1/inbox/{other_id}/publish"),
+            None,
+        )
+        .await;
+    h.complete_job(body["job_id"].as_str().unwrap(), true).await;
+    h.wait_for_status(other_id, "published").await;
+
+    let (status, ghost) = create(Some("ghost")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{ghost}");
+    h.wait_for_status(ghost["inbox_id"].as_str().unwrap(), "failed")
+        .await;
+
+    h.cleanup().await;
+}

@@ -25,11 +25,18 @@ pub async fn create_inbox(
     // (500) instead of serving the request unauthenticated.
     Extension(_claims): Extension<Claims>,
     Path(inbox_id): Path<String>,
-    Json(_params): Json<CreateInboxRequest>,
+    Json(params): Json<CreateInboxRequest>,
 ) -> Result<(StatusCode, Json<CreateStartedResponse>)> {
     // Roles are checked by the router (`create_app`).
     let object_id =
         ObjectId::parse_str(&inbox_id).map_err(|_| AppError::InboxNotFound(inbox_id.clone()))?;
+    // Barbican's destination names must match ours (decision 28).
+    if !state.config.destinations.contains_key(&params.destination) {
+        return Err(AppError::ValidationError(format!(
+            "unknown destination '{}'",
+            params.destination
+        )));
+    }
 
     // Get inbox metadata directly from MongoDB (shared collection, read-only for Citadel)
     let inboxes_coll = inboxes_collection(&state.db_client, &state.config);

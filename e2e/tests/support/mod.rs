@@ -127,6 +127,10 @@ impl Harness {
             citadel_api_url: citadel_url.clone(),
             citadel_api_retry_max: 1,
             citadel_api_timeout_secs: 10,
+            // `ghost` is known to Barbican only: a name mismatch between
+            // the services (tests show what that does).
+            destinations: vec!["warehouse".into(), "other".into(), "ghost".into()],
+            default_destination: "warehouse".into(),
             ..barbican::Config::default()
         };
         let collection =
@@ -147,7 +151,11 @@ impl Harness {
             mongodb_uri: mongo_uri,
             mongodb_database: db_name.clone(),
             inbox_base_path: tmp.path().join("inboxes"),
-            destinations: [("warehouse".to_string(), tmp.path().join("protected"))].into(),
+            destinations: [
+                ("warehouse".to_string(), tmp.path().join("protected")),
+                ("other".to_string(), tmp.path().join("other")),
+            ]
+            .into(),
             barbican_api_url: barbican_url.clone(),
             barbican_api_retry_max: 1,
             barbican_api_retry_backoff_ms: 10,

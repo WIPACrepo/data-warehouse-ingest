@@ -597,13 +597,9 @@ impl ExternalPolicy {
         }
         let mut forbidden = Vec::new();
         let reserved = crate::config::RESERVED_JOB_PATHS.iter().map(PathBuf::from);
-        for area in [
-            config.inbox_base_path.clone(),
-            config.protected_base_path.clone(),
-        ]
-        .into_iter()
-        .chain(reserved)
-        {
+        // Destinations, this job's own included, are readable when listed
+        // as link sources (decision 28); `allows` refuses in-progress entries.
+        for area in [config.inbox_base_path.clone()].into_iter().chain(reserved) {
             forbidden.push(fs::canonicalize(&area).await.unwrap_or(area));
         }
         Self { roots, forbidden }
@@ -613,6 +609,12 @@ impl ExternalPolicy {
     pub fn allows(&self, target: &Path) -> bool {
         self.roots.iter().any(|r| target.starts_with(r))
             && !self.forbidden.iter().any(|f| target.starts_with(f))
+            // Citadel's temporary transfer directories and commit markers
+            // (`.citadel-` is never in a warehouse path): another publish's
+            // half-written data, or this one's own output.
+            && !target
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy().contains(RESERVED_INFIX))
     }
 }
 

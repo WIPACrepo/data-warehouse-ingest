@@ -95,6 +95,16 @@ pub async fn publish_inbox(
     // the job would only fail later, leaving the inbox `failed`.
     common::warehouse::relative_warehouse_path(&inbox.warehouse_path)
         .map_err(AppError::InvalidPublishParameters)?;
+    if !app_state
+        .config
+        .destinations
+        .contains_key(&inbox.destination)
+    {
+        return Err(AppError::InvalidPublishParameters(format!(
+            "unknown destination '{}'",
+            inbox.destination
+        )));
+    }
 
     // Job row, quota, Barbican publish/start, executor submit (job_start.rs).
     let op = JobOp::Publish {
