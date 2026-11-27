@@ -120,7 +120,7 @@ Boundaries:
 | S3 | Workers have no user identity, but every report is authenticated | Shared callback secret (required; startup fails without it) + fresh timestamp + single-use nonce |
 | S4 | Secure by default | Production mode unless `CI_TESTING` is set; production requires the Keycloak URL and client credentials |
 | S5 | Unusable or unexpected input fails closed | Unknown algorithms, empty values and malformed URLs stop startup; an empty role list admits `admin` only; unusable signing keys are `503` |
-| S6 | Uploaded content cannot reach outside data | D3, D4; the take-over refuses entries owned by other users, hard-linked files and special files; job pods run as the service account with a read-only root filesystem and no capabilities, except a short init container (uid 0, only `CHOWN` + `DAC_READ_SEARCH`) that takes the inbox over |
+| S6 | Uploaded content cannot reach outside data | D3, D4; the take-over refuses entries owned by other users, hard-linked files and special files; job pods run as the service account with a read-only root filesystem and no capabilities, except a short init container (uid 0, only `CHOWN` + `FOWNER` + `DAC_READ_SEARCH`) that takes the inbox over (owners and modes, by descriptor) |
 | S7 | Security incidents are visible | Audit events and metrics for rejected symlinks, swapped sources, loops and limit breaches; take-over refusals logged as security audit events and recorded as the job's error code |
 | S8 | Users can only reach their own inboxes | F11; the setuid helper accepts only ids, uid/gid ≥ a minimum, the inbox base from a root-owned file, and only the service account as caller |
 
@@ -149,7 +149,7 @@ Boundaries:
 |------|-------------|
 | Kubernetes | Version **≥ 1.26** (`podFailurePolicy`, `DisruptionTarget`) |
 | Storage | Inbox and protected areas on shared storage whose clients may chown (CephFS; **not** NFS with `root_squash`), **ReadWriteMany**, mounted in the Citadel pod at `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH` (absolute) and provided to job pods as PVCs **in the job namespace** (`CITADEL_KUBE_INBOX_PVC`, `CITADEL_KUBE_PROTECTED_PVC`) |
-| Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); callback Secret `CITADEL_KUBE_CALLBACK_SECRET` in the job namespace; `CITADEL_INBOX_ATOMIC_TRANSFER=true`; the job namespace must admit the take-ownership init container (uid 0, `CHOWN` + `DAC_READ_SEARCH`) |
+| Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); callback Secret `CITADEL_KUBE_CALLBACK_SECRET` in the job namespace; `CITADEL_INBOX_ATOMIC_TRANSFER=true`; the job namespace must admit the take-ownership init container (uid 0, `CHOWN` + `FOWNER` + `DAC_READ_SEARCH`) |
 | Citadel pod | Runs as the service uid/gid (`CITADEL_SERVICE_UID`/`_GID`), `allowPrivilegeEscalation: true`, capabilities `drop: ALL`, `add: CHOWN` (for the setuid helper); image built with `citadel-mkinbox` mode `4755`; ConfigMap at `/etc/citadel/mkinbox.conf` with `inbox_base` = `CITADEL_INBOX_BASE_PATH`; inbox base owned by the service uid, mode `0711` |
 | Keycloak | User tokens carry `preferred_username` and the numeric uid/gid (LDAP mappers, claims `uidNumber`/`gidNumber` by default); audience mappers so each service's token contains the peer's client ID; Barbican's service account has Citadel's `write` role; Citadel's service account has Barbican's `citadel` role (and nothing else should) |
 | Secrets | Client secrets from the environment (Kubernetes `secretKeyRef`); callback secret file required |

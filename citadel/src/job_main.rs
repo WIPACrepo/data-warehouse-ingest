@@ -34,9 +34,10 @@
 //!
 //! # `citadel-job take-ownership`
 //!
-//! Run as the job pod's init container (uid 0, `CAP_CHOWN` +
+//! Run as the job pod's init container (uid 0, `CAP_CHOWN` + `CAP_FOWNER` +
 //! `CAP_DAC_READ_SEARCH`): makes the inbox at `INBOX_PATH` owned by the
-//! service account (`citadel::storage::ownership`), checking entries against
+//! service account with modes `0700`/`0600` (`citadel::storage::ownership`),
+//! checking entries against
 //! `INBOX_OWNER_UID`, and writes the verdict to `CITADEL_OWNERSHIP_REPORT`.
 //! It exits 0 whatever the verdict (non-zero only if it cannot write the
 //! report); the main run reads the report first and fails the job with its
@@ -544,26 +545,23 @@ mod tests {
         }
     }
 
-    /// The main run continues only with a successful report, and then owns
-    /// the inbox's permissions.
+    /// The main run continues only with a successful report and a
+    /// service-owned inbox; it changes nothing itself.
     #[cfg(unix)]
     #[test]
     fn test_verify_ownership() {
         use citadel::storage::ownership::{OwnershipReport, write_report};
-        use std::os::unix::fs::PermissionsExt;
         // SAFETY: getuid has no preconditions and cannot fail.
         let uid = unsafe { nix::libc::getuid() };
         let dir = tempfile::tempdir().unwrap();
         let inbox = dir.path().join("inbox");
         std::fs::create_dir(&inbox).unwrap();
-        std::fs::write(inbox.join("f"), "x").unwrap();
-        std::fs::set_permissions(inbox.join("f"), std::fs::Permissions::from_mode(0o000)).unwrap();
         let check = OwnershipCheck {
             report_path: dir.path().join("ownership.json"),
             service_uid: uid,
         };
 
-        let failure = verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap_err();
+        let failure = verify_ownership(&check, &inbox).unwrap_err();
         assert_eq!(failure.code, "ownership_not_taken");
 
         let refused = OwnershipReport {
@@ -573,7 +571,7 @@ mod tests {
             summary: Default::default(),
         };
         write_report(&check.report_path, &refused).unwrap();
-        let failure = verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap_err();
+        let failure = verify_ownership(&check, &inbox).unwrap_err();
         assert_eq!(
             failure,
             WorkerFailure {
@@ -584,8 +582,16 @@ mod tests {
 
         let ok = OwnershipReport::from_result(&Ok(Default::default()));
         write_report(&check.report_path, &ok).unwrap();
-        verify_ownership(&check, &inbox, OwnershipMode::Publish).unwrap();
-        assert_eq!(std::fs::read_to_string(inbox.join("f")).unwrap(), "x");
+        verify_ownership(&check, &inbox).unwrap();
+
+        // A successful report for an inbox the service does not own (the
+        // report is not about this inbox) is refused.
+        let other = OwnershipCheck {
+            service_uid: uid.wrapping_add(1),
+            ..check
+        };
+        let failure = verify_ownership(&other, &inbox).unwrap_err();
+        assert_eq!(failure.code, "ownership_not_taken");
     }
 
     /// The failure code travels in the callback (`result.error`).
@@ -732,12 +738,12 @@ fn run_take_ownership() -> i32 {
     }
 }
 
-/// Before a publish/delete: confirm the init container took the inbox over,
-/// then fix modes as the new owner (`storage::ownership::normalize_modes`).
+/// Before a publish/delete: confirm the init container took the inbox over
+/// (its report, then the inbox owner: `storage::ownership::check_taken_over`).
+/// The init container has already fixed every mode.
 fn verify_ownership(
     check: &OwnershipCheck,
     inbox: &std::path::Path,
-    mode: OwnershipMode,
 ) -> std::result::Result<(), WorkerFailure> {
     let report = ownership::read_report(&check.report_path).map_err(|e| WorkerFailure {
         code: ownership::OWNERSHIP_NOT_TAKEN_CODE.to_string(),
@@ -753,9 +759,9 @@ fn verify_ownership(
                 .unwrap_or_else(|| "Taking ownership of the inbox failed".to_string()),
         });
     }
-    ownership::normalize_modes(inbox, mode, check.service_uid).map_err(|e| WorkerFailure {
-        code: ownership::OWNERSHIP_FAILED_CODE.to_string(),
-        message: format!("Cannot set inbox permissions: {e}"),
+    ownership::check_taken_over(inbox, check.service_uid).map_err(|e| WorkerFailure {
+        code: ownership::OWNERSHIP_NOT_TAKEN_CODE.to_string(),
+        message: format!("Inbox not taken over: {e}"),
     })
 }
 
@@ -1112,7 +1118,7 @@ async fn run_job() {
         &config.ownership,
         OwnershipMode::for_job_type(&config.job_type),
     ) {
-        (Some(check), Some(mode)) => verify_ownership(check, &config.inbox_path, mode).err(),
+        (Some(check), Some(_)) => verify_ownership(check, &config.inbox_path).err(),
         _ => None,
     };
 

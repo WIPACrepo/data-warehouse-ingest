@@ -483,8 +483,10 @@ fn ownership_report_path() -> String {
 /// `storage::ownership`).
 ///
 /// It is the job's only privileged step: uid 0 with just `CHOWN` (change
-/// owners) and `DAC_READ_SEARCH` (list the user's `0700` directories; read
-/// only, it grants no write access). No privilege escalation, read-only
+/// owners), `FOWNER` (set `0700`/`0600` on what it just gave the service
+/// account, before listing it: REVIEW.md rev. 3, S1) and `DAC_READ_SEARCH`
+/// (list the user's `0700` directories; read only, it grants no write
+/// access). No privilege escalation, read-only
 /// root filesystem, no callback secret, no MongoDB settings: it only sees
 /// the inbox volume and the report directory. It always exits 0 and leaves
 /// the verdict in the report, so the main container can report a failure
@@ -552,7 +554,11 @@ fn take_ownership_container(
             read_only_root_filesystem: Some(true),
             capabilities: Some(Capabilities {
                 drop: Some(vec!["ALL".to_string()]),
-                add: Some(vec!["CHOWN".to_string(), "DAC_READ_SEARCH".to_string()]),
+                add: Some(vec![
+                    "CHOWN".to_string(),
+                    "FOWNER".to_string(),
+                    "DAC_READ_SEARCH".to_string(),
+                ]),
             }),
             ..Default::default()
         }),
@@ -1044,7 +1050,7 @@ pub(crate) mod storage_tests {
     }
 
     /// DESIGN_GOALS F11: an init container takes the inbox over with just
-    /// `CHOWN` + `DAC_READ_SEARCH` as uid 0; the main container stays the
+    /// `CHOWN` + `FOWNER` + `DAC_READ_SEARCH` as uid 0; the main container stays the
     /// unprivileged service account and reads the init container's report.
     #[test]
     fn test_take_ownership_init_container() {
@@ -1072,7 +1078,13 @@ pub(crate) mod storage_tests {
         assert_eq!(caps.drop.as_deref(), Some(&["ALL".to_string()][..]));
         assert_eq!(
             caps.add.as_deref(),
-            Some(&["CHOWN".to_string(), "DAC_READ_SEARCH".to_string()][..])
+            Some(
+                &[
+                    "CHOWN".to_string(),
+                    "FOWNER".to_string(),
+                    "DAC_READ_SEARCH".to_string()
+                ][..]
+            )
         );
 
         // Only what the walk needs: no MongoDB URI, no callback secret.

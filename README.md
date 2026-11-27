@@ -410,7 +410,7 @@ Breaking configuration changes in this release:
     to start if it is missing or not setuid root. Make the inbox base owned
     by the service uid with mode `0711`.
   - *Job pods*: a `take-ownership` init container (uid 0, `CHOWN` +
-    `DAC_READ_SEARCH`) runs before each publish/delete; the job namespace's
+    `FOWNER` + `DAC_READ_SEARCH`) runs before each publish/delete; the job namespace's
     Pod Security admission must allow it. Job pods no longer set `fsGroup`.
   - *Storage*: clients must be able to chown (CephFS). NFS with
     `root_squash` is not supported.

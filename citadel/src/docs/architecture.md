@@ -293,7 +293,7 @@ Validate warehouse path          // must stay inside CITADEL_PROTECTED_BASE_PATH
   │
   ▼
 (Before this pipeline starts, the job's init container has taken
- ownership of the inbox and the job has made it 0700/0600 — decision 23.)
+ ownership of the inbox and made it 0700/0600 — decision 23.)
   │
   ▼
 Pre-transfer integrity scan?     // optional read-only security walk (fail fast)
@@ -579,19 +579,24 @@ or delete does anything, the job **takes ownership** of the whole inbox
 tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
 
 - An **init container** (`citadel-job take-ownership`) does it, as uid 0
-  with only `CAP_CHOWN` and `CAP_DAC_READ_SEARCH` (list the user's `0700`
+  with only `CAP_CHOWN`, `CAP_FOWNER` (set modes on what it just gave the
+  service account) and `CAP_DAC_READ_SEARCH` (list the user's `0700`
   directories; read only). It has no callback secret, no MongoDB settings,
   and only the inbox volume and a shared `emptyDir`. It always exits 0 and
   writes its verdict to `/run/citadel/ownership.json`.
 - The **main container** keeps its old privileges (service uid, no
   capabilities). It reads the report; a failed or missing report fails the
   job with the report's code, sent in the callback (`result.error`) and
-  forwarded to Barbican as the inbox's failure code. Otherwise it makes
-  directories `0700` and files `0600` (as the owner, no capability needed)
-  and starts the transfer or delete.
-- The walk is top-down and **chowns each directory before listing it**, so
-  the user cannot add, remove or rename anything the walk has reached.
-  Symlinks are `lchown`ed, never followed.
+  forwarded to Barbican as the inbox's failure code. Otherwise it checks
+  that the inbox is service-owned and starts the transfer or delete; it
+  changes no owners or modes itself.
+- The walk is top-down, works on **file descriptors**, and **freezes each
+  directory before listing it**: `fchownat` to the service account and
+  `fchmodat` to `0700`, relative to the (already frozen) parent's
+  descriptor, then `openat(O_DIRECTORY | O_NOFOLLOW)`, a `(dev, ino)` check
+  against the listing, and listing through that descriptor. A publish also
+  makes every regular file `0600`. Symlinks are changed themselves, never
+  followed.
 - **Publish is strict**: an entry owned by anyone but the inbox owner or the
   service account (`foreign_owner`), a non-directory with several hard links
   (`hard_link`), or a FIFO/socket/device (`special_file`) fails the publish.
@@ -624,6 +629,27 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
 - *Verdict in a file, exit 0*: the main container reports the code through
   the normal callback; a failing init container would only show up as a
   failed pod.
+
+**Revision (REVIEW.md rev. 3, S1)**: the first version only chowned
+(path-based `lchown`, `read_dir`) and left modes to the main container.
+A chown keeps the mode bits, so a directory the user had made `0777` stayed
+writable for them: they could still add files to a "frozen" tree, and
+could swap a sub-directory for a symlink between the check and the
+listing, steering the root init container (which mounts every inbox) into
+another user's inbox; in delete mode it would chown that inbox's
+directories. Fixing modes in the same step as the chown, and walking by
+descriptor, closes both. Cost: `CAP_FOWNER` in the init container.
+Alternatives considered:
+
+- *Fail a publish whose directories are group/other-writable after the
+  chown* (no new capability): rejected as user-hostile (`chmod -R 777` is
+  common) and it still leaves a delete exposed.
+- *Mount only this inbox in the init container (`subPath`)*: rejected. The
+  kubelet creates a missing `subPath` directory (as root), so a rerun after
+  the inbox was removed would find a root-owned empty inbox and a publish
+  rerun would fail with `foreign_owner`; the main container cannot use it
+  at all, because it removes the inbox directory from the base. The
+  descriptor walk already makes a redirect impossible.
 
 **Requirements**: storage whose clients may chown (CephFS; NFS only without
 `root_squash`, which is not supported). Job pods no longer set `fsGroup`:

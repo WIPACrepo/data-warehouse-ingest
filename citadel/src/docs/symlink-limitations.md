@@ -26,7 +26,8 @@ The implementation is **Linux-only by design**:
 - External detection's device comparison uses `st_dev` (see
   [Bind Mount Detection](#bind-mount-detection)).
 - Taking ownership of the inbox (`storage::ownership`) uses Unix
-  ownership (`lchown`) and modes; it has no non-Unix equivalent.
+  ownership and modes through descriptors (`fchownat`, `fchmodat`, `openat`);
+  it has no non-Unix equivalent.
 - `statvfs` (disk space check) is a Unix call (`nix::sys::statvfs`); on
   non-Unix platforms the check is skipped.
 

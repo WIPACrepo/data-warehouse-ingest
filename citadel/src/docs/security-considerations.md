@@ -85,8 +85,12 @@ filesystem and own their files while the inbox is open.
 **Primary mitigation (DESIGN_GOALS F11, architecture decision 23):** before
 any scan, the job takes ownership of the whole inbox for the service
 account (init container, `storage::ownership`). Each directory is chowned
-before it is listed, so once the walk has reached it the user can no
-longer add, remove, rename or rewrite anything. The swap is then only
+**and** made `0700` before it is listed (a chown alone keeps group/other
+write bits: REVIEW.md rev. 3, S1), and the walk acts only through
+descriptors of already-frozen parents, so a swapped-in symlink cannot
+redirect it. A publish also makes every file `0600`. Once the walk has
+reached an entry the user can no longer add, remove, rename or rewrite
+anything there. The swap is then only
 possible through a file descriptor the user opened for writing **before**
 the take-over and still holds (residual risk: the content of that file
 may change during the copy; it cannot be swapped for another file).
@@ -184,9 +188,9 @@ The privileged part of a job is one init container (architecture decision
 
 | Control | Detail |
 |---------|--------|
-| Privileges | uid 0, capabilities `drop: ALL`, `add: [CHOWN, DAC_READ_SEARCH]`; no privilege escalation; read-only root filesystem |
+| Privileges | uid 0, capabilities `drop: ALL`, `add: [CHOWN, FOWNER, DAC_READ_SEARCH]`; no privilege escalation; read-only root filesystem |
 | Inputs | only `INBOX_PATH`, `INBOX_OWNER_UID`, service ids, job id/type; no callback secret, no MongoDB URI; mounts only the inbox volume and the report `emptyDir` |
-| Walk | top-down, each directory chowned before it is listed; `lchown` (never follows symlinks) |
+| Walk | top-down and descriptor-based: each directory is chowned and made `0700` (relative to its frozen parent's descriptor, `AT_SYMLINK_NOFOLLOW`), then opened `O_DIRECTORY \| O_NOFOLLOW`, checked against the listing's `(dev, ino)`, and listed; publish files become `0600`; symlinks are changed, never followed |
 | Refused on publish | `foreign_owner` (owned by someone other than the inbox owner or service), `hard_link` (`nlink > 1`), `special_file` (FIFO, socket, device), `inbox_not_a_directory` |
 | Audit | refusals are logged on the `citadel::security_audit` target with the job id and code; the job records the code and Barbican receives it |
 | Result | always exit 0; verdict in `/run/citadel/ownership.json` (mode `0644`); a missing report fails the job with `ownership_not_taken` |

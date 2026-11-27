@@ -201,7 +201,8 @@ Deployment requirements:
   1000), with no `fsGroup`: the kubelet would otherwise chgrp the whole
   shared volume, users' files included, on every pod start. With
   `CITADEL_INBOX_OWNERSHIP=enforce` each pod also has a `take-ownership`
-  init container running as uid 0 with only `CHOWN` + `DAC_READ_SEARCH`
+  init container running as uid 0 with only `CHOWN` + `FOWNER` +
+  `DAC_READ_SEARCH`
   (see [Inbox Ownership](#inbox-ownership)), so the job namespace's Pod
   Security admission level must allow it (`baseline` does not allow added
   capabilities other than its default set; use `privileged` for this

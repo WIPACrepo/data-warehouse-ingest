@@ -63,8 +63,8 @@ START
 Validate warehouse path            // must stay inside CITADEL_PROTECTED_BASE_PATH
   │
   ▼
-(already done by the job: inbox taken over by the service account,
- dirs 0700 / files 0600 — storage::ownership, architecture decision 23)
+(already done by the init container: inbox taken over by the service
+ account, dirs 0700 / files 0600 — storage::ownership, architecture decision 23)
   │
   ▼
 Resolve inbox root                 // canonical path + (dev, ino) identity
@@ -342,9 +342,9 @@ With `atomic_transfer = true` (default):
 
 `.citadel-` is reserved: `warehouse_path` segments may not contain it
 (`common::warehouse`), so these sibling names always belong to the
-destination they sit next to. The job makes every inbox directory `0700`
-before the transfer (it owns them after the take-over), so a rerun can
-always clean up. Only the atomic mode is rerun-safe, which is why the Kubernetes executor
+destination they sit next to. The take-over makes every inbox directory
+`0700` and service-owned before the transfer, so a rerun can always clean
+up. Only the atomic mode is rerun-safe, which is why the Kubernetes executor
 requires `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
 Because consumers only write inside the temp tree until commit, observers of

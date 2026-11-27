@@ -3,28 +3,61 @@
 //!
 //! While an inbox is open, its owner (the user) owns the files they upload.
 //! When a publish or delete starts, the job first makes the whole inbox tree
-//! owned by Citadel's service account. From then on the user cannot change
-//! anything in it, so the publish copies exactly what the scan approved.
+//! owned by Citadel's service account, with modes that leave the user no
+//! access. From then on the user cannot change anything in it, so the
+//! publish copies exactly what the scan approved.
 //!
 //! # Who runs what
 //!
 //! - [`take_ownership`] runs in the job pod's **init container** (`citadel-job
-//!   take-ownership`), as uid 0 with only `CAP_CHOWN` and
-//!   `CAP_DAC_READ_SEARCH`. It always exits 0 and writes an
-//!   [`OwnershipReport`] to a shared `emptyDir`.
+//!   take-ownership`), as uid 0 with only `CAP_CHOWN`, `CAP_FOWNER` and
+//!   `CAP_DAC_READ_SEARCH`. It changes owners **and** modes, always exits 0
+//!   and writes an [`OwnershipReport`] to a shared `emptyDir`.
 //! - The **main container** (service uid, no capabilities) reads the report
-//!   ([`read_report`]), then [`normalize_modes`]: as the new owner it can
-//!   make every directory `0700` and (publish) every file `0600`, which also
-//!   repairs files the user made unreadable.
+//!   ([`read_report`]) and checks that the inbox is service-owned
+//!   ([`check_taken_over`]). It changes nothing itself.
 //!
 //! # Walk rules
 //!
-//! The walk is top-down and **chowns each directory before it lists it**.
-//! Once a directory belongs to the service account the user can no longer
-//! add, remove or rename entries in it, so every name the walk reads stays
-//! put: path-based calls are race-free here. (The inbox base directory is
-//! not writable by users, so the inbox's own name is fixed too.) Nothing is
-//! followed: `lchown` changes symlinks themselves.
+//! The walk works on **file descriptors**, never on paths below the inbox,
+//! and **freezes each directory before it lists it**:
+//!
+//! 1. judge the directory from its parent's listing (`fstatat(parent_fd,
+//!    name, AT_SYMLINK_NOFOLLOW)`);
+//! 2. `fchownat` it to the service account and `fchmodat` it to
+//!    [`DIR_MODE`] (`0700`), both relative to the parent's descriptor and
+//!    with `AT_SYMLINK_NOFOLLOW`;
+//! 3. open it with `openat(parent_fd, name, O_DIRECTORY | O_NOFOLLOW)`,
+//!    check the descriptor's `(dev, ino)` against step 1, and list it
+//!    through that descriptor; each entry is again judged with `fstatat`.
+//!
+//! After step 2 the user can no longer add, remove or rename entries in the
+//! directory (they neither own it nor have any permission bit on it). Its
+//! parent was frozen the same way before it was listed, so the name used in
+//! steps 2 and 3 cannot be swapped either, and every `*at` call acts on the
+//! entry that was judged. Nothing is followed: symlinks are changed
+//! themselves.
+//!
+//! A chown alone does **not** freeze a directory: it keeps the mode bits,
+//! so a directory the user had made `0777` would stay writable for them,
+//! and they could swap a sub-directory for a symlink between the check and
+//! the listing. The root init container would then walk (and, in delete
+//! mode, chown) another user's inbox (REVIEW.md rev. 3, S1). That is why
+//! the mode is fixed in the same step, which needs `CAP_FOWNER`.
+//!
+//! The inbox itself is handled by path (`AT_FDCWD`); the inbox base is not
+//! writable by users, so that name is fixed.
+//!
+//! Modes set (only on entries the walk took over):
+//!
+//! | Entry | Publish | Delete |
+//! |-------|---------|--------|
+//! | directory | `0700` | `0700` |
+//! | regular file | [`FILE_MODE`] (`0600`) | unchanged (unlink needs only the directory) |
+//! | symlink | unchanged (modes of links are meaningless) | unchanged |
+//!
+//! `0600` also stops the user writing a file they had left group/other
+//! writable, and lets the job read a file they made `0000`.
 //!
 //! Publish (strict; any finding fails the job with its code):
 //!
@@ -36,18 +69,42 @@
 //! | FIFO, socket, device | `special_file` |
 //!
 //! Delete (lenient; it must always be able to remove the inbox): every
-//! directory is chowned (a directory cannot be hard-linked, so it is inside
-//! the inbox); other entries are chowned only when the publish rules would
-//! allow it and are otherwise left alone, because removing them only needs
-//! write access to their (now service-owned) directory.
+//! directory is chowned (a directory cannot be hard-linked, and the
+//! descriptor walk cannot be redirected, so it is inside the inbox); other
+//! entries are chowned only when the publish rules would allow it and are
+//! otherwise left alone, because removing them only needs write access to
+//! their (now service-owned) directory.
 //!
-//! Entries already owned by the service account pass, so a rerun after an
-//! interrupted pod continues where the last run stopped.
+//! Entries already owned by the service account pass (their mode is still
+//! fixed), so a rerun after an interrupted pod continues where the last run
+//! stopped.
+//!
+//! # Limits
+//!
+//! - Open descriptors grow with the **depth** of the tree (each directory
+//!   with children still to visit stays open). A tree deeper than the
+//!   descriptor limit (typically 1024) fails with `ownership_failed`; the
+//!   path-based tools that follow (transfer, `remove_dir_all`) have similar
+//!   limits from `PATH_MAX`.
+//! - A file descriptor the user opened for writing **before** the take-over
+//!   survives it (REVIEW.md rev. 3, S6).
+//! - Only the classic mode bits are fixed. On POSIX ACLs, `chmod 0700` sets
+//!   the mask to `---`, which disables every named user/group entry; other
+//!   ACL models (NFSv4) are not handled.
 
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use nix::dir::Dir;
+use nix::errno::Errno;
+use nix::fcntl::{AtFlags, OFlag};
+use nix::sys::stat::{FchmodatFlags, FileStat, Mode, SFlag, fchmodat, fstat, fstatat};
+use nix::unistd::{Gid, Uid, fchownat};
 use serde::{Deserialize, Serialize};
 
 /// Which job the inbox is taken over for.
@@ -100,7 +157,8 @@ pub const HARD_LINK_CODE: &str = "hard_link";
 pub const SPECIAL_FILE_CODE: &str = "special_file";
 /// Error code: the inbox path is not a directory.
 pub const NOT_A_DIRECTORY_CODE: &str = "inbox_not_a_directory";
-/// Error code: an I/O error during the walk (e.g. missing `CAP_CHOWN`).
+/// Error code: an I/O error during the walk (e.g. missing `CAP_CHOWN` or
+/// `CAP_FOWNER`).
 pub const OWNERSHIP_FAILED_CODE: &str = "ownership_failed";
 /// Error code: the main container found no usable report from the init
 /// container.
@@ -165,6 +223,71 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> OwnershipError + '_ {
     }
 }
 
+fn errno_err(path: &Path) -> impl FnOnce(Errno) -> OwnershipError + '_ {
+    move |e| io_err(path)(io::Error::from(e))
+}
+
+/// Mode every taken-over directory gets: no group/other bits, no
+/// setuid/setgid/sticky.
+pub const DIR_MODE: u32 = 0o700;
+/// Mode every taken-over regular file gets in a publish.
+pub const FILE_MODE: u32 = 0o600;
+
+/// Flags for opening a directory of the walk (to list it): never through a
+/// symlink.
+fn dir_flags() -> OFlag {
+    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+}
+
+/// The kind of an entry, from `st_mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Dir,
+    File,
+    Symlink,
+    /// FIFO, socket, block or character device.
+    Special,
+}
+
+/// The parts of a `stat` the walk rules use.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    kind: Kind,
+    uid: u32,
+    gid: u32,
+    nlink: u64,
+    /// Permission bits including setuid/setgid/sticky (`st_mode & 0o7777`).
+    perm: u32,
+    dev: u64,
+    ino: u64,
+}
+
+impl From<&FileStat> for Entry {
+    fn from(st: &FileStat) -> Self {
+        let fmt = SFlag::from_bits_truncate(st.st_mode & SFlag::S_IFMT.bits());
+        let kind = if fmt == SFlag::S_IFDIR {
+            Kind::Dir
+        } else if fmt == SFlag::S_IFREG {
+            Kind::File
+        } else if fmt == SFlag::S_IFLNK {
+            Kind::Symlink
+        } else {
+            Kind::Special
+        };
+        // The casts widen platform-dependent integer types (nlink_t, dev_t).
+        #[allow(clippy::unnecessary_cast)]
+        Self {
+            kind,
+            uid: st.st_uid,
+            gid: st.st_gid,
+            nlink: st.st_nlink as u64,
+            perm: (st.st_mode as u32) & 0o7777,
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+        }
+    }
+}
+
 /// What to do with one entry.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -174,54 +297,59 @@ enum Verdict {
 }
 
 /// Apply the walk rules (module docs) to one entry.
-fn judge(
-    path: &Path,
-    meta: &std::fs::Metadata,
-    spec: &OwnershipSpec,
-) -> Result<Verdict, OwnershipError> {
-    use std::os::unix::fs::FileTypeExt;
-    let ft = meta.file_type();
+fn judge(path: &Path, entry: &Entry, spec: &OwnershipSpec) -> Result<Verdict, OwnershipError> {
     let publish = spec.mode == OwnershipMode::Publish;
     let reject_or_skip = |e: OwnershipError| if publish { Err(e) } else { Ok(Verdict::Skip) };
 
-    let already = meta.uid() == spec.service_uid && meta.gid() == spec.service_gid;
-    let owner_ok = meta.uid() == spec.owner_uid || meta.uid() == spec.service_uid;
-
-    if ft.is_dir() {
-        if !owner_ok && publish {
-            return Err(OwnershipError::ForeignOwner {
-                path: path.to_path_buf(),
-                uid: meta.uid(),
-            });
-        }
-        return Ok(if already {
-            Verdict::AlreadyOwned
-        } else {
-            Verdict::Chown
-        });
-    }
-    if ft.is_fifo() || ft.is_socket() || ft.is_block_device() || ft.is_char_device() {
-        return reject_or_skip(OwnershipError::SpecialFile {
-            path: path.to_path_buf(),
-        });
-    }
-    if !owner_ok {
-        return reject_or_skip(OwnershipError::ForeignOwner {
-            path: path.to_path_buf(),
-            uid: meta.uid(),
-        });
-    }
-    if meta.nlink() > 1 {
-        return reject_or_skip(OwnershipError::HardLink {
-            path: path.to_path_buf(),
-            links: meta.nlink(),
-        });
-    }
-    Ok(if already {
+    let already = entry.uid == spec.service_uid && entry.gid == spec.service_gid;
+    let owner_ok = entry.uid == spec.owner_uid || entry.uid == spec.service_uid;
+    let chown_or_already = if already {
         Verdict::AlreadyOwned
     } else {
         Verdict::Chown
-    })
+    };
+
+    match entry.kind {
+        Kind::Dir => {
+            if !owner_ok && publish {
+                return Err(OwnershipError::ForeignOwner {
+                    path: path.to_path_buf(),
+                    uid: entry.uid,
+                });
+            }
+            Ok(chown_or_already)
+        }
+        Kind::Special => reject_or_skip(OwnershipError::SpecialFile {
+            path: path.to_path_buf(),
+        }),
+        Kind::File | Kind::Symlink => {
+            if !owner_ok {
+                return reject_or_skip(OwnershipError::ForeignOwner {
+                    path: path.to_path_buf(),
+                    uid: entry.uid,
+                });
+            }
+            if entry.nlink > 1 {
+                return reject_or_skip(OwnershipError::HardLink {
+                    path: path.to_path_buf(),
+                    links: entry.nlink,
+                });
+            }
+            Ok(chown_or_already)
+        }
+    }
+}
+
+/// A sub-directory found in a listing, still to be taken over and listed.
+/// It holds its parent open: the parent is already service-owned and
+/// `0700`, so `name` in it cannot change any more.
+struct PendingDir {
+    parent: Rc<Dir>,
+    name: CString,
+    path: PathBuf,
+    /// What the listing saw (`fstatat`); the opened directory must have
+    /// the same `(dev, ino)`.
+    entry: Entry,
 }
 
 /// Make the inbox at `inbox` owned by the service account (module docs).
@@ -234,71 +362,189 @@ pub fn take_ownership(
     spec: &OwnershipSpec,
 ) -> Result<OwnershipSummary, OwnershipError> {
     let mut summary = OwnershipSummary::default();
-    let top = match std::fs::symlink_metadata(inbox) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(summary),
-        Err(e) => return Err(io_err(inbox)(e)),
+    // The inbox base is not writable by users, so the inbox's own name is
+    // fixed and may be used like an entry of a frozen directory.
+    let name = CString::new(inbox.as_os_str().as_bytes()).map_err(|e| OwnershipError::Io {
+        path: inbox.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, e),
+    })?;
+    let entry = match fstatat(None, name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(st) => Entry::from(&st),
+        Err(Errno::ENOENT) => return Ok(summary),
+        Err(e) => return Err(errno_err(inbox)(e)),
     };
-    if !top.file_type().is_dir() {
+    if entry.kind != Kind::Dir {
         return Err(OwnershipError::NotADirectory {
             path: inbox.to_path_buf(),
         });
     }
 
-    // Directories still to list. Each is already service-owned when pushed.
+    // Depth-first. Open descriptors: the directories that still have
+    // children on the stack, i.e. about the current depth.
     let mut pending = Vec::new();
-    visit(inbox, &top, spec, &mut summary, &mut pending)?;
-
+    take_dir(None, &name, inbox, &entry, spec, &mut summary, &mut pending)?;
     while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).map_err(io_err(&dir))? {
-            let entry = entry.map_err(io_err(&dir))?;
-            let path = entry.path();
-            let meta = std::fs::symlink_metadata(&path).map_err(io_err(&path))?;
-            visit(&path, &meta, spec, &mut summary, &mut pending)?;
-        }
+        take_dir(
+            Some(dir.parent.as_raw_fd()),
+            &dir.name,
+            &dir.path,
+            &dir.entry,
+            spec,
+            &mut summary,
+            &mut pending,
+        )?;
     }
     Ok(summary)
 }
 
-/// Judge and (if needed) chown one entry; queue directories for listing.
-fn visit(
+/// Take over the directory `name` in `parent` (judge, `fchownat`,
+/// `fchmodat 0700`), then open and list it: leaves are handled at once,
+/// sub-directories are queued.
+///
+/// `parent` is frozen already (or, for the inbox itself, `None` and `name`
+/// is the inbox path in the non-user-writable base), so `name` cannot be
+/// swapped and the `*at` calls act on the directory `entry` describes. The
+/// opened descriptor is still checked against `entry`'s `(dev, ino)`.
+///
+/// The order matters: once the directory is service-owned **and** `0700`,
+/// the user can neither change its mode back nor add, remove or rename
+/// entries in it, so the names listed afterwards stay put. A chown alone is
+/// not enough: it keeps group/other write bits (REVIEW.md rev. 3, S1).
+/// Changing the mode before opening also lets the walk enter a directory
+/// the user made `0000` without relying on `CAP_DAC_READ_SEARCH`.
+fn take_dir(
+    parent: Option<RawFd>,
+    name: &CStr,
     path: &Path,
-    meta: &std::fs::Metadata,
+    entry: &Entry,
     spec: &OwnershipSpec,
     summary: &mut OwnershipSummary,
-    pending: &mut Vec<PathBuf>,
+    pending: &mut Vec<PendingDir>,
 ) -> Result<(), OwnershipError> {
     summary.entries += 1;
-    match judge(path, meta, spec)? {
+    match judge(path, entry, spec)? {
+        Verdict::Chown => {
+            fchownat(
+                parent,
+                name,
+                Some(Uid::from_raw(spec.service_uid)),
+                Some(Gid::from_raw(spec.service_gid)),
+                AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .map_err(errno_err(path))?;
+            summary.changed += 1;
+        }
+        Verdict::AlreadyOwned => {}
+        Verdict::Skip => unreachable!("directories are never skipped"),
+    }
+    if entry.perm != DIR_MODE {
+        // Needs CAP_FOWNER: the directory now belongs to the service
+        // account. NoFollowSymlink: fails rather than follows if the name
+        // were a symlink after all.
+        fchmodat(
+            parent,
+            name,
+            Mode::from_bits_truncate(DIR_MODE),
+            FchmodatFlags::NoFollowSymlink,
+        )
+        .map_err(errno_err(path))?;
+    }
+
+    let fd =
+        nix::fcntl::openat(parent, name, dir_flags(), Mode::empty()).map_err(errno_err(path))?;
+    // SAFETY: `openat` just returned this descriptor and nothing else owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let opened = Entry::from(&fstat(fd.as_raw_fd()).map_err(errno_err(path))?);
+    if (opened.dev, opened.ino) != (entry.dev, entry.ino) {
+        // Cannot happen while the parent is frozen; refuse rather than list
+        // a directory that was not judged.
+        return Err(OwnershipError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::other("directory changed during the take-over"),
+        });
+    }
+
+    let mut dir = Dir::from(fd).map_err(errno_err(path))?;
+    let dir_fd = dir.as_raw_fd();
+    let mut subdirs = Vec::new();
+    for item in dir.iter() {
+        let item = item.map_err(errno_err(path))?;
+        let name = item.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let child = path.join(OsStr::from_bytes(name.to_bytes()));
+        let st =
+            fstatat(Some(dir_fd), name, AtFlags::AT_SYMLINK_NOFOLLOW).map_err(errno_err(&child))?;
+        let entry = Entry::from(&st);
+        if entry.kind == Kind::Dir {
+            subdirs.push((name.to_owned(), child, entry));
+        } else {
+            take_leaf(dir_fd, name, &child, &entry, spec, summary)?;
+        }
+    }
+    let parent = Rc::new(dir);
+    pending.extend(subdirs.into_iter().map(|(name, path, entry)| PendingDir {
+        parent: Rc::clone(&parent),
+        name,
+        path,
+        entry,
+    }));
+    Ok(())
+}
+
+/// Judge and take over one non-directory `name` in the (already frozen)
+/// directory `dir_fd`. Symlinks are changed themselves, never followed. A
+/// publish also makes regular files `0600`, so a file the user left
+/// group/other-writable cannot be rewritten after the take-over, and one
+/// they made unreadable (`0000`) can still be copied.
+fn take_leaf(
+    dir_fd: RawFd,
+    name: &CStr,
+    path: &Path,
+    entry: &Entry,
+    spec: &OwnershipSpec,
+    summary: &mut OwnershipSummary,
+) -> Result<(), OwnershipError> {
+    summary.entries += 1;
+    match judge(path, entry, spec)? {
         Verdict::Skip => {
             summary.skipped += 1;
             return Ok(());
         }
         Verdict::Chown => {
-            std::os::unix::fs::lchown(path, Some(spec.service_uid), Some(spec.service_gid))
-                .map_err(io_err(path))?;
+            fchownat(
+                Some(dir_fd),
+                name,
+                Some(Uid::from_raw(spec.service_uid)),
+                Some(Gid::from_raw(spec.service_gid)),
+                AtFlags::AT_SYMLINK_NOFOLLOW,
+            )
+            .map_err(errno_err(path))?;
             summary.changed += 1;
         }
         Verdict::AlreadyOwned => {}
     }
-    if meta.file_type().is_dir() {
-        pending.push(path.to_path_buf());
+    if spec.mode == OwnershipMode::Publish && entry.kind == Kind::File && entry.perm != FILE_MODE {
+        // NoFollowSymlink: the name was just seen as a regular file and its
+        // directory is frozen; should it be a symlink anyway, this fails
+        // (EOPNOTSUPP) instead of changing the link's target.
+        fchmodat(
+            Some(dir_fd),
+            name,
+            Mode::from_bits_truncate(FILE_MODE),
+            FchmodatFlags::NoFollowSymlink,
+        )
+        .map_err(errno_err(path))?;
     }
     Ok(())
 }
 
-/// After [`take_ownership`], run as the service account: make every
-/// service-owned directory `0700` and, for a publish, every service-owned
-/// regular file `0600`.
-///
-/// The user may have left modes that keep even the owner out (`0000`); the
-/// new owner may change them without any capability. Directories are fixed
-/// before they are listed. Entries owned by someone else (left by a delete)
-/// and symlinks are not touched. A missing inbox is a success.
-pub fn normalize_modes(inbox: &Path, mode: OwnershipMode, service_uid: u32) -> io::Result<()> {
-    let set = |path: &Path, bits: u32| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))
-    };
+/// In the main container, after the init container reported success:
+/// confirm the inbox (if it still exists) is a directory owned by the
+/// service account. A cheap guard against a report that does not belong
+/// to this inbox; the init container has already fixed every mode.
+pub fn check_taken_over(inbox: &Path, service_uid: u32) -> io::Result<()> {
     let top = match std::fs::symlink_metadata(inbox) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -309,23 +555,6 @@ pub fn normalize_modes(inbox: &Path, mode: OwnershipMode, service_uid: u32) -> i
             io::ErrorKind::PermissionDenied,
             format!("{inbox:?} is not a directory owned by uid {service_uid}"),
         ));
-    }
-    set(inbox, 0o700)?;
-    let mut pending = vec![inbox.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
-            let meta = std::fs::symlink_metadata(&path)?;
-            if meta.uid() != service_uid {
-                continue;
-            }
-            if meta.is_dir() {
-                set(&path, 0o700)?;
-                pending.push(path);
-            } else if meta.is_file() && mode == OwnershipMode::Publish {
-                set(&path, 0o600)?;
-            }
-        }
     }
     Ok(())
 }

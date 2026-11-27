@@ -12,7 +12,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use crate::config::{InboxOwnership, parse_inbox_ownership, parse_service_id};
 use crate::storage::ownership::{
     FOREIGN_OWNER_CODE, HARD_LINK_CODE, NOT_A_DIRECTORY_CODE, OWNERSHIP_FAILED_CODE, OwnershipMode,
-    OwnershipReport, OwnershipSpec, OwnershipSummary, SPECIAL_FILE_CODE, normalize_modes,
+    OwnershipReport, OwnershipSpec, OwnershipSummary, SPECIAL_FILE_CODE, check_taken_over,
     read_report, take_ownership, write_report,
 };
 
@@ -156,32 +156,35 @@ fn refused_chown_is_ownership_failed() {
     assert_eq!(code(take_ownership(&inbox, &s)), OWNERSHIP_FAILED_CODE);
 }
 
-/// As the new owner, the job makes directories 0700 and (publish) files
-/// 0600, so a user cannot lock the job out with mode 0000. Directories are
-/// fixed before they are listed.
+fn mode(path: &std::path::Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// The walk makes directories 0700 and (publish) files 0600 before it lists
+/// them, so a user cannot lock the job out with mode 0000 and cannot keep
+/// write access through group/other bits. A directory the user made 0000 is
+/// entered without relying on CAP_DAC_READ_SEARCH.
 #[test]
-fn normalize_modes_repairs_permissions() {
+fn publish_fixes_modes() {
     let (_root, inbox) = inbox();
     fs::set_permissions(
         inbox.join("sub/deep/c.txt"),
         fs::Permissions::from_mode(0o000),
     )
     .unwrap();
+    fs::set_permissions(inbox.join("a.txt"), fs::Permissions::from_mode(0o4777)).unwrap();
     fs::set_permissions(inbox.join("sub/deep"), fs::Permissions::from_mode(0o000)).unwrap();
-    fs::set_permissions(inbox.join("sub"), fs::Permissions::from_mode(0o500)).unwrap();
+    fs::set_permissions(inbox.join("sub"), fs::Permissions::from_mode(0o3777)).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o777)).unwrap();
 
-    normalize_modes(&inbox, OwnershipMode::Publish, uid()).unwrap();
+    let summary = take_ownership(&inbox, &spec(uid(), OwnershipMode::Publish)).unwrap();
+    assert_eq!(summary.entries, 7);
 
-    let mode = |p: &str| {
-        fs::symlink_metadata(inbox.join(p))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777
-    };
-    assert_eq!(mode("sub"), 0o700);
-    assert_eq!(mode("sub/deep"), 0o700);
-    assert_eq!(mode("sub/deep/c.txt"), 0o600);
+    assert_eq!(mode(&inbox), 0o700);
+    assert_eq!(mode(&inbox.join("sub")), 0o700, "setgid/sticky cleared");
+    assert_eq!(mode(&inbox.join("sub/deep")), 0o700);
+    assert_eq!(mode(&inbox.join("a.txt")), 0o600, "setuid cleared");
+    assert_eq!(mode(&inbox.join("sub/deep/c.txt")), 0o600);
     assert_eq!(
         fs::read_to_string(inbox.join("sub/deep/c.txt")).unwrap(),
         "c"
@@ -190,25 +193,100 @@ fn normalize_modes_repairs_permissions() {
 
 /// A delete only needs directories writable; file modes are left alone.
 #[test]
-fn normalize_modes_for_delete_leaves_files() {
+fn delete_fixes_directories_only() {
     let (_root, inbox) = inbox();
     fs::set_permissions(inbox.join("a.txt"), fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(inbox.join("sub"), fs::Permissions::from_mode(0o500)).unwrap();
 
-    normalize_modes(&inbox, OwnershipMode::Delete, uid()).unwrap();
+    take_ownership(&inbox, &spec(uid(), OwnershipMode::Delete)).unwrap();
 
-    let mode = |p: &str| fs::metadata(inbox.join(p)).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode("sub"), 0o700);
-    assert_eq!(mode("a.txt"), 0o444);
+    assert_eq!(mode(&inbox.join("sub")), 0o700);
+    assert_eq!(mode(&inbox.join("a.txt")), 0o444);
+}
+
+/// REVIEW.md rev. 3, S1: a directory the user made world-writable must not
+/// stay writable for them after the take-over. Run as root, with the inbox
+/// owned by an unprivileged "user" who then tries to add an entry; skipped
+/// otherwise (an unprivileged test cannot change owners or act as another
+/// user).
+#[test]
+fn world_writable_directory_is_frozen() {
+    if !is_root() {
+        eprintln!("skipped: needs root to act as another user");
+        return;
+    }
+    const USER: u32 = 54321;
+    const SERVICE: u32 = 54322;
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let inbox = root.path().join("inbox");
+    fs::create_dir_all(inbox.join("sub")).unwrap();
+    for dir in [&inbox, &inbox.join("sub")] {
+        std::os::unix::fs::chown(dir, Some(USER), Some(USER)).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o777)).unwrap();
+    }
+
+    let spec = OwnershipSpec {
+        owner_uid: USER,
+        service_uid: SERVICE,
+        service_gid: SERVICE,
+        mode: OwnershipMode::Publish,
+    };
+    take_ownership(&inbox, &spec).unwrap();
+    assert_eq!(mode(&inbox.join("sub")), 0o700);
+    assert_eq!(fs::metadata(inbox.join("sub")).unwrap().uid(), SERVICE);
+
+    // As the user (in a child, so this test process keeps its ids): adding
+    // an entry is refused.
+    let status = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!(
+            "exec setpriv --reuid={USER} --regid={USER} --clear-groups touch {}",
+            inbox.join("sub/planted").display()
+        ))
+        .status()
+        .unwrap();
+    assert!(!status.success(), "the user could still write");
+    assert!(!inbox.join("sub/planted").exists());
+}
+
+/// REVIEW.md rev. 3, S1: a symlink to a directory is never walked, not even
+/// in delete mode (which chowns every directory it reaches).
+#[test]
+fn symlinked_directory_is_not_walked() {
+    let (root, inbox) = inbox();
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("x"), "x").unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, inbox.join("sub/dirlink")).unwrap();
+
+    let summary = take_ownership(&inbox, &spec(uid(), OwnershipMode::Delete)).unwrap();
+    assert_eq!(summary.entries, 8, "the link counts, its target does not");
+    assert_eq!(mode(&elsewhere), 0o755, "target directory untouched");
+}
+
+/// The inbox itself is refused when it is a symlink, even to a directory.
+#[test]
+fn symlinked_inbox_is_refused() {
+    let (root, inbox) = inbox();
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&inbox, &link).unwrap();
+    assert_eq!(
+        code(take_ownership(&link, &spec(uid(), OwnershipMode::Delete))),
+        NOT_A_DIRECTORY_CODE
+    );
 }
 
 /// The main container refuses an inbox it does not own (the take-over did
 /// not happen); a missing inbox is fine.
 #[test]
-fn normalize_modes_requires_service_owned_inbox() {
+fn check_taken_over_requires_service_owned_inbox() {
     let (root, inbox) = inbox();
-    assert!(normalize_modes(&inbox, OwnershipMode::Publish, uid().wrapping_add(1)).is_err());
-    normalize_modes(&root.path().join("gone"), OwnershipMode::Publish, uid()).unwrap();
+    check_taken_over(&inbox, uid()).unwrap();
+    assert!(check_taken_over(&inbox, uid().wrapping_add(1)).is_err());
+    assert!(check_taken_over(&inbox.join("a.txt"), uid()).is_err());
+    check_taken_over(&root.path().join("gone"), uid()).unwrap();
 }
 
 #[test]
