@@ -92,6 +92,23 @@ fn config_file_must_be_trusted() {
     // Missing, or a directory.
     assert!(load_config(&dir.path().join("none"), uid).is_err());
     assert!(load_config(dir.path(), uid).is_err());
+
+    // A symlink to a trusted file is not followed.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let link = dir.path().join("link.conf");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(
+        load_config(&link, uid).unwrap_err().exit_code(),
+        exit::CONFIG
+    );
+
+    // A directory others may write (without the sticky bit) could have the
+    // file swapped: refused. With the sticky bit (like /tmp) it is fine.
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
+    let err = load_config(&path, uid).unwrap_err().to_string();
+    assert!(err.contains("directory"), "{err}");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o1777)).unwrap();
+    assert!(load_config(&path, uid).is_ok());
 }
 
 #[test]

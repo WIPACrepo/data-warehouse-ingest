@@ -356,7 +356,10 @@ over before it publishes or deletes it ([architecture decision 23](architecture.
 **`/etc/citadel/mkinbox.conf`** (fixed path; mount a ConfigMap there,
 read-only, so it is root-owned and not writable): the helper's own
 settings. `inbox_base` must equal `CITADEL_INBOX_BASE_PATH` (checked at
-startup).
+startup). Mount the single key with `subPath` so the file is a regular file:
+a whole-directory ConfigMap mount exposes its keys as symlinks, which the
+helper refuses. It also refuses the file if any directory above it is not
+owned by root or is writable by others (unless sticky).
 
 ```text
 inbox_base = /srv/inboxes

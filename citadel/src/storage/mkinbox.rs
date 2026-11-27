@@ -168,11 +168,41 @@ pub fn parse_config(path: &Path, text: &str) -> Result<MkinboxConfig, MkinboxErr
 }
 
 /// Read and parse the configuration at `path`, which must be a regular file
-/// owned by `trusted_uid` (root in production) and not writable by group or
-/// others.
+/// owned by `trusted_uid` (root in production), not writable by group or
+/// others and not a symlink, in directories owned by root or `trusted_uid`
+/// that only their owner can write (sticky directories excepted).
 pub fn load_config(path: &Path, trusted_uid: u32) -> Result<MkinboxConfig, MkinboxError> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).map_err(|e| config_err(path, e.to_string()))?;
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let trusted = |m: &std::fs::Metadata| m.uid() == trusted_uid || m.uid() == 0;
+
+    // Every directory above the file must be trusted too, or whoever can
+    // write one could swap the file. World-writable only with the sticky bit
+    // (like /tmp), as OpenSSH's safe-path check.
+    let parent = path
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .ok_or_else(|| config_err(path, "cannot resolve its directory"))?;
+    for dir in parent.ancestors() {
+        let meta = std::fs::symlink_metadata(dir).map_err(|e| config_err(path, e.to_string()))?;
+        if !trusted(&meta) || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0) {
+            return Err(config_err(
+                path,
+                format!("directory {dir:?} is not root-owned or is writable by others"),
+            ));
+        }
+    }
+
+    // Check and read the same open file (no stat-then-open window); never
+    // through a symlink.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(parent.join(path.file_name().unwrap_or_default()))
+        .map_err(|e| config_err(path, e.to_string()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| config_err(path, e.to_string()))?;
     if !meta.is_file() {
         return Err(config_err(path, "not a regular file"));
     }
@@ -185,7 +215,9 @@ pub fn load_config(path: &Path, trusted_uid: u32) -> Result<MkinboxConfig, Mkinb
     if meta.mode() & 0o022 != 0 {
         return Err(config_err(path, "writable by group or others"));
     }
-    let text = std::fs::read_to_string(path).map_err(|e| config_err(path, e.to_string()))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| config_err(path, e.to_string()))?;
     parse_config(path, &text)
 }
 
