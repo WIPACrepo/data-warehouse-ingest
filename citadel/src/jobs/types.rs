@@ -31,6 +31,10 @@ pub enum JobType {
         /// than `CITADEL_INBOX_MAX_TOTAL_BYTES` (architecture decision 26).
         #[serde(default)]
         declared_size: Option<u64>,
+        /// The inbox's destination (`InboxDB.destination`) when the job was
+        /// created: the publish lands in `{destination path}/{warehouse_path}`
+        /// (architecture decision 28).
+        destination: String,
     },
     DeleteInbox {
         inbox_id: ObjectId,

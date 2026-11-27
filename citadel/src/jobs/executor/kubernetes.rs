@@ -116,6 +116,20 @@ impl KubernetesExecutor {
                 "CITADEL_KUBE_JOB_VOLUMES_FILE is not set; cannot mount job storage".to_string(),
             )
         })?;
+        // Exactly the volumes this job needs (decision 28): inbox and own
+        // destination read-write, link sources read-only.
+        let destination = match &job.job_type {
+            crate::jobs::types::JobType::PublishInbox { destination, .. } => {
+                Some(destination.as_str())
+            }
+            crate::jobs::types::JobType::DeleteInbox { .. } => None,
+        };
+        let mounts = job_volumes.mounts_for(destination).ok_or_else(|| {
+            AppError::InvalidPublishParameters(format!(
+                "unknown destination '{}'",
+                destination.unwrap_or_default()
+            ))
+        })?;
         let required = |name: &Option<String>, var: &str| {
             name.clone()
                 .filter(|n| !n.trim().is_empty())
@@ -255,23 +269,12 @@ impl KubernetesExecutor {
                         mount_path: "/tmp".to_string(),
                         ..Default::default()
                     },
-                    VolumeMount {
-                        name: "inboxes".to_string(),
-                        mount_path: config.inbox_base_path.to_string_lossy().to_string(),
-                        ..Default::default()
-                    },
-                    VolumeMount {
-                        name: "protected".to_string(),
-                        mount_path: config.protected_base_path.to_string_lossy().to_string(),
-                        ..Default::default()
-                    },
                 ]
                 .into_iter()
-                // Link sources: read-only, whatever the file says.
-                .chain(job_volumes.link_sources.iter().map(|l| VolumeMount {
-                    name: l.volume.name.clone(),
-                    mount_path: l.mount_path.to_string_lossy().to_string(),
-                    read_only: Some(true),
+                .chain(mounts.iter().map(|m| VolumeMount {
+                    name: m.volume.volume.name.clone(),
+                    mount_path: m.volume.mount_path.to_string_lossy().to_string(),
+                    read_only: Some(m.read_only),
                     ..Default::default()
                 }))
                 .collect(),
@@ -298,10 +301,8 @@ impl KubernetesExecutor {
                 empty_dir: Some(EmptyDirVolumeSource::default()),
                 ..Default::default()
             },
-            job_volumes.inbox.clone(),
-            job_volumes.protected.clone(),
         ];
-        volumes.extend(job_volumes.link_sources.iter().map(|l| l.volume.clone()));
+        volumes.extend(mounts.iter().map(|m| m.volume.volume.clone()));
         // Inbox ownership (DESIGN_GOALS F11): an init container takes the
         // inbox over before the main container starts, and passes its result
         // through a shared emptyDir.
@@ -654,18 +655,25 @@ fn take_ownership_container(
             }),
             ..Default::default()
         }),
-        volume_mounts: Some(vec![
-            VolumeMount {
-                name: "inboxes".to_string(),
-                mount_path: config.inbox_base_path.to_string_lossy().to_string(),
-                ..Default::default()
-            },
-            VolumeMount {
-                name: OWNERSHIP_VOLUME.to_string(),
-                mount_path: super::OWNERSHIP_REPORT_DIR.to_string(),
-                ..Default::default()
-            },
-        ]),
+        // The inbox's volumes only: the take-over never sees a destination
+        // or a link source.
+        volume_mounts: Some(
+            config
+                .kube_job_volumes
+                .iter()
+                .flat_map(|v| v.inbox_mounts())
+                .map(|v| VolumeMount {
+                    name: v.volume.name.clone(),
+                    mount_path: v.mount_path.to_string_lossy().to_string(),
+                    ..Default::default()
+                })
+                .chain([VolumeMount {
+                    name: OWNERSHIP_VOLUME.to_string(),
+                    mount_path: super::OWNERSHIP_REPORT_DIR.to_string(),
+                    ..Default::default()
+                }])
+                .collect(),
+        ),
         ..Default::default()
     }
 }
@@ -761,6 +769,7 @@ mod tests {
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -853,6 +862,7 @@ mod namespace_tests {
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -882,6 +892,7 @@ mod namespace_tests {
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "kubernetes",
         );
@@ -907,14 +918,26 @@ pub(crate) mod storage_tests {
     use crate::jobs::types::JobType;
     use mongodb::bson::oid::ObjectId;
 
-    /// Job volumes used by [`storage_config`]: PVCs for inbox and
-    /// warehouse, one hostPath link source.
+    /// Job volumes used by [`storage_config`]: PVCs for the inbox and the
+    /// `warehouse` destination, a second destination `other` on its own
+    /// volume, one hostPath link source.
     pub(crate) const TEST_VOLUMES: &str = r#"{
-        "inbox": { "persistentVolumeClaim": { "claimName": "inbox-pvc" } },
-        "protected": { "persistentVolumeClaim": { "claimName": "warehouse-pvc" } },
-        "link_sources": [
-            { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
-        ]
+        "volumes": {
+            "inboxes":   { "mount_path": "/srv/inboxes",
+                           "source": { "persistentVolumeClaim": { "claimName": "inbox-pvc" } } },
+            "protected": { "mount_path": "/srv/warehouse",
+                           "source": { "persistentVolumeClaim": { "claimName": "warehouse-pvc" } } },
+            "other-vol": { "mount_path": "/srv/other",
+                           "source": { "persistentVolumeClaim": { "claimName": "other-pvc" } } },
+            "link-source-0": { "mount_path": "/data/user",
+                           "source": { "hostPath": { "path": "/data/user", "type": "Directory" } } }
+        },
+        "inbox": { "path": "/srv/inboxes", "volumes": ["inboxes"] },
+        "destinations": {
+            "warehouse": { "path": "/srv/warehouse", "volumes": ["protected"] },
+            "other":     { "path": "/srv/other/area", "volumes": ["other-vol"] }
+        },
+        "link_sources": [ { "path": "/data/user", "volumes": ["link-source-0"] } ]
     }"#;
 
     /// A Kubernetes-ready config: job volumes set, absolute base paths.
@@ -923,7 +946,7 @@ pub(crate) mod storage_tests {
         let mut config = CitadelConfig {
             kube_callback_base_url: Some("http://citadel.dw.svc.cluster.local:8081/".into()),
             inbox_base_path: "/srv/inboxes".into(),
-            protected_base_path: "/srv/warehouse".into(),
+            destinations: volumes.destination_paths(),
             ..CitadelConfig::default()
         };
         config.inbox.external_symlink_roots = volumes.link_roots();
@@ -960,6 +983,7 @@ pub(crate) mod storage_tests {
             warehouse_path: warehouse_path.to_string(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         }
     }
 
@@ -1172,6 +1196,41 @@ pub(crate) mod storage_tests {
         assert_eq!(pod.automount_service_account_token, Some(false));
         let seccomp = pod.security_context.unwrap().seccomp_profile.unwrap();
         assert_eq!(seccomp.type_, "RuntimeDefault");
+    }
+
+    /// Decision 28: a publish mounts its own destination's volumes
+    /// read-write and no other destination; its paths come from that
+    /// destination. An unknown destination is an error.
+    #[test]
+    fn test_publish_uses_its_destination() {
+        let id = ObjectId::new();
+        let mut job_type = publish(id, "/exp/run1");
+        if let JobType::PublishInbox { destination, .. } = &mut job_type {
+            *destination = "other".to_string();
+        }
+        let pod = pod(&storage_config(), job_type.clone(), id);
+        let mounts: BTreeMap<String, Option<bool>> = pod.containers[0]
+            .volume_mounts
+            .clone()
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.name, m.read_only))
+            .collect();
+        assert_eq!(mounts["other-vol"], Some(false));
+        assert_eq!(mounts["inboxes"], Some(false));
+        assert_eq!(mounts["link-source-0"], Some(true));
+        assert!(!mounts.contains_key("protected"), "{mounts:?}");
+        let env = env(&pod);
+        assert_eq!(env["WAREHOUSE_PATH"], "/srv/other/area/exp/run1");
+        assert_eq!(env["CITADEL_PROTECTED_BASE_PATH"], "/srv/other/area");
+
+        if let JobType::PublishInbox { destination, .. } = &mut job_type {
+            *destination = "nope".to_string();
+        }
+        let job = JobDB::new("j".to_string(), id, job_type, "kubernetes");
+        assert!(
+            KubernetesExecutor::create_job_spec_static(&storage_config(), "ns", &job, "t").is_err()
+        );
     }
 
     #[test]

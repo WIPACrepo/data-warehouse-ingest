@@ -147,7 +147,7 @@ impl Harness {
             mongodb_uri: mongo_uri,
             mongodb_database: db_name.clone(),
             inbox_base_path: tmp.path().join("inboxes"),
-            protected_base_path: tmp.path().join("protected"),
+            destinations: [("warehouse".to_string(), tmp.path().join("protected"))].into(),
             barbican_api_url: barbican_url.clone(),
             barbican_api_retry_max: 1,
             barbican_api_retry_backoff_ms: 10,
@@ -159,7 +159,7 @@ impl Harness {
             ..citadel::config::CitadelConfig::default()
         };
         std::fs::create_dir_all(&c_config.inbox_base_path).unwrap();
-        std::fs::create_dir_all(&c_config.protected_base_path).unwrap();
+        std::fs::create_dir_all(&c_config.destinations["warehouse"]).unwrap();
         let executor = Arc::new(ScriptedExecutor::default());
         let barbican_client =
             citadel::integrations::barbican::BarbicanClient::new(c_config.clone())

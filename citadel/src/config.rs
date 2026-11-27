@@ -152,6 +152,29 @@ pub fn parse_external_roots(val: &str) -> Result<Vec<PathBuf>, ConfigError> {
         .collect()
 }
 
+/// Parse `CITADEL_DESTINATIONS`: `name=/path` pairs, comma-separated.
+pub fn parse_destinations(
+    val: &str,
+) -> Result<std::collections::BTreeMap<String, PathBuf>, ConfigError> {
+    let invalid = |why: String| ConfigError::InvalidValue("CITADEL_DESTINATIONS".to_string(), why);
+    let mut out = std::collections::BTreeMap::new();
+    for item in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (name, path) = item
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("'{item}' is not name=/path")))?;
+        if out
+            .insert(name.trim().to_string(), PathBuf::from(path.trim()))
+            .is_some()
+        {
+            return Err(invalid(format!(
+                "destination '{}' named twice",
+                name.trim()
+            )));
+        }
+    }
+    Ok(out)
+}
+
 /// Paths an external-symlink root may not equal, contain or lie inside:
 /// Citadel's own data and secrets in job pods.
 pub const RESERVED_JOB_PATHS: [&str; 2] = ["/etc/citadel", "/run/citadel"];
@@ -233,6 +256,14 @@ pub struct CitadelConfig {
     pub job_callback_secret_file: PathBuf,
 
     // Warehouse protection
+    /// Where publishes land, by destination name (architecture decision 28):
+    /// the job volumes file's `destinations` with Kubernetes, else
+    /// `CITADEL_DESTINATIONS` (`name=/path,...`; default
+    /// `warehouse=./data/protected`). Must match Barbican's names.
+    pub destinations: std::collections::BTreeMap<String, PathBuf>,
+    /// **In a job**: the path of the destination this publish writes into
+    /// (`CITADEL_PROTECTED_BASE_PATH`, set per job by the executor). The
+    /// transfer validates containment against it. Unused by the service.
     pub protected_base_path: PathBuf,
 
     // Inbox ownership (DESIGN_GOALS F11)
@@ -306,6 +337,7 @@ impl Default for CitadelConfig {
             bind_address: "127.0.0.1:8081".to_string(),
             prometheus_port: 9090,
             inbox_base_path: PathBuf::from("./data/inboxes"),
+            destinations: [("warehouse".to_string(), PathBuf::from("./data/protected"))].into(),
             protected_base_path: PathBuf::from("./data/protected"),
             mongodb_uri: "mongodb://localhost:27017".to_string(),
             mongodb_database: "data_warehouse".to_string(),
@@ -376,6 +408,9 @@ impl CitadelConfig {
         }
         if let Ok(val) = std::env::var("CITADEL_PROTECTED_BASE_PATH") {
             config.protected_base_path = PathBuf::from(val);
+        }
+        if let Ok(val) = std::env::var("CITADEL_DESTINATIONS") {
+            config.destinations = parse_destinations(&val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_MONGODB_URI") {
             config.mongodb_uri = val;
@@ -645,9 +680,28 @@ impl CitadelConfig {
             })?;
         }
 
-        // With a volumes file, the link sources are the roots (one source of
-        // truth); job pods get the roots, not the file.
+        // With a volumes file, the link sources are the roots and its
+        // destinations the destinations (one source of truth); job pods get
+        // paths, not the file.
         if let Some(volumes) = &config.kube_job_volumes {
+            if std::env::var_os("CITADEL_DESTINATIONS").is_some() {
+                return Err(ConfigError::InvalidValue(
+                    "CITADEL_DESTINATIONS".to_string(),
+                    "must not be set together with CITADEL_KUBE_JOB_VOLUMES_FILE \
+                     (its destinations are used)"
+                        .to_string(),
+                ));
+            }
+            if volumes.inbox.path != config.inbox_base_path {
+                return Err(ConfigError::InvalidValue(
+                    "CITADEL_KUBE_JOB_VOLUMES_FILE".to_string(),
+                    format!(
+                        "inbox.path {:?} must equal CITADEL_INBOX_BASE_PATH {:?}",
+                        volumes.inbox.path, config.inbox_base_path
+                    ),
+                ));
+            }
+            config.destinations = volumes.destination_paths();
             if !config.inbox.external_symlink_roots.is_empty() {
                 return Err(ConfigError::InvalidValue(
                     "CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS".to_string(),
@@ -658,6 +712,7 @@ impl CitadelConfig {
             }
             config.inbox.external_symlink_roots = volumes.link_roots();
         }
+        config.validate_destinations()?;
         config.validate_external_roots()?;
         config.validate_request_timeout()?;
         // `validate_job_storage` is NOT called here: `citadel-job` pods also
@@ -742,10 +797,7 @@ impl CitadelConfig {
                     .to_string(),
             ));
         }
-        for (var, path) in [
-            ("CITADEL_INBOX_BASE_PATH", &self.inbox_base_path),
-            ("CITADEL_PROTECTED_BASE_PATH", &self.protected_base_path),
-        ] {
+        for (var, path) in [("CITADEL_INBOX_BASE_PATH", &self.inbox_base_path)] {
             if !path.is_absolute() {
                 return Err(ConfigError::InvalidValue(
                     var.to_string(),
@@ -765,6 +817,40 @@ impl CitadelConfig {
     /// (`storage::mkinbox::check_installation`). Called by the service at
     /// startup (main.rs), so a broken image or deployment fails the deploy,
     /// not every create.
+    /// Destinations: at least one; valid names; paths that do not overlap
+    /// each other or the inbox base (a publish must never write into
+    /// another destination or an inbox). Lexical; absolute paths are
+    /// required with the Kubernetes executor (checked in the volumes file).
+    pub fn validate_destinations(&self) -> Result<(), ConfigError> {
+        let invalid =
+            |why: String| ConfigError::InvalidValue("CITADEL_DESTINATIONS".to_string(), why);
+        if self.destinations.is_empty() {
+            return Err(invalid("must name at least one destination".to_string()));
+        }
+        let overlaps =
+            |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
+        let entries: Vec<_> = self.destinations.iter().collect();
+        for (i, (name, path)) in entries.iter().enumerate() {
+            common::warehouse::check_destination_name(name).map_err(invalid)?;
+            if path.as_os_str().is_empty() {
+                return Err(invalid(format!("destination '{name}' has no path")));
+            }
+            if overlaps(path, &self.inbox_base_path) {
+                return Err(invalid(format!(
+                    "destination '{name}' ({path:?}) overlaps CITADEL_INBOX_BASE_PATH"
+                )));
+            }
+            for (other, other_path) in &entries[i + 1..] {
+                if overlaps(path, other_path) {
+                    return Err(invalid(format!(
+                        "destinations '{name}' and '{other}' overlap"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// External-symlink roots must not equal, contain or lie inside the
     /// inbox base (other users' inboxes), the warehouse, or Citadel's own
     /// paths in job pods ([`RESERVED_JOB_PATHS`]): a symlink could otherwise
@@ -774,13 +860,12 @@ impl CitadelConfig {
         let overlaps =
             |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
         let reserved: Vec<(String, PathBuf)> = [
+            // Destinations are not reserved: an operator may list one as a
+            // link source (decision 28); in-progress entries are refused by
+            // the transfer's `.citadel-` rule.
             (
                 "CITADEL_INBOX_BASE_PATH".to_string(),
                 self.inbox_base_path.clone(),
-            ),
-            (
-                "CITADEL_PROTECTED_BASE_PATH".to_string(),
-                self.protected_base_path.clone(),
             ),
         ]
         .into_iter()
@@ -873,11 +958,9 @@ impl CitadelConfig {
                 "1".to_string(),
             ));
         }
+        // CITADEL_PROTECTED_BASE_PATH is per job (its destination), set by
+        // `executor::job_path_env`.
         vars.extend([
-            (
-                "CITADEL_PROTECTED_BASE_PATH".to_string(),
-                self.protected_base_path.to_string_lossy().to_string(),
-            ),
             (
                 "CITADEL_INBOX_OWNERSHIP".to_string(),
                 self.inbox_ownership.as_str().to_string(),

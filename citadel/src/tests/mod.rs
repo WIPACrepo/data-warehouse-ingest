@@ -1837,6 +1837,40 @@ mod config_tests {
         assert!(k8s.validate_service_urls(false).is_ok());
     }
 
+    /// `CITADEL_DESTINATIONS` and the destination rules: valid names, no
+    /// overlap with each other or the inbox base.
+    #[test]
+    fn test_destinations_config() {
+        use crate::config::parse_destinations;
+        let d = parse_destinations(" sim=/data/sim , raw=/mnt/raw ").unwrap();
+        assert_eq!(d["raw"], std::path::PathBuf::from("/mnt/raw"));
+        assert!(parse_destinations("sim").is_err());
+        assert!(parse_destinations("a=/x,a=/y").is_err());
+
+        let with = |pairs: &[(&str, &str)]| CitadelConfig {
+            inbox_base_path: "/data/inboxes".into(),
+            destinations: pairs
+                .iter()
+                .map(|(n, p)| (n.to_string(), p.into()))
+                .collect(),
+            ..CitadelConfig::default()
+        };
+        assert!(
+            with(&[("sim", "/data/sim"), ("raw", "/mnt/raw")])
+                .validate_destinations()
+                .is_ok()
+        );
+        for bad in [
+            vec![],
+            vec![("Sim", "/data/sim")],
+            vec![("sim", "/data/inboxes/x")],
+            vec![("sim", "/data")],
+            vec![("a", "/data/sim"), ("b", "/data/sim/sub")],
+        ] {
+            assert!(with(&bad).validate_destinations().is_err(), "{bad:?}");
+        }
+    }
+
     /// The Kubernetes executor needs the job volumes file and absolute base
     /// paths; the mock executor needs neither.
     #[test]
@@ -1858,7 +1892,7 @@ mod config_tests {
 
         let mut non_atomic = ready.clone();
         non_atomic.inbox.atomic_transfer = false;
-        let cases: [(&str, CitadelConfig); 6] = [
+        let cases: [(&str, CitadelConfig); 5] = [
             (
                 "CITADEL_KUBE_CALLBACK_BASE_URL",
                 CitadelConfig {
@@ -1885,13 +1919,6 @@ mod config_tests {
                 "CITADEL_INBOX_BASE_PATH",
                 CitadelConfig {
                     inbox_base_path: "./data/inboxes".into(),
-                    ..ready.clone()
-                },
-            ),
-            (
-                "CITADEL_PROTECTED_BASE_PATH",
-                CitadelConfig {
-                    protected_base_path: "data/protected".into(),
                     ..ready.clone()
                 },
             ),

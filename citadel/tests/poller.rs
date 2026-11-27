@@ -56,8 +56,8 @@ impl Fixture {
         let storage = tempfile::tempdir().unwrap();
         let (client, mut config) = fresh_db("citadel_poller").await;
         config.inbox_base_path = storage.path().join("inboxes");
-        config.protected_base_path = storage.path().join("protected");
-        std::fs::create_dir_all(&config.protected_base_path).unwrap();
+        config.destinations = [("warehouse".to_string(), storage.path().join("protected"))].into();
+        std::fs::create_dir_all(&config.destinations["warehouse"]).unwrap();
 
         let inbox_id = ObjectId::new();
         let job_id = format!("job-{}", ObjectId::new());
@@ -83,6 +83,7 @@ impl Fixture {
                 warehouse_path: "/exp/run1".into(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "mock",
         );
@@ -116,7 +117,7 @@ impl Fixture {
 
     /// Make the publish destination exist, as a committed transfer leaves it.
     fn commit_destination(&self) {
-        std::fs::create_dir_all(self.config.protected_base_path.join("exp/run1")).unwrap();
+        std::fs::create_dir_all(self.config.destinations["warehouse"].join("exp/run1")).unwrap();
     }
 
     async fn stored(&self) -> JobDB {

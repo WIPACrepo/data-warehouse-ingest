@@ -380,6 +380,7 @@ mod tests {
                 warehouse_path: "/exp/run1".to_string(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "mock",
         );
@@ -455,6 +456,7 @@ mod tests {
                     warehouse_path: bad.to_string(),
                     owner_uid: Some(5000),
                     declared_size: None,
+                    destination: "warehouse".to_string(),
                 },
                 "mock",
             );

@@ -164,6 +164,8 @@ pub(crate) enum JobOp {
         owner_uid: u32,
         /// The inbox's declared size (`InboxDB.size`); `None` for `0`.
         declared_size: Option<u64>,
+        /// The inbox's destination (`InboxDB.destination`).
+        destination: String,
     },
     /// Delete the inbox owned by `owner_uid`.
     Delete { owner_uid: u32 },
@@ -199,6 +201,7 @@ impl JobOp {
                 warehouse_path,
                 owner_uid,
                 declared_size,
+                destination,
             } => JobType::PublishInbox {
                 inbox_id,
                 notify_catalog: true,
@@ -206,6 +209,7 @@ impl JobOp {
                 warehouse_path: warehouse_path.clone(),
                 owner_uid: Some(*owner_uid),
                 declared_size: *declared_size,
+                destination: destination.clone(),
             },
             JobOp::Delete { owner_uid } => JobType::DeleteInbox {
                 inbox_id,

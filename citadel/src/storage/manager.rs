@@ -2,19 +2,14 @@
 
 use crate::config::{CitadelConfig, InboxOwnership};
 use crate::error::{AppError, Result};
-use crate::models::TransferResult;
-use crate::storage::transfer::TransferError;
 use common::InboxOwner;
 use mongodb::bson::oid::ObjectId;
 use std::path::{Path, PathBuf};
-use tracing::{error, info};
+use tracing::info;
 
 /// Storage manager for file operations
 pub struct StorageManager {
     inbox_base: PathBuf,
-    protected_base: PathBuf,
-    max_parallel: usize,
-    chunk_size_mb: usize,
     config: CitadelConfig,
 }
 
@@ -22,9 +17,6 @@ impl StorageManager {
     pub fn new(config: &CitadelConfig) -> Self {
         Self {
             inbox_base: config.inbox_base_path.clone(),
-            protected_base: config.protected_base_path.clone(),
-            max_parallel: config.transfer_parallelism,
-            chunk_size_mb: config.transfer_chunk_size_mb,
             config: config.clone(),
         }
     }
@@ -92,73 +84,6 @@ impl StorageManager {
             )));
         }
         Ok(())
-    }
-
-    /// Transfer files from inbox to protected area
-    pub async fn transfer_files(
-        &self,
-        inbox_id: &ObjectId,
-        warehouse_path: &str,
-    ) -> Result<TransferResult> {
-        let inbox_path = self.inbox_base.join(inbox_id.to_hex());
-        // Same rule as the job executors: plain segments only.
-        let relative = common::warehouse::relative_warehouse_path(warehouse_path)
-            .map_err(AppError::InvalidPublishParameters)?;
-        let protected_path = self.protected_base.join(relative);
-
-        // Use the transfer module for copy-verify-delete pattern
-        let audit_context = crate::storage::transfer::AuditContext::new(Some(*inbox_id), None);
-        match crate::storage::transfer::transfer_files(
-            &inbox_path,
-            &protected_path,
-            &self.config,
-            self.max_parallel,
-            self.chunk_size_mb,
-            audit_context,
-        )
-        .await
-        {
-            Ok(storage_result) => Ok(TransferResult {
-                success: storage_result.success,
-                files_transferred: storage_result
-                    .files_transferred
-                    .iter()
-                    .map(|f| crate::models::FileInfo {
-                        path: f.target_path.to_string_lossy().to_string(),
-                        size: f.size,
-                        checksum: f.checksum.clone(),
-                    })
-                    .collect(),
-                files_failed: storage_result
-                    .files_failed
-                    .iter()
-                    .map(|f| crate::models::FileInfo {
-                        path: f.target_path.to_string_lossy().to_string(),
-                        size: f.size,
-                        checksum: f.checksum.clone(),
-                    })
-                    .collect(),
-                total_bytes: storage_result.total_bytes,
-                partial_cleanup_completed: storage_result.partial_cleanup_completed,
-            }),
-            Err(e) => {
-                error!("Transfer failed: {}", e);
-                // `TransferFailed` wraps the collected errors (and the audit
-                // trail); surface the first underlying error in logs.
-                if let TransferError::TransferFailed { errors, .. } = &e {
-                    for err in errors {
-                        error!("  - {}", err);
-                    }
-                }
-                Ok(TransferResult {
-                    success: false,
-                    files_transferred: vec![],
-                    files_failed: vec![],
-                    total_bytes: 0,
-                    partial_cleanup_completed: true,
-                })
-            }
-        }
     }
 
     /// Delete inbox directory after successful transfer

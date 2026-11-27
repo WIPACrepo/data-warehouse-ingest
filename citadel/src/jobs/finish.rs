@@ -330,11 +330,18 @@ pub async fn storage_shows_success(config: &CitadelConfig, job: &JobDB) -> bool 
     let inbox_dir = config.inbox_base_path.join(job.inbox_id.to_hex());
     match &job.job_type {
         JobType::DeleteInbox { .. } => !path_exists(&inbox_dir).await,
-        JobType::PublishInbox { warehouse_path, .. } => {
+        JobType::PublishInbox {
+            warehouse_path,
+            destination,
+            ..
+        } => {
             let Ok(relative) = common::warehouse::relative_warehouse_path(warehouse_path) else {
                 return false;
             };
-            let destination = config.protected_base_path.join(relative);
+            let Some(base) = config.destinations.get(destination) else {
+                return false;
+            };
+            let destination = base.join(relative);
             if !path_exists(&destination).await {
                 return false;
             }

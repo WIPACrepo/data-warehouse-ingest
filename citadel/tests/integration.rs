@@ -33,6 +33,7 @@ async fn test_db_lifecycle() {
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         },
         "integration",
     );

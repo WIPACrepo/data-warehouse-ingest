@@ -18,12 +18,12 @@ impl Dirs {
         let root = tempfile::tempdir().unwrap();
         let mut config = CitadelConfig {
             inbox_base_path: root.path().join("inboxes"),
-            protected_base_path: root.path().join("protected"),
+            destinations: [("warehouse".to_string(), root.path().join("protected"))].into(),
             ..CitadelConfig::default()
         };
         config.inbox.atomic_transfer = atomic;
         std::fs::create_dir_all(&config.inbox_base_path).unwrap();
-        std::fs::create_dir_all(&config.protected_base_path).unwrap();
+        std::fs::create_dir_all(&config.destinations["warehouse"]).unwrap();
         Self {
             _root: root,
             config,
@@ -34,7 +34,7 @@ impl Dirs {
         self.config.inbox_base_path.join(self.inbox_id.to_hex())
     }
     fn destination(&self) -> std::path::PathBuf {
-        self.config.protected_base_path.join("exp/run1")
+        self.config.destinations["warehouse"].join("exp/run1")
     }
     fn publish(&self, warehouse_path: &str) -> JobDB {
         JobDB::new(
@@ -47,6 +47,7 @@ impl Dirs {
                 warehouse_path: warehouse_path.into(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             "mock",
         )

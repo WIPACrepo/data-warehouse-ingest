@@ -102,6 +102,7 @@ pub async fn publish_inbox(
         owner_uid: inbox.owner.uid,
         // 0 means "not declared": only the global cap applies.
         declared_size: (inbox.size > 0).then_some(inbox.size),
+        destination: inbox.destination,
     };
     let (status, response) = start_job(app_state, op, object_id).await?;
     Ok((status, Json(response)))

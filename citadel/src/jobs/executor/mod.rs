@@ -21,8 +21,10 @@ pub trait JobExecutor: Send + Sync {
 ///
 /// - `INBOX_PATH` = `{inbox_base_path}/{inbox_id hex}`, where
 ///   `StorageManager::create_inbox` created it.
-/// - `WAREHOUSE_PATH` = `{protected_base_path}/{warehouse_path}`, from the
-///   path snapshotted on the publish job. Delete jobs get none.
+/// - `WAREHOUSE_PATH` = `{destination path}/{warehouse_path}` and
+///   `CITADEL_PROTECTED_BASE_PATH` = the destination path, from the
+///   destination and path snapshotted on the publish job. Delete jobs get
+///   neither.
 ///
 /// The paths are Citadel's own: the Kubernetes executor mounts the shared
 /// volumes at the same paths, so no translation is needed.
@@ -42,6 +44,7 @@ pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(S
     if let JobType::PublishInbox {
         warehouse_path,
         declared_size,
+        destination,
         ..
     } = &job.job_type
     {
@@ -50,13 +53,17 @@ pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(S
         }
         let relative = common::warehouse::relative_warehouse_path(warehouse_path)
             .map_err(AppError::InvalidPublishParameters)?;
+        let base = config.destinations.get(destination).ok_or_else(|| {
+            AppError::InvalidPublishParameters(format!("unknown destination '{destination}'"))
+        })?;
         env.push((
             "WAREHOUSE_PATH".to_string(),
-            config
-                .protected_base_path
-                .join(relative)
-                .to_string_lossy()
-                .to_string(),
+            base.join(relative).to_string_lossy().to_string(),
+        ));
+        // The job's warehouse root: the transfer checks containment in it.
+        env.push((
+            "CITADEL_PROTECTED_BASE_PATH".to_string(),
+            base.to_string_lossy().to_string(),
         ));
     }
     Ok(env)

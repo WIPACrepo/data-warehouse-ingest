@@ -31,6 +31,7 @@ fn publish_job() -> JobDB {
             warehouse_path: "/w".into(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         },
         "mock",
     )

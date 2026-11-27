@@ -29,6 +29,7 @@ impl Default for JobBuilder {
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
                 declared_size: None,
+                destination: "warehouse".to_string(),
             },
             status: JobStatus::Queued,
             version: 0,
@@ -116,6 +117,7 @@ pub fn queued_publish_job() -> JobDB {
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         })
         .build()
 }
@@ -132,6 +134,7 @@ pub fn running_publish_job() -> JobDB {
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         })
         .build()
 }
@@ -147,6 +150,7 @@ pub fn completed_publish_job() -> JobDB {
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
             declared_size: None,
+            destination: "warehouse".to_string(),
         })
         .build()
 }

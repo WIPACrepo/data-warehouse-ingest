@@ -138,6 +138,8 @@ fn roots_may_not_overlap_citadel_areas() {
         c.validate_external_roots()
     };
     assert!(with("/data/user").is_ok());
+    // A destination may be a link source (decision 28).
+    assert!(with("/data/warehouse/sub").is_ok());
     assert!(
         with("/data/inboxes-archive").is_ok(),
         "prefix of a name is not overlap"
@@ -146,7 +148,6 @@ fn roots_may_not_overlap_citadel_areas() {
         "/data",
         "/data/inboxes",
         "/data/inboxes/x",
-        "/data/warehouse/sub",
         "/etc/citadel",
         "/etc",
         "/run/citadel/x",
