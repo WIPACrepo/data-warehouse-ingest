@@ -326,9 +326,9 @@ CITADEL_INBOX_MAX_PATH_LENGTH=4096
 - Tighten `MAX_RECURSION_DEPTH` (e.g. 10) and `MAX_TOTAL_FILES` (e.g. 50000)
   to the real maximum published tree; smaller limits fail faster and
   shrink the disk-space pre-check's required headroom.
-- Keep `MAX_ERRORS_BEFORE_FAIL=1` unless a batch workload needs leniency;
-  raising it means *broken links will be skipped and reported*, which is
-  only safe if the reporting channel is monitored.
+- `MAX_ERRORS_BEFORE_FAIL` above 1 only reports more problems per failed
+  run; any error still fails the publish, so raising it never publishes a
+  dataset with files skipped.
 - Never raise `MAX_SYMLINK_DEPTH`/`MAX_SYMLINK_REFERENCES` above 10 without
   review — they are farm defenses.
 - Ensure the job user owns the inbox base and cannot write the protected

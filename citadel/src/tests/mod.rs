@@ -1140,8 +1140,11 @@ mod recursive_transfer_tests {
         assert_no_temp_dirs(fixture.protected_base.as_path());
     }
 
+    /// A higher threshold only collects more diagnostics: both broken
+    /// symlinks are reported, but the transfer still fails and commits
+    /// nothing (it used to publish the rest, silently missing files).
     #[tokio::test]
-    async fn test_sub_threshold_errors_do_not_fail_transfer() {
+    async fn test_sub_threshold_errors_are_collected_but_still_fail() {
         let fixture = TestFixture::new();
         let inbox = fixture.inbox_base.join("inbox_subthresh");
         fs::create_dir_all(&inbox).unwrap();
@@ -1151,8 +1154,8 @@ mod recursive_transfer_tests {
 
         let warehouse = fixture.protected_base.join("inbox_subthresh");
         let mut cfg = scan_off_config(&fixture);
-        cfg.inbox.max_errors_before_fail = 5; // 2 errors < 5 → keep going
-        let result = crate::storage::transfer::transfer_files(
+        cfg.inbox.max_errors_before_fail = 5; // 2 errors < 5 → keep collecting
+        let err = crate::storage::transfer::transfer_files(
             &inbox,
             &warehouse,
             &cfg,
@@ -1161,29 +1164,22 @@ mod recursive_transfer_tests {
             default_audit(),
         )
         .await
-        .expect("sub-threshold errors must not fail the transfer");
+        .expect_err("skipped files must fail the transfer");
 
-        // The healthy file transferred; the broken symlinks were reported
-        // but did not abort the run.
-        assert!(result.success);
-        assert_eq!(result.files_transferred.len(), 1);
+        let TransferError::TransferFailed { errors, .. } = err else {
+            panic!("expected TransferFailed, got {err:?}");
+        };
         assert_eq!(
-            fs::read_to_string(warehouse.join("good.txt")).unwrap(),
-            "good"
-        );
-        assert_eq!(
-            result.errors.len(),
-            2,
-            "both broken symlinks must be reported in result.errors"
-        );
-        assert!(
-            result
-                .errors
+            errors
                 .iter()
-                .all(|e| matches!(e, TransferError::BrokenSymlink(_)))
+                .filter(|e| matches!(e, TransferError::BrokenSymlink(_)))
+                .count(),
+            2,
+            "both broken symlinks reported: {errors:?}"
         );
-        // Success still cleans up the inbox.
-        assert!(!inbox.exists());
+        assert!(!warehouse.exists(), "nothing committed");
+        assert_inbox_untouched(&inbox, &["good.txt", "broken1", "broken2"]);
+        assert_no_temp_dirs(fixture.protected_base.as_path());
     }
 
     // ── 14. Non-atomic rollback ─────────────────────────────────────────

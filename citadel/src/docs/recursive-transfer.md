@@ -400,13 +400,17 @@ TransferContext { cancel_token: CancellationToken, error_count: AtomicU32, max_e
 - `Cancelled` items are *mechanism*, never *cause*: they are filtered out of
   the reported error list.
 
-**Success criterion:** `success = producer_ok && !cancelled`. That is:
+**Success criterion:** `success = producer_ok && !cancelled &&
+collected_errors.is_empty()`. That is:
 
-- A transfer **succeeds** when the tree was fully walked and the error count
-  stayed *below* the threshold. Sub-threshold errors (e.g. one broken
-  symlink with `max_errors_before_fail = 5`) are skipped, the rest of the
-  tree transfers, and they are reported in `TransferResult.errors`.
-- A transfer **fails** when the threshold is reached, or when the producer
+- A transfer **succeeds** only when the tree was fully walked **without any
+  error**. A threshold above 1 only lets the run continue to collect more
+  diagnostics (e.g. every broken symlink with `max_errors_before_fail = 5`);
+  the transfer still fails with all of them and commits nothing. It used to
+  commit the rest, so a dataset could be published silently missing files
+  while catalog and LTA were told it was complete.
+- A transfer **fails** on any collected error, when the threshold is
+  reached, or when the producer
   aborts structurally (symlink loop, recursion/depth/count limits, closed
   channel) — those always fail even though they may not have reached the
   error count.
@@ -564,5 +568,5 @@ Notes when writing transfer tests:
   a non-empty existing warehouse path is rejected.
 - `Path::exists()` follows symlinks — use `fs::symlink_metadata` to check
   that a *broken* symlink is still present.
-- `max_errors_before_fail = N` fails on the Nth error; fewer than N errors
-  ⇒ success with `result.errors` populated.
+- `max_errors_before_fail = N` stops on the Nth error; fewer than N errors
+  still fail the transfer, with all of them in `TransferFailed.errors`.

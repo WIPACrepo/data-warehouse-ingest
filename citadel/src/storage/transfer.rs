@@ -2018,13 +2018,13 @@ pub async fn transfer_files_with_metrics(
 
     // Failure is determined by the cancellation token (triggered by
     // `record_error` at the exact point each error is observed, once the
-    // configured threshold is reached: `max_errors_before_fail = N` fails on
-    // the Nth error, while fewer than N errors are collected in
-    // `result.errors` and the transfer still succeeds — plan §2: "Collect
-    // up to N errors before failing the transfer") OR by a structural
-    // producer error (loops, depth/count limits, channel closed), which
-    // always aborts collection and always fails the run.
-    let success = producer_ok && !context.is_cancelled();
+    // configured threshold is reached: `max_errors_before_fail = N` stops
+    // the run on the Nth error) OR by a structural producer error (loops,
+    // depth/count limits, channel closed). Fewer than N errors only let the
+    // run continue to collect more diagnostics: any collected error still
+    // fails the transfer, so a publish never commits with files skipped
+    // while catalog and LTA are told the dataset is complete.
+    let success = producer_ok && !context.is_cancelled() && collected_errors.is_empty();
 
     if !success {
         // Remove the temporary directory or roll back the manifest before
@@ -2169,9 +2169,8 @@ pub async fn transfer_files_with_metrics(
     result.files_transferred = transferred;
     result.total_bytes = total_bytes;
     result.audit_events = audit_events;
-    // Sub-threshold errors (e.g. a broken symlink collected with
-    // `max_errors_before_fail` > 1) do not fail the transfer but are
-    // reported to callers via `result.errors`.
+    // Only post-commit cleanup problems can be reported on success: any
+    // error collected before the commit failed the transfer above.
     result.errors = collected_errors;
     result.partial_cleanup_completed = cleanup_problems.is_empty();
     result.errors.extend(

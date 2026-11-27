@@ -484,7 +484,7 @@ set of error types and emits typed security audit events. These are the
 | `MaxSymlinkDepthExceeded` | Symlink chain longer than limit (`u32`) |
 | `BrokenSymlink` | Symlink target missing (`PathBuf`) |
 | `PathTooLong` | Combined warehouse path exceeds limit (`PathBuf`) |
-| `MultipleErrors` | One or more collected sub-threshold errors (`Vec`) |
+| `MultipleErrors` | One or more collected errors (`Vec`); any of them fails the transfer |
 | `Cancelled` | Cancellation mechanism (filtered from reported errors) |
 | `InvalidSymlinkTarget` | Target has null/control chars or `..` (`PathBuf`) |
 | `SymlinkResolutionFailed` | Chain resolution failed (`PathBuf`) |

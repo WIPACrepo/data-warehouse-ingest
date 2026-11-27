@@ -148,7 +148,7 @@ Where: [`handlers/job_callback.rs`](../handlers/job_callback.rs).
   - **Threshold failure**: `max_errors_before_fail` errors collected (e.g. a broken symlink with the default threshold of 1) — the cancellation token fires, workers stop, and the run fails
   - **Structural failure**: symlink loop, max recursion/symlink depth, max file/symlink/path-length limits — always fail immediately
   - **Security failure**: external symlink rejected, integrity scan failure, insufficient disk space, warehouse path outside the protected base — fail before or during copy
-  - In all failure cases the warehouse is left clean (atomic rollback) and the **inbox is untouched**; sub-threshold errors do *not* fail the job but are reported in the transfer result
+  - In all failure cases the warehouse is left clean (atomic rollback) and the **inbox is untouched**; any collected error fails the job, also below `max_errors_before_fail` (a higher threshold only reports more of them at once)
 
 ### Running → Completed | Failed without a callback
 
@@ -268,7 +268,7 @@ The transfer engine distinguishes *failure modes* that map to job outcomes:
 
 | Mode | Trigger | Job outcome | Warehouse state | Inbox state |
 |------|---------|-------------|-----------------|-------------|
-| Sub-threshold errors | fewer than `max_errors_before_fail` errors (e.g. one broken symlink, threshold 5) | `Completed` (errors reported in result) | fully committed | removed |
+| Sub-threshold errors | fewer than `max_errors_before_fail` errors (e.g. one broken symlink, threshold 5) | `Failed` (all errors reported) | nothing committed | untouched |
 | Threshold failure | Nth error collected (cancellation token fires) | `Failed` | rolled back (no partial data) | untouched |
 | Structural failure | loop / depth / count / path-length limit | `Failed` | rolled back | untouched |
 | Pre-transfer failure | integrity scan, disk space, warehouse validation, lock | `Failed` (nothing copied) | empty | untouched |

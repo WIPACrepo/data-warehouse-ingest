@@ -290,7 +290,7 @@ defends against.
 | `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` mount paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
 | ~~`CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS`~~ | — | **Removed**: replaced by the allowed roots. Setting it is a startup error |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` | Maximum directory traversal depth |
-| `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` | Collect up to N errors before failing the transfer (fails on the Nth) |
+| `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` | Keep walking past up to N-1 errors to report more of them at once (stops on the Nth). Any error still fails the transfer; nothing is published with files skipped |
 | `CITADEL_INBOX_MAX_PATH_LENGTH` | `4096` | Maximum combined warehouse path length in bytes (`0` = unlimited) |
 | `CITADEL_INBOX_MAX_TOTAL_FILES` | `100000` | Maximum total files to process (resource-exhaustion prevention; `0` = unlimited) |
 | `CITADEL_INBOX_MAX_TOTAL_SYMLINKS` | `1000` | Maximum total symlinks to process (symlink-farm prevention; `0` = unlimited) |

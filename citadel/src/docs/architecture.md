@@ -339,9 +339,11 @@ Key safety invariants (see [`transfer.rs`](../storage/transfer.rs),
   and outside Citadel's areas (multi-layer canonical + `st_dev` check,
   decision 27); chain resolution is depth-bounded and validated per hop (TOCTOU
   mitigation via non-following `read_link`/`lstat`)
-- **Error collection**: up to `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` errors
-  are collected and reported without aborting; the Nth cancels via a shared
-  `CancellationToken`; structural failures (loops, limits) always fail
+- **Error collection**: the run continues past up to
+  `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL - 1` errors to collect more
+  diagnostics; the Nth cancels via a shared `CancellationToken`. **Any**
+  collected error fails the transfer (nothing is committed with files
+  skipped); structural failures (loops, limits) always fail
 - **Chunked streaming**: files copied in `CITADEL_TRANSFER_CHUNK_SIZE_MB`
   chunks; per-file SHA-512 verified against the on-disk target after copy
 - **Memory bound**: peak memory ≈ `CHUNK_SIZE_MB × PARALLELISM` per job
