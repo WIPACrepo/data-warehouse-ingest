@@ -77,12 +77,14 @@ See [api.md](api.md).
 warehouse root; plain segments only, no `.`/`..`, no `.citadel-` (reserved,
 `RESERVED_INFIX`), not empty) and
 `canonical_warehouse_path` (the single stored spelling, `/a/b`), plus the
-nesting rules between inboxes: `conflict_filter` (one MongoDB filter for
-every inbox that blocks a new path: the same path ever, an open inbox above
+nesting rules between inboxes, within one destination:
+`conflict_filter(destination, path)` (one MongoDB filter for every inbox
+of that destination that blocks a new path: the same path ever, an open inbox above
 or below it, a published inbox below it), `conflict_message`,
 `ancestor_paths` and `descendant_regex` (an anchored, escaped prefix regex).
 Barbican validates, canonicalises and checks conflicts at create; Citadel validates at publish and
-builds the job's destination `{CITADEL_PROTECTED_BASE_PATH}/{relative}`.
+builds the job's target `{destination path}/{relative}` for the inbox's
+destination (Citadel architecture decision 28).
 
 ### 2. The Storage Abstraction
 

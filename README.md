@@ -163,7 +163,8 @@ MVP: An API allowing limited operations:
 
 Creating an inbox takes various parameters:
 
-* Final data warehouse path
+* Destination (optional; a named warehouse area, default `BARBICAN_DEFAULT_DESTINATION`)
+* Final data warehouse path (within the destination)
 * Estimated size
 * Expected lifetime of inbox
 * Should data be archived via LTA?
@@ -171,10 +172,10 @@ Creating an inbox takes various parameters:
 
 Additional metadata may be added here in the future.
 
-> Note: if an existing inbox exists for the specified data warehouse path,
-> the new request is rejected — the fast in-process check returns `400`, and
-> the unique `warehouse_path` index (`uniq_warehouse_path`, created at
-> startup) turns a concurrent race or soft-deleted duplicate into a
+> Note: if an existing inbox exists for the specified data warehouse path
+> in the same destination, the new request is rejected — the fast in-process
+> check returns `400`, and the unique `{destination, warehouse_path}` index
+> (`uniq_destination_warehouse_path`, created at startup) turns a concurrent race or soft-deleted duplicate into a
 > `409 Conflict` (P1.5/D3).
 
 ### Using an Inbox
@@ -372,10 +373,12 @@ Breaking configuration changes in this release:
   volume. Describe both volumes in `CITADEL_KUBE_JOB_VOLUMES_FILE` (see
   **External symlinks only into allowed roots** below; ReadWriteMany, backed
   by the same storage Citadel mounts) and make `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH`
-  absolute. With `CITADEL_JOB_EXECUTOR=kubernetes`, Citadel exits at startup
+  absolute (both later changed by **Destinations and a volume catalog**
+  below). With `CITADEL_JOB_EXECUTOR=kubernetes`, Citadel exits at startup
   otherwise. Previously every Kubernetes publish and delete failed.
 - **Publish writes to the inbox's `warehouse_path`.** Data now lands at
-  `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, the path Barbican, catalog
+  `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}` (now `{destination
+  path}/{warehouse_path}`, see **Destinations** below), the path Barbican, catalog
   and LTA are told; previously it went to `<protected>/<inbox_id>`.
   `warehouse_path` may contain only plain segments (no `.`/`..`), and Barbican
   stores it canonically (`/a/b`). Existing inboxes with a non-conforming path
@@ -443,25 +446,45 @@ Breaking configuration changes in this release:
   another inbox that is not yet published or deleted, or above a published
   one. Paths under a published dataset are allowed (by any user); a path
   that was ever used stays taken. See Barbican architecture decision 14.
+- **Destinations and a volume catalog (breaking).** The warehouse is split
+  into named destinations. Barbican: `BARBICAN_DESTINATIONS` and
+  `BARBICAN_DEFAULT_DESTINATION` (both default `warehouse`); `POST
+  /api/v1/inbox` takes an optional `destination` (absent: the default; the
+  resolved name is stored), and path uniqueness and nesting apply per
+  destination (index `{destination, warehouse_path}`). Citadel refuses an
+  unknown destination at create and publish (`400`), so both services must
+  list the same names. `CITADEL_KUBE_JOB_VOLUMES_FILE` has a **new format**
+  that replaces the old one (inline `inbox`/`protected` sources and
+  `link_sources` with `mount_path`/`source` are refused): a volume catalog
+  `volumes: {name: {mount_path, source}}` plus places `inbox: {path,
+  volumes}` (`path` must equal `CITADEL_INBOX_BASE_PATH`), `destinations:
+  {name: {path, volumes}}` and `link_sources: [{path, volumes}]`; a
+  `hostPath` source must set `"type": "Directory"`. A job mounts the inbox
+  and its own destination read-write, link-only volumes read-only, and no
+  other destination. The mock executor uses `CITADEL_DESTINATIONS=name=/path,...`
+  (default `warehouse=./data/protected`; an error together with the volumes
+  file). `CITADEL_PROTECTED_BASE_PATH` is no longer a service setting: the
+  executor sets it per job to the job's destination path; remove it from
+  deployments. Symlinks may now point into a destination listed as a link
+  source; any path component containing `.citadel-` is refused. **Not
+  checked**: volume sources may overlap (a link source on a `hostPath` of
+  `/data` would expose inboxes and destinations), and read-only mounts are
+  not recursive (needs Kubernetes >= 1.30); `hostPath` also needs the job
+  namespace's Pod Security exemption, and the Citadel pod must mount every
+  catalog volume at its mount path. See
+  [Citadel architecture decision 28](citadel/src/docs/architecture.md#28-destinations-and-a-volume-catalog).
 - **External symlinks only into allowed roots; job volumes from a file
   (required with Kubernetes).** `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS`,
   `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` are removed;
   setting any of them is a startup error. Job pod volumes now come from
   `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON file (for example a ConfigMap
   mounted into the Citadel pod) in Kubernetes' volume schema, limited to
-  `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs` and `csi`:
-  ```json
-  {
-    "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
-    "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
-    "link_sources": [
-      { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
-    ]
-  }
-  ```
+  `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs` and `csi`. (The
+  file's format was later replaced by the volume catalog of **Destinations
+  and a volume catalog** above.)
   A symlink pointing outside the inbox is published only if its target is
-  under an allowed root (and not under the inbox base, the warehouse,
-  `/etc/citadel` or `/run/citadel`): the `link_sources` mount paths
+  under an allowed root (and not under the inbox base, `/etc/citadel` or
+  `/run/citadel`; the warehouse was forbidden too until destinations): the `link_sources` paths
   (mounted read-only in job pods) with Kubernetes, or
   `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated absolute paths)
   with the mock executor. No roots: every external symlink is refused.

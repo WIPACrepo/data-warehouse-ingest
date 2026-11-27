@@ -42,6 +42,7 @@ pub struct InboxDB {
     pub name: String,
     pub size: u64,
     pub status: InboxStatus,
+    pub destination: String,
     pub warehouse_path: String,
     pub owner: InboxOwner,
     pub inbox_path: Option<String>,
@@ -189,6 +190,7 @@ The request payload for creating a new inbox:
 pub struct CreateInbox {
     pub name: String,
     pub size: u64,
+    pub destination: Option<String>, // absent: Barbican's default destination
     pub warehouse_path: String,
     pub lifetime: Option<u64>,
     pub archive_enabled: bool,

@@ -769,7 +769,7 @@ impl CitadelConfig {
         if self.kube_job_volumes.is_none() {
             return Err(ConfigError::InvalidValue(
                 "CITADEL_KUBE_JOB_VOLUMES_FILE".to_string(),
-                "must name the job volumes file (inbox, protected, link sources) when \
+                "must name the job volumes file (volume catalog, inbox, destinations, link sources) when \
                  CITADEL_JOB_EXECUTOR=kubernetes"
                     .to_string(),
             ));

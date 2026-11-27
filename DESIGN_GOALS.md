@@ -14,7 +14,7 @@ Status legend: **Met**, **Partial**, **Not implemented**.
 Users deliver data into a protected data warehouse in three steps:
 
 1. **Create an inbox**: a temporary directory where the user uploads files,
-   tied to a destination path in the warehouse.
+   tied to a path in one of the warehouse's named destinations.
 2. **Upload** files into the inbox, out of band (directly on the shared
    filesystem; not through these services).
 3. **Publish**: the system moves the inbox's contents into the protected
@@ -62,9 +62,9 @@ Boundaries:
 
 | ID | Requirement | How it is met | Status |
 |----|-------------|---------------|--------|
-| F1 | Create an inbox for a destination path; one inbox per path | `POST /api/v1/inbox`; path validated and stored in a canonical form; unique index rejects duplicates (`400`/`409`) | Met |
+| F1 | Create an inbox for a warehouse path in a destination; one inbox per path and destination | `POST /api/v1/inbox` (optional `destination`, default `BARBICAN_DEFAULT_DESTINATION`); path validated and stored in a canonical form; unique `{destination, warehouse_path}` index rejects duplicates (`400`/`409`) | Met |
 | F2 | Inbox directories are created and owned by Citadel | Citadel's create runs `create/start` → directory → `create/complete`; failures compensate to `failed` | Met |
-| F3 | Publish moves an inbox's files into `{protected base}/{warehouse_path}` | Barbican → Citadel trigger; Citadel starts the job and returns `202` with the job id; the transfer runs asynchronously | Met |
+| F3 | Publish moves an inbox's files into `{destination path}/{warehouse_path}` | Barbican → Citadel trigger; Citadel starts the job and returns `202` with the job id; the transfer runs asynchronously | Met |
 | F4 | Progress of a running publish is visible | Worker reports progress; Citadel stores it on the job and forwards it to the inbox | Met |
 | F5 | Delete an inbox (`ready` or `failed`, including one whose create failed) | Delete job removes `{inbox base}/{id}`; a missing directory counts as deleted | Met |
 | F6 | A published inbox is final | `delete/start` accepts only `ready`/`failed`; `published` cannot be deleted through the API (intentional) | Met |
@@ -81,7 +81,7 @@ Boundaries:
 | D1 | No partial data at the destination | Atomic transfer: copy into `{leaf}.citadel-transfer-*`, verify, then a single `rename`; failures remove the temp directory. Required with the Kubernetes executor |
 | D2 | Every file is verified | SHA-512 of the bytes read is compared with the on-disk copy |
 | D3 | Only the file the scan approved is copied | Before the scan the job takes ownership of the whole inbox, so the user can no longer change it; the scan records each file's `(device, inode)`; the copy opens with `O_NOFOLLOW` and checks the opened descriptor; any swap fails the whole transfer |
-| D4 | Data never leaves the protected area or the inbox | Warehouse paths: plain segments only (no `.`/`..`, no `.citadel-`), containment checked against the protected base; symlinks resolved and checked; a symlink out of the inbox is followed only into an operator-listed root, never into the inbox base, the warehouse, `/etc/citadel` or `/run/citadel` (no roots: all refused) |
+| D4 | Data never leaves the protected area or the inbox | Warehouse paths: plain segments only (no `.`/`..`, no `.citadel-`), containment checked against the job's destination path; a job mounts only the inbox, its own destination and read-only link sources; symlinks resolved and checked; a symlink out of the inbox is followed only into an operator-listed root, never into the inbox base, `/etc/citadel`, `/run/citadel` or a path containing `.citadel-` (no roots: all refused; a destination is readable only when listed) |
 | D5 | Existing warehouse data is never overwritten | A non-empty destination is refused at commit |
 | D6 | A published transfer is never reported as failed | Cleanup after the commit cannot fail the transfer; leftovers are reported (`inbox_cleanup_incomplete`) |
 | D7 | Recorded results match reality | The callback is the primary source; when it is missed, the poller decides from the executor state and the shared storage (destination committed / inbox gone) |
@@ -148,7 +148,7 @@ Boundaries:
 | Area | Requirement |
 |------|-------------|
 | Kubernetes | Version **≥ 1.26** (`podFailurePolicy`, `DisruptionTarget`) |
-| Storage | Inbox and protected areas on shared storage whose clients may chown (CephFS; **not** NFS with `root_squash`), **ReadWriteMany**, mounted in the Citadel pod at `CITADEL_INBOX_BASE_PATH` / `CITADEL_PROTECTED_BASE_PATH` (absolute) and provided to job pods through `CITADEL_KUBE_JOB_VOLUMES_FILE` (`hostPath`, `nfs`, `persistentVolumeClaim` in the job namespace, `cephfs` or `csi`); optional read-only `link_sources` in that file are the only places external symlinks may point to, and must hold only content every inbox owner may publish |
+| Storage | Inbox and protected areas on shared storage whose clients may chown (CephFS; **not** NFS with `root_squash`), **ReadWriteMany**, described by the volume catalog in `CITADEL_KUBE_JOB_VOLUMES_FILE` (`hostPath` with `type: Directory`, `nfs`, `persistentVolumeClaim` in the job namespace, `cephfs` or `csi`), with the inbox (at `CITADEL_INBOX_BASE_PATH`, absolute), the destinations and the link sources as places on it; the Citadel pod mounts every catalog volume at its mount path. Optional read-only `link_sources` are the only places external symlinks may point to and must hold only content every inbox owner may publish; their volume sources must not overlap inbox or destination storage (not checked) |
 | Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); Citadel's service account may `create`, `patch` and `delete` `secrets` in the job namespace (one Secret per job holding its key); `CITADEL_INBOX_ATOMIC_TRANSFER=true`; the job namespace must admit the take-ownership init container (uid 0, `CHOWN` + `FOWNER` + `DAC_READ_SEARCH`) |
 | Citadel pod | Runs as the service uid/gid (`CITADEL_SERVICE_UID`/`_GID`), `allowPrivilegeEscalation: true`, capabilities `drop: ALL`, `add: CHOWN` (for the setuid helper); image built with `citadel-mkinbox` mode `4755`; ConfigMap at `/etc/citadel/mkinbox.conf` with `inbox_base` = `CITADEL_INBOX_BASE_PATH`; inbox base owned by the service uid, mode `0711` |
 | Keycloak | User tokens carry `preferred_username` and the numeric uid/gid (LDAP mappers, claims `uidNumber`/`gidNumber` by default), **read-only for users** (read-only LDAP federation: ownership is matched on the username); audience mappers so each service's token contains the peer's client ID; Barbican's service account has Citadel's `write` role; Citadel's service account has Barbican's `citadel` role (and nothing else should); Citadel's client roles only for Barbican's service account (`write`) and operators: Citadel has no per-user authorization |

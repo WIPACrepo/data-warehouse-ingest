@@ -48,7 +48,7 @@ With one shared definition, a mismatch like this is a compile error.
 
 | Endpoint (on Citadel) | Request | Success response |
 |---|---|---|
-| `POST /api/v1/inbox/{id}/create` | `CreateInboxRequest { warehouse_path }` | 201 `CreateStartedResponse { inbox_id, inbox_path, status }` |
+| `POST /api/v1/inbox/{id}/create` | `CreateInboxRequest { destination, warehouse_path }` (Citadel refuses an unknown `destination` with 400) | 201 `CreateStartedResponse { inbox_id, inbox_path, status }` |
 | `POST /api/v1/inbox/{id}/publish` | `{}` | 202 `JobStartedResponse { job_id, inbox_id, status, job_type, message }` |
 | `POST /api/v1/inbox/{id}/delete` | `{}` | 202 `JobStartedResponse` |
 

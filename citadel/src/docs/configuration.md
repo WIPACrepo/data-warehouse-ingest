@@ -61,18 +61,19 @@ CITADEL_PROMETHEUS_PORT=9090
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_INBOX_BASE_PATH` | `./data/inboxes` | Base path for inbox directories |
-| `CITADEL_PROTECTED_BASE_PATH` | `./data/protected` | Base path for the protected warehouse |
+| `CITADEL_DESTINATIONS` | `warehouse=./data/protected` | **Mock executor only**: the warehouse destinations, comma-separated `name=/path` pairs ([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)). Names `a-z`, `0-9`, `-`, 1–63 characters; at least one; paths must not overlap each other or the inbox base. With `CITADEL_KUBE_JOB_VOLUMES_FILE` the destinations come from the file and setting this is a startup error. Must match Barbican's `BARBICAN_DESTINATIONS` |
+| `CITADEL_PROTECTED_BASE_PATH` | — | **Job-internal**: set per job by the executor to the job's destination path (the transfer's containment check). Do not set it on the service; the service ignores it |
 
-Inbox directories are created as `{INBOX_BASE_PATH}/{inbox_id}`; published data lands at `{PROTECTED_BASE_PATH}/{warehouse_path}` (leading `/` ignored). Both executors pass exactly these paths to `citadel-job` as `INBOX_PATH` and `WAREHOUSE_PATH` (`jobs/executor/mod.rs::job_path_env`).
+Inbox directories are created as `{INBOX_BASE_PATH}/{inbox_id}`; published data lands at `{destination path}/{warehouse_path}` (leading `/` ignored), where the destination is the inbox's (`InboxDB.destination`, snapshotted on the publish job). Both executors pass exactly these paths to `citadel-job` as `INBOX_PATH` and `WAREHOUSE_PATH`, plus the destination path as `CITADEL_PROTECTED_BASE_PATH` (`jobs/executor/mod.rs::job_path_env`). Create and publish refuse an inbox whose destination Citadel does not know (400).
 
 **`warehouse_path` rules** (`common::warehouse`): only plain segments; empty, root-only, `.` and `..` are rejected. Barbican rejects such a path at create (400) and stores the canonical spelling (`/a/b`); Citadel's publish refuses one with `400 invalid_publish_parameters` before creating a job.
 
-With `CITADEL_JOB_EXECUTOR=kubernetes` both base paths **must be absolute**: job pods mount the shared volumes at these same paths (see [Job storage](#job-storage-kubernetes)).
+With `CITADEL_JOB_EXECUTOR=kubernetes` the inbox base and every destination path **must be absolute**: job pods mount the shared volumes at these same paths (see [Job storage](#job-storage-kubernetes)).
 
 **Examples:**
 ```bash
 CITADEL_INBOX_BASE_PATH=./data/inboxes      # dev
-CITADEL_PROTECTED_BASE_PATH=/var/data/protected
+CITADEL_DESTINATIONS=warehouse=./data/protected,sim=./data/sim   # mock executor
 ```
 
 ---
@@ -148,7 +149,7 @@ CITADEL_TOKEN_LEEWAY_MS=5000
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` | `kubernetes` or `mock` (any case); anything else is a startup error |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* | Path to Kubernetes config file; **effective** — when set, `KubernetesExecutor` loads it via `kube::Config::from_path` (else in-cluster/default resolution) |
 | `CITADEL_KUBE_NAMESPACE` | `citadel-jobs` | Namespace for K8s jobs; **effective** — passed into every job spec |
-| `CITADEL_KUBE_JOB_VOLUMES_FILE` | *(unset)* | Path to the JSON file describing job pod volumes: inbox, warehouse and optional link sources (see [Job storage](#job-storage-kubernetes)). **Required** with the Kubernetes executor (startup error otherwise) |
+| `CITADEL_KUBE_JOB_VOLUMES_FILE` | *(unset)* | Path to the JSON file describing job storage: a volume catalog plus the inbox, the destinations and optional link sources (see [Job storage](#job-storage-kubernetes)). **Required** with the Kubernetes executor (startup error otherwise) |
 | ~~`CITADEL_KUBE_INBOX_PVC`~~, ~~`CITADEL_KUBE_PROTECTED_PVC`~~ | — | **Removed**: replaced by `CITADEL_KUBE_JOB_VOLUMES_FILE`. Setting either is a startup error |
 | `CITADEL_JOB_IMAGE` | `citadel:latest` | Container image for K8s jobs |
 | `CITADEL_JOB_BINARY` | `citadel-job` | Binary name within the image |
@@ -175,50 +176,93 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 
 ### Job storage (Kubernetes)
 
-Job pods mount the shared storage at Citadel's own base paths
+Job pods mount the shared storage at Citadel's own paths
 ([architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)).
-The operator describes the volumes in `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON
-file in Kubernetes' own volume schema
-([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
-A typical place for it is a ConfigMap mounted into the Citadel pod; Citadel
-reads it at startup, and job pods never see the file.
+The operator describes it in `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON file
+([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)):
+a **volume catalog** (name → mount path + Kubernetes volume source, in
+Kubernetes' own schema) and **places** (the inbox, each destination, each
+link source: a path plus the catalog volumes that reach it). A typical
+place for it is a ConfigMap mounted into the Citadel pod; Citadel reads it
+at startup, and job pods never see the file.
 
 ```json
 {
-  "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
-  "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
-  "link_sources": [
-    { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
-  ]
+  "volumes": {
+    "ceph-sim": { "mount_path": "/data/sim",
+                  "source": { "hostPath": { "path": "/data/sim", "type": "Directory" } } },
+    "ceph-in":  { "mount_path": "/data/inboxes",
+                  "source": { "hostPath": { "path": "/data/inboxes", "type": "Directory" } } },
+    "raw-nfs":  { "mount_path": "/mnt/raw",
+                  "source": { "nfs": { "server": "nfs.example.org", "path": "/raw" } } }
+  },
+  "inbox": { "path": "/data/inboxes", "volumes": ["ceph-in"] },
+  "destinations": {
+    "sim": { "path": "/data/sim/warehouse", "volumes": ["ceph-sim"] },
+    "raw": { "path": "/mnt/raw/warehouse",  "volumes": ["raw-nfs"] }
+  },
+  "link_sources": [ { "path": "/data/sim", "volumes": ["ceph-sim"] } ]
 }
 ```
 
-| Key | Required | Volume name | Mounted at | Containers |
-|-----|----------|-------------|------------|------------|
-| `inbox` | yes | `inboxes` | `CITADEL_INBOX_BASE_PATH` | main and `take-ownership` init |
-| `protected` | yes | `protected` | `CITADEL_PROTECTED_BASE_PATH` | main |
-| `link_sources[i]` | no | `link-source-{i}` | its `mount_path`, **read-only** | main only |
+| Key | Required | Meaning |
+|-----|----------|---------|
+| `volumes.{name}` | yes | `mount_path` (where every container that needs it mounts it) and `source` (a Kubernetes volume source); the catalog key is the Kubernetes volume name |
+| `inbox` | yes | `path` must equal `CITADEL_INBOX_BASE_PATH` |
+| `destinations.{name}` | yes (at least one) | Where publishes into `{name}` land; these are Citadel's destinations (`CITADEL_DESTINATIONS` must then be unset) |
+| `link_sources[i]` | no | Allowed external-symlink roots (their `path`s); setting `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` as well is a startup error |
+
+**Mounts per job** (`JobVolumes::mounts_for`): each volume is mounted at its
+`mount_path`, once per container.
+
+| Volume | Publish job (main) | Delete job (main) | `take-ownership` init |
+|--------|--------------------|-------------------|-----------------------|
+| an `inbox` volume | read-write | read-write | read-write |
+| a volume of the job's own destination | read-write | — | — |
+| a volume of link sources only | **read-only** | **read-only** | — |
+| a volume used both ways (own destination or inbox, and link source) | read-write (mounted once) | per the rows above | — |
+| a volume of other destinations only | not mounted | not mounted | — |
 
 File rules (startup error otherwise):
 
-- Each value (and each `source`) is a Kubernetes volume source **without**
-  `name` (Citadel names the volumes), with exactly one type out of
-  `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs`, `csi`. Storage only:
-  a Secret or ConfigMap as a link source would let users publish its content
-  through a symlink. Kubernetes validates the rest when the Job is created.
-- Unknown keys are refused, at the top level and in `link_sources` entries.
-- Each `mount_path` follows the root rules of
-  `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (see
-  [Inbox Security Settings](#inbox-security-settings-inboxconfig)) and must
-  not repeat. The mount paths **are** the allowed external-symlink roots, so
-  setting `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` as well is a startup error.
+- Volume and destination names: `a-z`, `0-9`, `-`, 1–63 characters;
+  volume names `job-key`, `tmp` and `ownership` are reserved (the pod's own
+  volumes).
+- Each `source` is a Kubernetes volume source **without** `name` (the
+  catalog key names it), with exactly one type out of `hostPath`, `nfs`,
+  `persistentVolumeClaim`, `cephfs`, `csi`. Storage only: a Secret or
+  ConfigMap as a link source would let users publish its content through a
+  symlink. A `hostPath` must set `"type": "Directory"` (a node without the
+  shared filesystem must fail the pod, not hand it an empty local
+  directory). Kubernetes validates the rest when the Job is created.
+- Unknown keys are refused, at every level of the file.
+- Mount paths and place paths are absolute with plain segments only; mount
+  paths must not be equal or nested.
+- Each place names at least one volume, only known volumes, and its `path`
+  lies under the mount path of one of its own volumes.
+- Destinations must not overlap each other or the inbox base; link-source
+  paths follow the root rules of `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS`
+  (see [Inbox Security Settings](#inbox-security-settings-inboxconfig)).
+
+> **Not checked: volume sources.** Mount paths are compared, sources are
+> not. A link source whose underlying storage contains the inbox base or a
+> destination (e.g. a `hostPath` of `/data`) exposes other users' inboxes,
+> or published and in-progress data, to symlinks. Keep link-source storage
+> disjoint from inbox and destination storage at the source level. Also,
+> read-only mounts are **not recursive**: filesystems mounted below a
+> link-source volume's host path stay writable (`recursiveReadOnly` needs
+> Kubernetes >= 1.30; Citadel's `k8s-openapi` targets 1.28).
 
 Deployment requirements:
 
-- **Same data as Citadel.** The `inbox` and `protected` volumes must show the
-  job pod the same files Citadel sees at those paths: Citadel creates inbox
-  directories, and the job reads and writes them. Mount the same storage in
-  the Citadel pod at the same paths.
+- **Same data as Citadel.** Every catalog volume must show the job pod the
+  same files Citadel sees at its mount path: Citadel creates inbox
+  directories, the job reads and writes them, and create, the poller's
+  storage evidence and the job-route checks use these paths. Mount every
+  catalog volume in the Citadel pod at its mount path.
+- **Destination names match Barbican.** `BARBICAN_DESTINATIONS` and the
+  file's `destinations` must name the same destinations; a name only
+  Barbican knows fails the inbox at create (Citadel answers 400).
 - **Job namespace.** A `persistentVolumeClaim` source names a claim in
   `CITADEL_KUBE_NAMESPACE` (default `citadel-jobs`): a pod can only mount a
   PVC from its own namespace. `hostPath`, `nfs`, `cephfs` and `csi` sources
@@ -234,11 +278,11 @@ Deployment requirements:
   (see [Inbox Ownership](#inbox-ownership)), so the job namespace's Pod
   Security admission level must allow it (`baseline` does not allow added
   capabilities other than its default set; use `privileged` for this
-  namespace or an exemption).
+  namespace or an exemption). `hostPath` volumes need the same exemption.
 
 Startup check (`CitadelConfig::validate_job_storage`, service only): with
-`CITADEL_JOB_EXECUTOR=kubernetes`, `CITADEL_KUBE_JOB_VOLUMES_FILE` and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, both base
-paths absolute, and `CITADEL_INBOX_ATOMIC_TRANSFER=true` (only the atomic
+`CITADEL_JOB_EXECUTOR=kubernetes`, `CITADEL_KUBE_JOB_VOLUMES_FILE` and `CITADEL_KUBE_CALLBACK_BASE_URL` must be set, `CITADEL_INBOX_BASE_PATH`
+absolute, and `CITADEL_INBOX_ATOMIC_TRANSFER=true` (only the atomic
 transfer is safe to rerun, see below), or Citadel exits. The mock executor
 needs none of these.
 
@@ -287,7 +331,7 @@ defends against.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` mount paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
+| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
 | ~~`CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS`~~ | — | **Removed**: replaced by the allowed roots. Setting it is a startup error |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` | Maximum directory traversal depth |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` | Keep walking past up to N-1 errors to report more of them at once (stops on the Nth). Any error still fails the transfer; nothing is published with files skipped |
@@ -316,15 +360,22 @@ CITADEL_INBOX_MAX_TOTAL_BYTES=10995116277760   # e.g. 10 TiB
 
 **External symlink roots.** A symlink whose fully resolved target lies
 outside the inbox is published only if its canonical target is under an
-allowed root and not under the inbox base, the warehouse
-(`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` or `/run/citadel`. The
-integrity scan and the copy both check it; otherwise the publish fails
-(`ExternalSymlinkNotAllowed` in the copy, an integrity failure in the scan). Each root must be absolute with plain segments only
-(no `.`/`..`), not `/`, without `,`, and must not equal, contain or lie
-inside the inbox base, the warehouse, `/etc/citadel` or `/run/citadel`
-(startup error otherwise, in the service and in jobs). Roots are
-canonicalized at transfer time: a root that is a symlink grants nothing in
-those forbidden areas, and a root that is not mounted grants nothing.
+allowed root, not under the inbox base, `/etc/citadel` or `/run/citadel`,
+and no component of the target path contains `.citadel-` (another
+publish's temporary directory or commit marker, or this job's own output)
+([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+The integrity scan and the copy both check it; otherwise the publish fails
+(`ExternalSymlinkNotAllowed` in the copy, an integrity failure in the scan).
+A destination, the job's own included, is readable only if a root covers
+it: roots may now equal, contain or lie inside a destination. Each root
+must be absolute with plain segments only (no `.`/`..`), not `/`, without
+`,`, and must not equal, contain or lie inside the inbox base,
+`/etc/citadel` or `/run/citadel` (startup error otherwise, in the service
+and in jobs). Roots are canonicalized at transfer time: a root that is a
+symlink grants nothing in those forbidden areas, and a root that is not
+mounted grants nothing. The check is on paths only: whether a link
+source's underlying storage overlaps the inbox or a destination is not
+checked (see [Job storage](#job-storage-kubernetes)).
 
 > **Warning**: there is **no owner check**. The job reads as the service
 > account, so anything under a root that the service account can read can
@@ -332,10 +383,10 @@ those forbidden areas, and a root that is not mounted grants nothing.
 > every inbox owner may publish; see
 > [Symlink Limitations](symlink-limitations.md#risks-of-allowed-external-symlink-roots).
 >
-> **Note**: `CITADEL_PROTECTED_BASE_PATH` (Storage Paths) also gates the
-> transfer engine — the warehouse path must stay inside it
-> (`InvalidWarehousePath` otherwise). Job executors forward `CITADEL_PROTECTED_BASE_PATH`
-> + all `CITADEL_INBOX_*` variables to spawned jobs
+> **Note**: in a job, `CITADEL_PROTECTED_BASE_PATH` (the job's destination
+> path, set per job by `job_path_env`) also gates the transfer engine — the
+> warehouse path must stay inside it (`InvalidWarehousePath` otherwise).
+> Job executors forward all `CITADEL_INBOX_*` variables to spawned jobs
 > (`CitadelConfig::inbox_env_vars()`).
 
 ---
@@ -537,7 +588,7 @@ CITADEL_PROMETHEUS_PORT=9090
 
 # Storage
 CITADEL_INBOX_BASE_PATH=./data/inboxes
-CITADEL_PROTECTED_BASE_PATH=./data/protected
+CITADEL_DESTINATIONS=warehouse=./data/protected   # must match BARBICAN_DESTINATIONS
 
 # MongoDB
 CITADEL_MONGODB_URI=mongodb://localhost:27017
@@ -581,10 +632,10 @@ RUST_LOG=debug
 CITADEL_BIND_ADDRESS=0.0.0.0:8081
 CITADEL_PROMETHEUS_PORT=9090
 
-# Storage: absolute paths where the shared volumes are mounted, in the
-# Citadel pod AND (by the job volumes file below) in every job pod
+# Storage: absolute path where the inbox volume is mounted, in the Citadel
+# pod AND (by the job volumes file below) in every job pod; must equal the
+# file's inbox.path. Destinations come from the file (no CITADEL_DESTINATIONS).
 CITADEL_INBOX_BASE_PATH=/data/inboxes
-CITADEL_PROTECTED_BASE_PATH=/data/protected
 
 # MongoDB
 CITADEL_MONGODB_URI=mongodb://mongo-0:27017,mongo-1:27017,mongo-2:27017/?replicaSet=rs0
@@ -599,8 +650,8 @@ CITADEL_ALLOWED_ALGORITHMS=RS256,RS384
 # Job executor
 CITADEL_JOB_EXECUTOR=kubernetes
 CITADEL_KUBE_NAMESPACE=citadel-jobs
-# inbox, protected and link_sources volumes (ConfigMap mounted into the
-# Citadel pod); the link_sources mount paths are the external-symlink roots
+# volume catalog + inbox, destinations and link sources (ConfigMap mounted
+# into the Citadel pod); the link_sources paths are the external-symlink roots
 CITADEL_KUBE_JOB_VOLUMES_FILE=/etc/citadel-config/job-volumes.json
 CITADEL_KUBE_CALLBACK_BASE_URL=https://citadel.example.org
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
@@ -640,7 +691,8 @@ RUST_LOG=info,citadel=info
 | `CITADEL_BIND_ADDRESS` | `127.0.0.1:8081` |
 | `CITADEL_PROMETHEUS_PORT` | `9090` |
 | `CITADEL_INBOX_BASE_PATH` | `./data/inboxes` |
-| `CITADEL_PROTECTED_BASE_PATH` | `./data/protected` |
+| `CITADEL_DESTINATIONS` | `warehouse=./data/protected` (mock executor only) |
+| `CITADEL_PROTECTED_BASE_PATH` | *(job-internal; set per job by the executor)* |
 | `CITADEL_MONGODB_URI` | `mongodb://localhost:27017` |
 | `CITADEL_MONGODB_DATABASE` | `data_warehouse` |
 | `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` |

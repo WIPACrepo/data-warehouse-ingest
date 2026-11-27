@@ -116,7 +116,7 @@ A token without them gets `403 forbidden`; the body cannot set an owner.
 The record is inserted in the `active` state and the Citadel `create` trigger
 fires asynchronously (fire-and-forget). A `warehouse_path` that conflicts
 with another inbox is rejected with `400 validation_error` (table below); the
-unique index on `warehouse_path` turns a concurrent exact duplicate into a
+unique index on `{destination, warehouse_path}` turns a concurrent exact duplicate into a
 `409 Conflict`.
 
 | Another inbox's path is ... | it is open (any status but `published`/`deleted`) | `published` | `deleted` |
@@ -144,7 +144,8 @@ with `declared_size_exceeded` or `max_total_bytes_exceeded`. `0` means "not
 declared" (only the cap applies).
 
 **`warehouse_path`** is where the data is published **inside** the warehouse:
-Citadel writes it to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, and the
+Citadel writes it to `{destination path}/{warehouse_path}` (the inbox's
+`destination`), and the
 same value is sent to catalog and LTA. Rules (`common::warehouse`):
 
 - only plain path segments; empty, `/`, any `.` or `..` segment, and any
@@ -478,7 +479,7 @@ Request Body:
 > `protected_path` is **accepted but unused** (D11): Barbican neither
 > validates nor stores it — it exists only for shape-compat with Citadel's
 > `BarbicanClient`. The final warehouse path is Citadel's
-> `CITADEL_PROTECTED_BASE_PATH` decision.
+> decision (the inbox's destination path + `warehouse_path`).
 
 #### Publish Failure
 ```http

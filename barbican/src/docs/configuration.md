@@ -131,7 +131,8 @@ Configuration for MongoDB connectivity.
 | `BARBICAN_MONGODB_DATABASE` | `data_warehouse` | Database name |
 | `BARBICAN_MONGODB_INBOX_COLLECTION` | `inboxes` | Collection name for inbox metadata. Citadel reads the same collection: set `CITADEL_MONGODB_INBOX_COLLECTION` to the same value |
 
-> The unique index on `warehouse_path` (`uniq_warehouse_path`, created
+> The unique index on `{destination, warehouse_path}`
+> (`uniq_destination_warehouse_path`, created
 > idempotently at startup — P1.5/D3) lives in this database's `inboxes`
 > collection; a duplicate insert surfaces as `409 Conflict`.
 
@@ -381,9 +382,9 @@ physical inbox/protected directories belong to Citadel.
 
 Barbican has **no** `validate_path` helper (there is no such function in the
 codebase). Containment of the physical warehouse path is enforced by
-**Citadel**: `CITADEL_PROTECTED_BASE_PATH` + `validate_warehouse_path`
-reject any target outside the protected base. Barbican's duplicate-path guard
-is the unique `warehouse_path` index (see [MongoDB](#mongodb)).
+**Citadel**: the job's destination path (`CITADEL_PROTECTED_BASE_PATH` in the
+job) + `validate_warehouse_path` reject any target outside that destination. Barbican's duplicate-path guard
+is the unique `{destination, warehouse_path}` index (see [MongoDB](#mongodb)).
 
 ---
 

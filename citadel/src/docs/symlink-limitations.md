@@ -148,12 +148,13 @@ copied data or exhaust resources:
 ## Risks of Allowed External Symlink Roots
 
 A symlink whose resolved target lies outside the inbox is published only if
-the canonical target is under an **allowed root** and under none of the
-forbidden areas: the inbox base, the warehouse
-(`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` and `/run/citadel`
+the canonical target is under an **allowed root**, under none of the
+forbidden areas (the inbox base, `/etc/citadel` and `/run/citadel`), and no
+component of its path contains `.citadel-`
 (`storage::transfer::ExternalPolicy`, checked by the integrity scan and the
-copy; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
-Roots come from the `link_sources` of `CITADEL_KUBE_JOB_VOLUMES_FILE`
+copy; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
+[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+Roots come from the `link_sources` paths of `CITADEL_KUBE_JOB_VOLUMES_FILE`
 (Kubernetes) or `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (mock executor); with
 no roots, every external symlink is refused. Listing a root is a
 **security-critical** configuration change:
@@ -168,20 +169,37 @@ no roots, every external symlink is refused. Listing a root is a
    consumers (catalog, LTA) see it as ordinary published data. A link to a
    root directory copies its whole subtree (bounded by `max_total_files`
    and the byte budget).
-3. **Roots must not overlap Citadel's areas (enforced)** — at startup a
-   root that equals, contains or lies inside the inbox base, the warehouse,
-   `/etc/citadel` or `/run/citadel` is an error, as are `/`, relative paths,
+3. **Roots must not overlap the inbox base or Citadel's own paths
+   (enforced)** — at startup a root that equals, contains or lies inside
+   the inbox base, `/etc/citadel` or `/run/citadel` is an error, as are `/`, relative paths,
    `.`/`..` segments and `,`. At transfer time roots and forbidden areas are
    canonicalized, so a root that is itself a symlink into a forbidden area
    grants nothing there.
 4. **An unmounted root grants nothing** — a root that cannot be
    canonicalized when the transfer starts is skipped with a warning, and
    symlinks into it are refused.
+5. **Destinations are readable when listed** — a destination, the job's
+   own included, is not a forbidden area: a root that covers it makes its
+   published data linkable (an operator choice, e.g. a link source
+   `/data/sim` over the destination `/data/sim/warehouse`). In-progress
+   data is still refused by the **`.citadel-` rule**: any path component
+   containing `.citadel-` (another publish's temporary directory or commit
+   marker, or this job's own output) is refused, wherever the root points.
+6. **Volume sources are not checked** (by decision) — only paths are
+   compared. A link-source volume whose underlying storage contains the
+   inbox base or a destination (e.g. a `hostPath` of `/data`) exposes other
+   users' inboxes, or published and in-progress data, through its mount
+   path. Keep link-source storage disjoint from inbox and destination
+   storage at the source level.
 
 The rest of the external check still applies (target resolved hop by hop,
 validated for `..`/control characters, depth-bounded), and the *source* is
-never deleted. On Kubernetes, link sources are mounted **read-only** in the
-job's main container only, never in the take-over init container.
+never deleted. On Kubernetes, link-only volumes are mounted **read-only** in
+the job's main container only, never in the take-over init container; a
+volume that is also the inbox's or the job's own destination's is mounted
+once, read-write. Read-only mounts are not recursive: filesystems mounted
+below a link-source volume's host path stay writable (`recursiveReadOnly`
+needs Kubernetes >= 1.30; `k8s-openapi` targets 1.28).
 
 ## Other Edge Cases
 

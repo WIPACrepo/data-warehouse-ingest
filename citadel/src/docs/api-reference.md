@@ -108,16 +108,21 @@ Content-Type: application/json
 **Path Parameter:**
 - `id` — the MongoDB `ObjectId` of the inbox
 
-**Request Body:**
+**Request Body** — `common::api::CreateInboxRequest`:
 ```json
 {
+  "destination": "warehouse",
   "warehouse_path": "/data/warehouse/example"
 }
 ```
 
+`destination` (required) is the inbox's destination, already resolved by
+Barbican; it must be one of Citadel's destinations (`CITADEL_DESTINATIONS`
+or the job volumes file, [architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+
 **Behavior:**
-1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
-2. Validates the inbox doesn't already have an `inbox_path`
+1. Refuses an unknown `destination` with `400 validation_error` (before any read or Barbican call)
+2. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only) and validates the inbox doesn't already have an `inbox_path`
 3. Barbican `create/start` (inbox → `creating`). Steps 3–5 run in a detached task, so a client disconnect cannot stop them part-way (D-B1.3)
 4. Creates `CITADEL_INBOX_BASE_PATH/{inbox_id}/`
 5. Barbican `create/complete`
@@ -133,6 +138,7 @@ Content-Type: application/json
 ```
 
 **Errors:**
+- `400 validation_error` — unknown `destination` (Barbican's and Citadel's destination names do not match)
 - `404` — inbox not found (invalid ObjectId, or Barbican's `404` passed through)
 - `409` — another job owns the inbox (Barbican's `409` passed through)
 - `422` — inbox already has a path assigned, or Barbican's `create/start` refused the state
@@ -157,10 +163,10 @@ Authorization: Bearer <jwt_token>
 
 **Behavior:**
 1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
-2. Validates the inbox has an `inbox_path` (i.e., it was created) and that its `warehouse_path` contains only plain segments (`common::warehouse`), else `400 invalid_publish_parameters`
+2. Validates the inbox has an `inbox_path` (i.e., it was created), that its `warehouse_path` contains only plain segments (`common::warehouse`) and that its `destination` is one Citadel knows, else `400 invalid_publish_parameters`
 Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client disconnect cannot stop them part-way (D-B1.3).
 
-3. Creates a `PublishInbox` job record in MongoDB (status `queued`), storing the inbox's `warehouse_path`; the job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`
+3. Creates a `PublishInbox` job record in MongoDB (status `queued`), storing the inbox's `destination` and `warehouse_path`; the job writes to `{destination path}/{warehouse_path}`
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT`; the job row is removed
 5. Transitions the inbox `ready → publishing` via Barbican `publish/start` — the only place this happens (D-B1.1)
    - Barbican `404`/`409`/`422`: the job row is removed and the same status is returned
@@ -180,7 +186,7 @@ Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client discon
 ```
 
 **Errors:**
-- `400 invalid_publish_parameters` — the inbox's `warehouse_path` is empty, root-only, or contains `.`/`..` (no job is created)
+- `400 invalid_publish_parameters` — the inbox's `warehouse_path` is empty, root-only, or contains `.`/`..`, or its `destination` is unknown to Citadel (no job is created)
 - `404` — inbox not found (Citadel's lookup, or Barbican's `404` passed through)
 - `409` — another job owns the inbox (Barbican's `409` passed through)
 - `422` — inbox not created yet (no `inbox_path`), or Barbican's `publish/start` refused the state (e.g. not `ready`)
@@ -491,7 +497,7 @@ set of error types and emits typed security audit events. These are the
 | `SecurityViolation` | Generic security violation (message) |
 | `InboxIntegrityFailed` | Pre-transfer integrity scan failed (message) |
 | `InsufficientDiskSpace` | Warehouse filesystem too small (`required`, `available`) |
-| `InvalidWarehousePath` | Warehouse path escapes protected base (`PathBuf`) |
+| `InvalidWarehousePath` | Warehouse path escapes the job's destination path (`PathBuf`) |
 | `MaxSymlinkReferencesExceeded` | Symlink-farm inode reference limit (`ino`) |
 | `MaxTotalFilesExceeded` | Total file count limit (`u64`) |
 | `MaxTotalSymlinksExceeded` | Total symlink count limit (`u32`) |

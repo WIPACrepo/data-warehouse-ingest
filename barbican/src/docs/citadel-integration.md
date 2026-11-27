@@ -73,6 +73,7 @@ pub struct InboxDB {
     pub name: String,
     pub size: u64,
     pub status: InboxStatus,
+    pub destination: String,
     pub warehouse_path: String,
     pub inbox_path: Option<String>,
     pub lifetime: Option<u64>,
@@ -186,7 +187,7 @@ fallback now applies to create only.
 ```rust
 // handlers/create_inbox.rs (abridged)
 tokio::spawn(async move {
-    match citadel.trigger_create(&id_str, &warehouse_path).await {
+    match citadel.trigger_create(&id_str, &destination, &warehouse_path).await {
         Ok(resp) => tracing::info!("Citadel created inbox at {}", resp.inbox_path),
         Err(e) => apply_trigger_failure(&store, &id, "citadel_trigger_failed", &e.to_string()).await,
     }
@@ -447,7 +448,7 @@ pub struct CitadelClient {
 impl CitadelClient {
     pub fn new(config: &Config, token_provider: Option<Arc<ServiceTokenProvider>>) -> Result<Self, CitadelError> { /* ... */ }
 
-    pub async fn trigger_create(&self, inbox_id: &str, warehouse_path: &str)
+    pub async fn trigger_create(&self, inbox_id: &str, destination: &str, warehouse_path: &str)
         -> Result<common::api::CreateStartedResponse, CitadelError>;
     pub async fn trigger_publish(&self, inbox_id: &str)
         -> Result<common::api::JobStartedResponse, CitadelError>;

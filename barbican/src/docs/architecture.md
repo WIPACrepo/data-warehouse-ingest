@@ -449,8 +449,8 @@ architecture, "Inbox ownership on the storage").
 ### 14. Warehouse Path Nesting
 
 **Decision**: paths are first come, first served (no namespaces). At create,
-`common::warehouse::conflict_filter` refuses a `warehouse_path` when another
-inbox
+`common::warehouse::conflict_filter(destination, path)` refuses a
+`warehouse_path` when another inbox **of the same destination**
 
 - has the **same** path, in any status (a path is never reused; the unique
   index also enforces this);
@@ -463,6 +463,12 @@ A path **below a published** dataset is allowed: adding sub-directories to a
 published tree later (e.g. new runs) is intended, by any user. A path below
 or above a **deleted** inbox is allowed.
 
+All rules apply **within one destination** (a named warehouse area, Citadel
+architecture decision 28): the same `warehouse_path` in two destinations is
+two different directories and never conflicts. The inbox's destination is
+the resolved name stored at create (`BARBICAN_DEFAULT_DESTINATION` when the
+request names none).
+
 **Rationale**: before, only the exact string was unique. Two open inboxes
 could be nested, so whichever published second either failed at commit or
 (if it was the inner one) wrote into the other's tree while that inbox was
@@ -473,7 +479,8 @@ prefixes) were considered and not adopted.
 
 **Implementation**: one `find_one` with `$or` of an exact match, `$in` over
 the ancestors, and an anchored prefix regex with every ASCII
-non-alphanumeric character escaped (all use the `warehouse_path` index).
+non-alphanumeric character escaped, all scoped to the destination (they use
+the `{destination, warehouse_path}` index).
 
 **Not atomic**: two concurrent creates of nested paths can both pass the
 check (a unique index cannot express prefixes). The consequences stay inside
@@ -536,7 +543,7 @@ the unique index.
 - **Token Validation**: Expiration, issuer, audience, signature
 - **Input Sanitization**: All string inputs validated
 - **Path Traversal Prevention**: warehouse-path containment is enforced by
-  **Citadel** (`CITADEL_PROTECTED_BASE_PATH` + `validate_warehouse_path`),
+  **Citadel** (the job's destination path + `validate_warehouse_path`),
   not by Barbican (D9/D11)
 - **Rate Limiting**: not implemented in Barbican (edge proxy recommended);
   queue saturation is 429 at Citadel (D8)

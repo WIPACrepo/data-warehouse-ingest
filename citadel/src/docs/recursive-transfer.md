@@ -60,7 +60,7 @@ High-level flow:
 START
   │
   ▼
-Validate warehouse path            // must stay inside CITADEL_PROTECTED_BASE_PATH
+Validate warehouse path            // must stay inside CITADEL_PROTECTED_BASE_PATH (the job's destination path)
   │
   ▼
 (already done by the init container: inbox taken over by the service
@@ -237,10 +237,14 @@ A resolved symlink target is "external" if **either** layer trips
    from another filesystem.
 
 An external symlink is allowed only if its canonical target is under an
-**allowed root** and under none of the forbidden areas: the inbox base, the
-warehouse (`CITADEL_PROTECTED_BASE_PATH`), `/etc/citadel` and `/run/citadel`
-(`ExternalPolicy`, used by the integrity scan and the collector;
-[architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Roots are the `link_sources` mount paths
+**allowed root**, under none of the forbidden areas (the inbox base,
+`/etc/citadel` and `/run/citadel`), and no component of its path contains
+`.citadel-` (another publish's temporary directory or commit marker, or this
+job's own output) (`ExternalPolicy`, used by the integrity scan and the
+collector; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
+[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+Destinations, the job's own included, are readable only when a root covers
+them. Roots are the `link_sources` paths
 of `CITADEL_KUBE_JOB_VOLUMES_FILE` (Kubernetes) or
 `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (mock executor); they are
 canonicalized when the transfer starts, and a root that is not mounted is

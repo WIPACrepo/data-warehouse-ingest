@@ -30,14 +30,14 @@ response for the recursive transfer engine
 | **Malicious file submitter** | Writes files/symlinks into *their* inbox before publish; nothing else | Exfiltrate data, DoS the pipeline, corrupt published data, hide malicious payloads |
 | **Compromised internal service** | Code execution as a service principal; may read other inboxes or the warehouse | Lateral movement, data theft, sabotage |
 | **Root-level adversary** | Full filesystem access (kernel, other tenants on a shared host) | Bypass everything — **out of scope**; controls below are *defense in depth*, not root-proofing |
-| **Accidental misconfiguration** | Ops lists a too-broad external-symlink root, shrinks limits, points `CITADEL_PROTECTED_BASE_PATH` at a writable location | Data exposure, clobbering |
+| **Accidental misconfiguration** | Ops lists a too-broad external-symlink root (or a link-source volume whose storage contains inboxes or destinations), shrinks limits, points a destination at a writable location | Data exposure, clobbering |
 
 ### Assets
 
 1. **Data confidentiality** — inbox contents and, especially, files *outside* the inbox (the main reason external symlinks are refused unless they point under an allowed root).
 2. **Data integrity** — warehouse contents must exactly match verified inbox contents (checksums, atomic commit).
 3. **Availability** — the pipeline must not be exhausted by crafted trees (loops, farms, depth bombs).
-4. **Warehouse isolation** — the protected base must never be partially populated or overwritten.
+4. **Warehouse isolation** — a destination must never be partially populated or overwritten.
 5. **Auditability** — security events must be logged with enough detail for forensics.
 
 ---
@@ -61,10 +61,14 @@ credential files. The transfer would copy that content into the warehouse.
 
 **Mitigation:** multi-layer external check (canonical prefix **and**
 `st_dev` vs inbox root — the second catches bind-mounted subtrees);
-an external target is allowed only under an allowed root and outside the
-inbox base, the warehouse, `/etc/citadel` and `/run/citadel`; no roots means
-every external symlink is refused (`ExternalSymlinkNotAllowed`, audit event
-`ExternalSymlinkRejected`; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)).
+an external target is allowed only under an allowed root, outside the
+inbox base, `/etc/citadel` and `/run/citadel`, and with no path component
+containing `.citadel-` (in-progress publishes and commit markers); no roots
+means every external symlink is refused (`ExternalSymlinkNotAllowed`, audit
+event `ExternalSymlinkRejected`; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
+[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+A destination, the job's own included, is readable only when a link source
+covers it.
 External sources are never deleted even when allowed. See
 [Risks of Allowed External Symlink Roots](symlink-limitations.md#risks-of-allowed-external-symlink-roots).
 
@@ -124,8 +128,9 @@ to escape the inbox at the string level.
 (`InvalidSymlinkTarget`); the warehouse path is derived from the
 **inbox-relative link position**, never from the target string, so even an
 allowed external link cannot redirect *where* data lands. Warehouse paths
-are additionally validated to stay inside `CITADEL_PROTECTED_BASE_PATH`
-(`InvalidWarehousePath`, audit event `WarehousePathValidationFailed`).
+are additionally validated to stay inside the job's destination path
+(`CITADEL_PROTECTED_BASE_PATH`, set per job by the executor;
+`InvalidWarehousePath`, audit event `WarehousePathValidationFailed`).
 
 ### 6. Depth bombs
 
@@ -145,7 +150,7 @@ default) checked against the *warehouse target path* for every entry
 
 ### 8. Partial warehouse exposure
 
-Crash or error mid-transfer leaving half-written data in the protected base
+Crash or error mid-transfer leaving half-written data in a destination
 (where downstream consumers read it).
 
 **Mitigation:** atomic transfer pattern — everything is written to a
@@ -169,7 +174,7 @@ untouched); an existing *empty* directory is removed and replaced.
 
 | Control | Where |
 |---------|-------|
-| External symlinks only into allowed roots, never into Citadel's areas | `InboxConfig.external_symlink_roots` (empty by default), `ExternalPolicy` |
+| External symlinks only into allowed roots, never into the inbox base, Citadel's own paths or `.citadel-` entries | `InboxConfig.external_symlink_roots` (empty by default), `ExternalPolicy` |
 | Multi-layer external check (canonical prefix + `st_dev`) | collector + integrity scan |
 | Loop detection (active chain + visited links) | collector, `resolve_symlink_chain` |
 | Per-hop target validation (nulls, control chars, `..`) | `validate_symlink_target` |
@@ -249,9 +254,17 @@ be checked first.
 | `rename` within one directory is atomic | atomic commit | a crash could leave a half-visible destination |
 | `protected_hardlinks` (or equivalent) on clients where users run | hard-link refusal at take-over | a user could hard-link files they do not own into an inbox before the take-over |
 
-**NFS** (planned for warehouse destinations): only without `root_squash`;
+**NFS** (supported as a destination's catalog volume, decision 28): only without `root_squash`;
 attribute caching can delay owner and mode changes seen by other clients.
 **Lustre/GPFS**: not verified.
+
+**Job pod volumes** (Kubernetes, [decision 28](architecture.md#28-destinations-and-a-volume-catalog)):
+`hostPath` catalog volumes need the job namespace's Pod Security exemption
+(already needed for the take-over init container's capabilities), and must
+set `type: Directory` so a node without the shared filesystem fails the pod.
+The Citadel pod must mount every catalog volume at its mount path. A job
+mounts only the inbox, its own destination (read-write) and link-source
+volumes (read-only); other destinations are not mounted.
 
 Verify on the production filesystem before relying on it: the tests create
 their files under `TMPDIR`, so run them as root with `TMPDIR` on that
@@ -321,6 +334,22 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
    to it (see [risks](symlink-limitations.md#risks-of-allowed-external-symlink-roots)). Adding a root must be a reviewed configuration
    change, and only roots whose content every inbox owner may publish
    belong on the list.
+5. **Job volume sources are not checked for overlap; read-only mounts are
+   not recursive** (by decision, [architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+   The job volumes file's mount and place paths are checked, its volume
+   sources are not: a link source whose underlying storage contains the
+   inbox base or a destination (e.g. a `hostPath` of `/data`) exposes other
+   users' inboxes, or published and in-progress data, to symlinks, and puts
+   them in the pod read-only. Operators must keep link-source storage
+   disjoint from inbox and destination storage at the source level.
+   Read-only mounts do not cover filesystems mounted below a link-source
+   volume's host path, which stay writable in the job pod
+   (`recursiveReadOnly` needs Kubernetes >= 1.30; `k8s-openapi` targets
+   1.28).
+6. **Destination names must match** between Barbican
+   (`BARBICAN_DESTINATIONS`) and Citadel; a name only Barbican knows fails
+   the inbox at create (Citadel answers 400). Per-destination access
+   control is not implemented: any user may publish into any destination.
 
 ---
 
@@ -359,10 +388,12 @@ CITADEL_INBOX_MAX_PATH_LENGTH=4096
   dataset with files skipped.
 - Never raise `MAX_SYMLINK_DEPTH`/`MAX_SYMLINK_REFERENCES` above 10 without
   review — they are farm defenses.
-- Ensure the job user owns the inbox base and cannot write the protected
-  base's *parent* (temp transfer dirs are created as siblings of the
+- Keep link-source volumes disjoint from inbox and destination storage at
+  the source level (not checked; Accepted Risk 5).
+- Ensure the job user owns the inbox base and cannot write a destination
+  path's *parent* (temp transfer dirs are created as siblings of the
   warehouse path).
-- Mount inboxes and the warehouse on filesystems that **support** `st_dev`
+- Mount inboxes and the destinations on filesystems that **support** `st_dev`
   distinctions you rely on (tmpfs bind mounts, overlay layers, etc. change
   `st_dev` semantics — test before deploying).
 
@@ -459,7 +490,7 @@ retained ≥ 90 days (see [Compliance](#compliance-requirements)).
   `WarehousePathValidationFailed` at production scale → open a security
   incident, preserve the inbox + audit events, and rotate the callback
   secret if the warehouse path validation failure involved an unexpected
-  `CITADEL_PROTECTED_BASE_PATH` value.
+  destination path (`CITADEL_PROTECTED_BASE_PATH` in the job).
 - Repeated violations from one submitter → block at the Barbican layer
   (inbox creation), not just transfer rejection.
 

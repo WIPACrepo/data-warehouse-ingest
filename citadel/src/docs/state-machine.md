@@ -147,7 +147,7 @@ Where: [`handlers/job_callback.rs`](../handlers/job_callback.rs).
 - Common causes on publish jobs (see [Recursive Transfer](recursive-transfer.md#error-collection--cancellation)):
   - **Threshold failure**: `max_errors_before_fail` errors collected (e.g. a broken symlink with the default threshold of 1) — the cancellation token fires, workers stop, and the run fails
   - **Structural failure**: symlink loop, max recursion/symlink depth, max file/symlink/path-length limits — always fail immediately
-  - **Security failure**: external symlink rejected, integrity scan failure, insufficient disk space, warehouse path outside the protected base — fail before or during copy
+  - **Security failure**: external symlink rejected, integrity scan failure, insufficient disk space, warehouse path outside the job's destination — fail before or during copy
   - In all failure cases the warehouse is left clean (atomic rollback) and the **inbox is untouched**; any collected error fails the job, also below `max_errors_before_fail` (a higher threshold only reports more of them at once)
 
 ### Running → Completed | Failed without a callback
@@ -164,7 +164,7 @@ Each tick, for every `running` job the poller asks the executor (`ExecutorJobSta
 | `NotFound` (K8s removed the Job after its 1 h TTL, or Citadel restarted with the mock executor) | from storage: committed → `Completed`, otherwise `Failed` | `job_lost` |
 
 **Storage evidence** (`storage_shows_success`; Citadel mounts the same storage as the job pods):
-- publish: `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}` exists. With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
+- publish: `{destination path}/{warehouse_path}` exists (the job's destination, decision 28). With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
 - delete: the inbox directory is gone.
 
 Previously, every finished job without a callback was marked `Failed`, and Kubernetes reported a missing Job as `Completed`, so a committed publish whose callback was lost ended with `publish_failure`.
@@ -212,7 +212,7 @@ Jobs are tagged with a type in `JobType` (from [`jobs/types.rs`](../jobs/types.r
 
 | Job Type | Flags | Purpose |
 |----------|-------|---------|
-| `PublishInbox { inbox_id, notify_catalog, notify_lta, warehouse_path }` | publish | Transfer inbox files to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`; then notify catalog + LTA |
+| `PublishInbox { inbox_id, notify_catalog, notify_lta, warehouse_path, destination, .. }` | publish | Transfer inbox files to `{destination path}/{warehouse_path}`; then notify catalog + LTA |
 | `DeleteInbox { inbox_id }` | delete | Remove the inbox directory and clean up |
 
 Queue admission is enforced by a **MongoDB-backed in-flight count** (no semaphore) per job type:

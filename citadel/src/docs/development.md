@@ -121,7 +121,7 @@ export CI_TESTING=1
 export CITADEL_BIND_ADDRESS=127.0.0.1:8081
 export CITADEL_PROMETHEUS_PORT=9090
 export CITADEL_INBOX_BASE_PATH=./data/inboxes
-export CITADEL_PROTECTED_BASE_PATH=./data/protected
+export CITADEL_DESTINATIONS=warehouse=./data/protected   # mock executor; must match BARBICAN_DESTINATIONS
 export CITADEL_MONGODB_URI=mongodb://localhost:27017
 export CITADEL_MONGODB_DATABASE=data_warehouse
 export CITADEL_KEYCLOAK_URL=http://localhost:8080
@@ -204,7 +204,7 @@ CITADEL_TRANSFER_CHUNK_SIZE_MB=16 \
 ```
 
 The worker:
-1. Loads config from the environment (including `CITADEL_PROTECTED_BASE_PATH` and the `CITADEL_INBOX_*` security settings)
+1. Loads config from the environment (including `CITADEL_PROTECTED_BASE_PATH`, its destination path set per job by the executor, and the `CITADEL_INBOX_*` security settings)
 2. Runs `storage::transfer::transfer_files` (lock → integrity scan → recursive symlink-safe collect → parallel copy+verify → atomic commit → delete sources)
 3. Sends a callback with the result, signed with its key (`X-Citadel-Signature`)
 4. Exits `0` on success / `1` on failure
