@@ -19,8 +19,9 @@
 //!   others. Otherwise Citadel could hand users directories elsewhere, e.g.
 //!   in the protected warehouse.
 //! - **Strict arguments**: the id is exactly 24 lowercase hex characters (one
-//!   path segment, no `/`, no `..`); uid and gid are numbers of at least the
-//!   configured `min_id`.
+//!   path segment, no `/`, no `..`); uid and gid are numbers in the
+//!   configured `min_id`..=`max_id` range and not reserved (`common::ids`:
+//!   `nobody`, `(uid_t)-1`, which `fchownat` treats as "unchanged").
 //! - **Only the service account may use it**: the caller's real uid must
 //!   own the inbox base directory.
 //! - **The opened entry is checked, not the name**: the inbox is opened with
@@ -63,6 +64,7 @@ pub mod exit {
 /// ```text
 /// inbox_base = /srv/inboxes
 /// min_id = 1000
+/// max_id = 65533
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MkinboxConfig {
@@ -70,6 +72,20 @@ pub struct MkinboxConfig {
     pub inbox_base: PathBuf,
     /// Lowest uid/gid the helper hands a directory to (default 1000).
     pub min_id: u32,
+    /// Highest uid/gid the helper hands a directory to (default 65533). The
+    /// reserved ids (`common::ids::RESERVED_IDS`, including `(uid_t)-1`,
+    /// which `fchownat` would treat as "unchanged") are refused regardless.
+    pub max_id: u32,
+}
+
+impl MkinboxConfig {
+    /// The accepted ids.
+    pub fn ids(&self) -> common::ids::IdRange {
+        common::ids::IdRange {
+            min: self.min_id,
+            max: self.max_id,
+        }
+    }
 }
 
 /// Why the helper refused or failed. `exit_code` gives the process status.
@@ -110,7 +126,8 @@ fn config_err(path: &Path, reason: impl Into<String>) -> MkinboxError {
 /// Parse the configuration text.
 pub fn parse_config(path: &Path, text: &str) -> Result<MkinboxConfig, MkinboxError> {
     let mut inbox_base = None;
-    let mut min_id = 1000;
+    let mut min_id = common::ids::DEFAULT_MIN_ID;
+    let mut max_id = common::ids::DEFAULT_MAX_ID;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -134,12 +151,19 @@ pub fn parse_config(path: &Path, text: &str) -> Result<MkinboxConfig, MkinboxErr
                     .filter(|n| *n > 0)
                     .ok_or_else(|| config_err(path, "min_id must be a positive number"))?;
             }
+            ("max_id", v) => {
+                max_id = v
+                    .parse::<u32>()
+                    .map_err(|_| config_err(path, "max_id must be a number"))?;
+            }
             (k, _) => return Err(config_err(path, format!("unknown key {k:?}"))),
         }
     }
+    common::ids::IdRange::new(min_id, max_id).map_err(|e| config_err(path, e))?;
     Ok(MkinboxConfig {
         inbox_base: inbox_base.ok_or_else(|| config_err(path, "inbox_base is missing"))?,
         min_id,
+        max_id,
     })
 }
 
@@ -174,8 +198,8 @@ pub struct MkinboxArgs {
     pub gid: u32,
 }
 
-/// Validate `args` (without the program name) against `min_id`.
-pub fn parse_args(args: &[String], min_id: u32) -> Result<MkinboxArgs, MkinboxError> {
+/// Validate `args` (without the program name) against the accepted `ids`.
+pub fn parse_args(args: &[String], ids: common::ids::IdRange) -> Result<MkinboxArgs, MkinboxError> {
     let [id, uid, gid] = args else {
         return Err(MkinboxError::Usage(format!(
             "expected 3 arguments, got {}",
@@ -195,11 +219,8 @@ pub fn parse_args(args: &[String], min_id: u32) -> Result<MkinboxArgs, MkinboxEr
         let n = raw
             .parse::<u32>()
             .map_err(|_| MkinboxError::Usage(format!("{name} must be a number, got {raw:?}")))?;
-        if n < min_id {
-            return Err(MkinboxError::Usage(format!(
-                "{name} {n} is below the minimum {min_id}"
-            )));
-        }
+        ids.check(n)
+            .map_err(|e| MkinboxError::Usage(format!("{name}: {e}")))?;
         Ok(n)
     };
     Ok(MkinboxArgs {
@@ -319,7 +340,7 @@ pub fn run(
     caller_uid: u32,
 ) -> Result<(), MkinboxError> {
     let config = load_config(config_path, trusted_uid)?;
-    let args = parse_args(args, config.min_id)?;
+    let args = parse_args(args, config.ids())?;
     chown_inbox(&config.inbox_base, &args, caller_uid)
 }
 

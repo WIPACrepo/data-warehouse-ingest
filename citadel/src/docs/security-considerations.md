@@ -222,7 +222,7 @@ not let a compromised Citadel process hand out directories it should not:
 |--------|---------|
 | Chown something outside the inbox base (e.g. the protected warehouse) | Base read only from root-owned `/etc/citadel/mkinbox.conf` (must not be group/other-writable); no environment, no path argument |
 | Path tricks in the id (`..`, `/`) | Id must be exactly 24 lowercase hex characters |
-| Hand a directory to root or a system account | uid and gid must be ≥ `min_id` (default 1000) |
+| Hand a directory to root, a system account, `nobody`, or make the chown a no-op with `(uid_t)-1` | uid and gid must be in `min_id..=max_id` (default 1000..=65533) and not reserved (`common::ids`) |
 | Use by anyone but the service account | Caller's real uid must own the inbox base |
 | Swap the inbox for a symlink or another file between checks | Opened once with `O_PATH | O_NOFOLLOW`; `fstat` and `fchownat(AT_EMPTY_PATH)` act on that descriptor; only directories (cannot be hard links) |
 | Take over another user's inbox | Entry must be owned by the caller (new) or already by the target (retry, no-op) |

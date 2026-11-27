@@ -39,7 +39,7 @@ pub(crate) fn may_access(state: &AppState, claims: &Claims, inbox: &InboxDB) -> 
 pub(crate) fn owner_from_claims(state: &AppState, claims: &Claims) -> Result<InboxOwner, AppError> {
     let config = &state.config;
     claims
-        .posix_identity(&config.uid_claim, &config.gid_claim, config.min_uid)
+        .posix_identity(&config.uid_claim, &config.gid_claim, config.owner_ids())
         .map_err(|e| {
             AppError::Forbidden(format!(
                 "cannot create an inbox: {e} (the token must carry the user's \

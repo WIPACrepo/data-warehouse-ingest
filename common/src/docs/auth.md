@@ -202,11 +202,12 @@ Handlers keep their `Extension<Claims>` extractor even where they no longer read
 `Claims` keeps `preferred_username` as a field and every other claim not
 named in the struct in `Claims.extra` (`#[serde(flatten)]`), so
 deployment-specific claims can be read by name.
-`Claims::posix_identity(uid_claim, gid_claim, min_id)` returns the caller as
+`Claims::posix_identity(uid_claim, gid_claim, ids)` returns the caller as
 a `models::InboxOwner { username, uid, gid }`: ids may be JSON numbers,
 numeric strings, or a one-element list of either; missing, non-numeric,
-out-of-range and below-`min_id` values are an `IdentityError` naming the
-claim. Barbican uses it for inbox ownership (Barbican authentication,
+ids outside the `common::ids::IdRange` or reserved (`nobody`, 65535,
+`(uid_t)-1`) are an `IdentityError` naming the claim. The same range rule is
+applied by the setuid helper and Citadel's take-over step. Barbican uses it for inbox ownership (Barbican authentication,
 "Inbox Ownership").
 
 ---

@@ -46,6 +46,19 @@ pub struct Config {
     /// 1000, at least 1). Keeps root and system accounts from owning inbox
     /// directories.
     pub min_uid: u32,
+    /// Highest uid/gid accepted (`BARBICAN_MAX_UID`, default 65533). The
+    /// reserved ids (`common::ids::RESERVED_IDS`) are refused regardless.
+    pub max_uid: u32,
+}
+
+impl Config {
+    /// The accepted owner ids (`common::ids`).
+    pub fn owner_ids(&self) -> common::ids::IdRange {
+        common::ids::IdRange {
+            min: self.min_uid,
+            max: self.max_uid,
+        }
+    }
 }
 
 impl Default for Config {
@@ -63,7 +76,8 @@ impl Default for Config {
             prometheus_port: 9091,
             uid_claim: "uidNumber".to_string(),
             gid_claim: "gidNumber".to_string(),
-            min_uid: 1000,
+            min_uid: common::ids::DEFAULT_MIN_ID,
+            max_uid: common::ids::DEFAULT_MAX_ID,
         }
     }
 }
@@ -128,6 +142,9 @@ impl Config {
         if let Some(v) = lookup("BARBICAN_MIN_UID") {
             config.min_uid = parse("BARBICAN_MIN_UID", v)?;
         }
+        if let Some(v) = lookup("BARBICAN_MAX_UID") {
+            config.max_uid = parse("BARBICAN_MAX_UID", v)?;
+        }
         for (name, value) in [
             ("BARBICAN_UID_CLAIM", &config.uid_claim),
             ("BARBICAN_GID_CLAIM", &config.gid_claim),
@@ -140,12 +157,9 @@ impl Config {
             }
         }
         // 0 would let a token make root the owner of an inbox directory.
-        if config.min_uid == 0 {
-            return Err(ConfigError::InvalidValue(
-                "BARBICAN_MIN_UID".to_string(),
-                "must be at least 1".to_string(),
-            ));
-        }
+        common::ids::IdRange::new(config.min_uid, config.max_uid).map_err(|e| {
+            ConfigError::InvalidValue("BARBICAN_MIN_UID / BARBICAN_MAX_UID".to_string(), e)
+        })?;
         // A trigger must finish before the request carrying it is cut off,
         // or the user gets a 500 while the operation starts.
         if config.request_timeout_secs <= config.citadel_api_timeout_secs {

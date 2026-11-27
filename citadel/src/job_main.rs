@@ -551,10 +551,36 @@ mod tests {
             (u32::MAX, OwnershipMode::Delete)
         );
 
+        // The owner must be an acceptable id (`common::ids`): a publish
+        // refuses root, `nobody` and ids outside the range; a delete goes on
+        // without an owner.
+        for bad in ["0", "999", "65534", "70000", "4294967295"] {
+            let vars = job_vars(&[("INBOX_OWNER_UID", bad)]);
+            let err = TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+            assert!(err.to_string().contains("INBOX_OWNER_UID"), "{bad}: {err}");
+            let vars = job_vars(&[("INBOX_OWNER_UID", bad), ("JOB_TYPE", "delete_inbox")]);
+            let c = TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+            assert_eq!(c.spec.owner_uid, u32::MAX, "{bad}");
+        }
+        // The range comes from Citadel.
+        let vars = job_vars(&[
+            ("INBOX_OWNER_UID", "70000"),
+            ("CITADEL_OWNER_MAX_ID", "100000"),
+        ]);
+        assert_eq!(
+            TakeOwnershipConfig::from_lookup(|n| vars.get(n).cloned())
+                .unwrap()
+                .spec
+                .owner_uid,
+            70000
+        );
+
         for (k, v) in [
             ("INBOX_OWNER_UID", "x"),
             ("CITADEL_SERVICE_UID", "0"),
             ("JOB_TYPE", "other"),
+            ("CITADEL_OWNER_MIN_ID", "0"),
+            ("CITADEL_OWNER_MAX_ID", "x"),
         ] {
             let vars = job_vars(&[("INBOX_OWNER_UID", "5000"), (k, v)]);
             assert!(
@@ -678,12 +704,44 @@ impl TakeOwnershipConfig {
         let mode = OwnershipMode::for_job_type(&job_type).ok_or_else(|| {
             JobError::ConfigError(format!("JOB_TYPE '{job_type}' has no take-ownership step"))
         })?;
+        // Accepted owner ids (`common::ids`), forwarded by Citadel.
+        let ids = {
+            let id = |name: &str, default: u32| -> Result<u32> {
+                match lookup(name) {
+                    None => Ok(default),
+                    Some(raw) => raw.trim().parse().map_err(|_| {
+                        JobError::ConfigError(format!("{name} must be a number, got '{raw}'"))
+                    }),
+                }
+            };
+            common::ids::IdRange::new(
+                id("CITADEL_OWNER_MIN_ID", common::ids::DEFAULT_MIN_ID)?,
+                id("CITADEL_OWNER_MAX_ID", common::ids::DEFAULT_MAX_ID)?,
+            )
+            .map_err(JobError::ConfigError)?
+        };
         let owner_uid = match (lookup("INBOX_OWNER_UID"), mode) {
-            (Some(raw), _) => raw.trim().parse::<u32>().map_err(|_| {
-                JobError::ConfigError(format!(
-                    "INBOX_OWNER_UID must be a numeric uid, got '{raw}'"
-                ))
-            })?,
+            (Some(raw), _) => {
+                let uid = raw.trim().parse::<u32>().map_err(|_| {
+                    JobError::ConfigError(format!(
+                        "INBOX_OWNER_UID must be a numeric uid, got '{raw}'"
+                    ))
+                })?;
+                match (ids.check(uid), mode) {
+                    (Ok(()), _) => uid,
+                    // A bad owner (e.g. a database row with uid 0) must not
+                    // make another account's files count as the user's.
+                    (Err(e), OwnershipMode::Publish) => {
+                        return Err(JobError::ConfigError(format!("INBOX_OWNER_UID: {e}")));
+                    }
+                    // A delete must still be possible: treat it as having no
+                    // owner (only directories and service-owned entries).
+                    (Err(e), OwnershipMode::Delete) => {
+                        warn!("INBOX_OWNER_UID ignored for the delete: {}", e);
+                        u32::MAX
+                    }
+                }
+            }
             (None, OwnershipMode::Publish) => {
                 return Err(JobError::ConfigError(
                     "Missing INBOX_OWNER_UID (required for publish_inbox)".to_string(),

@@ -245,6 +245,11 @@ pub struct CitadelConfig {
     pub service_uid: u32,
     /// gid of the service account (`CITADEL_SERVICE_GID`, default 1000).
     pub service_gid: u32,
+    /// Uids the take-over accepts as an inbox owner (`CITADEL_OWNER_MIN_ID` /
+    /// `CITADEL_OWNER_MAX_ID`, defaults 1000 / 65533; reserved ids always
+    /// refused, `common::ids`). Should match Barbican's
+    /// `BARBICAN_MIN_UID` / `BARBICAN_MAX_UID` and the setuid helper's config.
+    pub owner_ids: common::ids::IdRange,
     /// The setuid helper that chowns a new inbox to its owner
     /// (`CITADEL_MKINBOX_PATH`, default `/usr/local/bin/citadel-mkinbox`;
     /// `storage::mkinbox`). Used only with ownership enforced.
@@ -320,6 +325,7 @@ impl Default for CitadelConfig {
             inbox_ownership: InboxOwnership::Enforce,
             service_uid: 1000,
             service_gid: 1000,
+            owner_ids: common::ids::IdRange::default(),
             mkinbox_path: PathBuf::from("/usr/local/bin/citadel-mkinbox"),
             barbican_api_url: "http://barbican:8080".to_string(),
             // Retries and timeout are sized so Citadel's worst case for one
@@ -613,6 +619,20 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN") {
             config.inbox.pre_transfer_integrity_scan = parse_bool(&val)?;
         }
+        for (var, slot) in [
+            ("CITADEL_OWNER_MIN_ID", &mut config.owner_ids.min),
+            ("CITADEL_OWNER_MAX_ID", &mut config.owner_ids.max),
+        ] {
+            if let Ok(val) = std::env::var(var) {
+                *slot = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| ConfigError::InvalidValue(var.to_string(), val))?;
+            }
+        }
+        common::ids::IdRange::new(config.owner_ids.min, config.owner_ids.max).map_err(|e| {
+            ConfigError::InvalidValue("CITADEL_OWNER_MIN_ID / CITADEL_OWNER_MAX_ID".to_string(), e)
+        })?;
         if let Ok(val) = std::env::var("CITADEL_INBOX_MAX_TOTAL_BYTES") {
             config.inbox.max_total_bytes = Some(parse_max_total_bytes(&val)?);
         }
@@ -869,6 +889,14 @@ impl CitadelConfig {
             (
                 "CITADEL_SERVICE_GID".to_string(),
                 self.service_gid.to_string(),
+            ),
+            (
+                "CITADEL_OWNER_MIN_ID".to_string(),
+                self.owner_ids.min.to_string(),
+            ),
+            (
+                "CITADEL_OWNER_MAX_ID".to_string(),
+                self.owner_ids.max.to_string(),
             ),
             (
                 "CITADEL_INBOX_MAX_RECURSION_DEPTH".to_string(),

@@ -18,7 +18,7 @@ fn claims(extra: Value) -> Claims {
 }
 
 fn identity(extra: Value) -> Result<InboxOwner, IdentityError> {
-    claims(extra).posix_identity("uidNumber", "gidNumber", 1000)
+    claims(extra).posix_identity("uidNumber", "gidNumber", crate::ids::IdRange::default())
 }
 
 #[test]
@@ -44,9 +44,10 @@ fn numbers_and_numeric_strings_are_accepted() {
 #[test]
 fn claim_names_are_configurable() {
     let c = claims(json!({"preferred_username": "bob", "uid": 2000, "gid": 3000}));
-    assert_eq!(c.posix_identity("uid", "gid", 1000).unwrap().uid, 2000);
+    let ids = crate::ids::IdRange::default();
+    assert_eq!(c.posix_identity("uid", "gid", ids).unwrap().uid, 2000);
     assert_eq!(
-        c.posix_identity("uidNumber", "gid", 1000),
+        c.posix_identity("uidNumber", "gid", ids),
         Err(IdentityError::MissingClaim("uidNumber".into()))
     );
 }
@@ -81,21 +82,31 @@ fn invalid_ids_are_rejected() {
     }
 }
 
-/// Root (0) and system accounts can never own an inbox directory.
+/// Root (0), system accounts, ids above the maximum and the reserved ids
+/// (`nobody`, `(uid_t)-1`) can never own an inbox directory.
 #[test]
-fn ids_below_the_minimum_are_rejected() {
+fn ids_outside_the_range_are_rejected() {
     assert_eq!(
         identity(json!({"preferred_username": "a", "uidNumber": 0, "gidNumber": 5001})),
-        Err(IdentityError::BelowMinimum {
+        Err(IdentityError::IdNotAllowed {
             claim: "uidNumber".into(),
-            value: 0,
-            min: 1000
+            reason: "id 0 is below the minimum 1000".into(),
         })
     );
-    assert!(matches!(
-        identity(json!({"preferred_username": "a", "uidNumber": 5001, "gidNumber": 999})),
-        Err(IdentityError::BelowMinimum { .. })
-    ));
+    for (uid, gid) in [
+        (5001, 999),
+        (70000, 5001),
+        (65534, 5001),
+        (5001, 4294967295u32),
+    ] {
+        assert!(
+            matches!(
+                identity(json!({"preferred_username": "a", "uidNumber": uid, "gidNumber": gid})),
+                Err(IdentityError::IdNotAllowed { .. })
+            ),
+            "{uid}/{gid}"
+        );
+    }
 }
 
 /// Unknown claims survive a serialize/deserialize round trip (`extra`).

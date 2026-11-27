@@ -41,11 +41,20 @@ fn config_parsing() {
     assert_eq!(c.inbox_base, Path::new("/srv/inboxes"));
     assert_eq!(c.min_id, 2000);
     assert_eq!(parse_config(p, "inbox_base=/x").unwrap().min_id, 1000);
+    assert_eq!(parse_config(p, "inbox_base=/x").unwrap().max_id, 65533);
+    assert_eq!(
+        parse_config(p, "inbox_base=/x\nmax_id=2000000")
+            .unwrap()
+            .max_id,
+        2_000_000
+    );
 
     for bad in [
         "",                            // no inbox_base
         "inbox_base = relative",       // not absolute
         "inbox_base=/x\nmin_id=0",     // zero
+        "inbox_base=/x\nmax_id=999",   // below min_id
+        "inbox_base=/x\nmax_id=-1",    // not a number
         "inbox_base=/x\nprotected=/y", // unknown key
         "inbox_base /x",               // not key = value
     ] {
@@ -89,7 +98,7 @@ fn config_file_must_be_trusted() {
 fn argument_validation() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        parse_args(&s(&[ID, "5000", "5001"]), 1000).unwrap(),
+        parse_args(&s(&[ID, "5000", "5001"]), common::ids::IdRange::default()).unwrap(),
         args(5000, 5001)
     );
     for bad in [
@@ -100,10 +109,13 @@ fn argument_validation() {
         s(&["65a1b2c3d4e5f6a7b8c9d0e", "5000", "5000"]),      // 23 chars
         s(&[ID, "0", "5000"]),                                // root
         s(&[ID, "5000", "999"]),                              // below minimum
+        s(&[ID, "70000", "5000"]),                            // above maximum
+        s(&[ID, "65534", "5000"]),                            // nobody
+        s(&[ID, "5000", "4294967295"]),                       // (gid_t)-1: chown no-op
         s(&[ID, "-1", "5000"]),
         s(&[ID, "5000", "abc"]),
     ] {
-        let err = parse_args(&bad, 1000).unwrap_err();
+        let err = parse_args(&bad, common::ids::IdRange::default()).unwrap_err();
         assert!(matches!(err, MkinboxError::Usage(_)), "{bad:?}: {err}");
         assert_eq!(err.exit_code(), exit::USAGE);
     }

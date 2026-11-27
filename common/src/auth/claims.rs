@@ -40,9 +40,10 @@ pub enum IdentityError {
     /// The named claim is not a non-negative integer (number or numeric string).
     #[error("token claim '{0}' is not a valid numeric id")]
     InvalidClaim(String),
-    /// The id is below the configured minimum (this also rejects root, 0).
-    #[error("token claim '{claim}' value {value} is below the minimum {min}")]
-    BelowMinimum { claim: String, value: u32, min: u32 },
+    /// The id is outside the accepted range or reserved
+    /// (`crate::ids::IdRange`; this also rejects root, 0).
+    #[error("token claim '{claim}': {reason}")]
+    IdNotAllowed { claim: String, reason: String },
 }
 
 /// Deserialize a JWT claim that may be a single string or a list of strings.
@@ -98,13 +99,14 @@ impl Claims {
     /// numeric uid/gid read from the claims named `uid_claim`/`gid_claim`.
     ///
     /// Ids may be JSON numbers or numeric strings (LDAP mappers often emit
-    /// strings). Ids below `min_id` are rejected, so a token can never make
-    /// root (0) or a system account the owner of an inbox directory.
+    /// strings). Ids outside `ids` or reserved (`crate::ids`) are rejected,
+    /// so a token can never make root (0), a system account, `nobody` or
+    /// `(uid_t)-1` the owner of an inbox directory.
     pub fn posix_identity(
         &self,
         uid_claim: &str,
         gid_claim: &str,
-        min_id: u32,
+        ids: crate::ids::IdRange,
     ) -> Result<crate::models::InboxOwner, IdentityError> {
         let username = self
             .preferred_username
@@ -113,13 +115,13 @@ impl Claims {
             .filter(|u| !u.is_empty())
             .ok_or(IdentityError::MissingUsername)?
             .to_string();
-        let uid = self.numeric_claim(uid_claim, min_id)?;
-        let gid = self.numeric_claim(gid_claim, min_id)?;
+        let uid = self.numeric_claim(uid_claim, ids)?;
+        let gid = self.numeric_claim(gid_claim, ids)?;
         Ok(crate::models::InboxOwner { username, uid, gid })
     }
 
-    /// Read claim `name` as a `u32` id that is at least `min_id`.
-    fn numeric_claim(&self, name: &str, min_id: u32) -> Result<u32, IdentityError> {
+    /// Read claim `name` as a `u32` id accepted by `ids`.
+    fn numeric_claim(&self, name: &str, ids: crate::ids::IdRange) -> Result<u32, IdentityError> {
         let value = self
             .extra
             .get(name)
@@ -137,13 +139,11 @@ impl Claims {
         }
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| IdentityError::InvalidClaim(name.to_string()))?;
-        if id < min_id {
-            return Err(IdentityError::BelowMinimum {
+        ids.check(id)
+            .map_err(|reason| IdentityError::IdNotAllowed {
                 claim: name.to_string(),
-                value: id,
-                min: min_id,
-            });
-        }
+                reason,
+            })?;
         Ok(id)
     }
 }

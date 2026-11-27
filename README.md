@@ -396,8 +396,11 @@ Breaking configuration changes in this release:
   - *Keycloak*: user tokens must carry `preferred_username` and the user's
     numeric uid and gid (LDAP *User Attribute* mappers; claims `uidNumber` /
     `gidNumber`, or set `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM`). Ids
-    below `BARBICAN_MIN_UID` (default 1000) are refused. Without them users
-    cannot create inboxes (`403`).
+    outside `BARBICAN_MIN_UID`..=`BARBICAN_MAX_UID` (default 1000..=65533)
+    and the reserved ids (`nobody`, `(uid_t)-1`) are refused. Without them
+    users cannot create inboxes (`403`). Usernames and ids must be read-only
+    for users (a read-only LDAP federation): ownership is matched on the
+    username.
   - *API*: users see and act only on their own inboxes; others get `404`.
     `admin` sees all and may filter lists with `?owner=`.
   - *Citadel pod*: run as the service uid/gid (`CITADEL_SERVICE_UID` /

@@ -100,8 +100,14 @@ audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
 | `exp` | Must be in future (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms) | Expiration check |
 | `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (was not checked) |
 | `resource_access.barbican.roles` | Must contain required role | Authorization check |
-| `preferred_username` | Required to create an inbox; identifies its owner | Ownership |
-| `uidNumber` / `gidNumber` (names configurable) | Required to create an inbox: integer or numeric string, ≥ `BARBICAN_MIN_UID` | Owner's POSIX ids |
+| `preferred_username` | Required to create an inbox; identifies its owner. **Must not be editable by users** (read-only LDAP federation) | Ownership |
+| `uidNumber` / `gidNumber` (names configurable) | Required to create an inbox: integer or numeric string in `BARBICAN_MIN_UID`..=`BARBICAN_MAX_UID`; `nobody`/`nogroup` (65534), 65535 and `(uid_t)-1` (4294967295, which `chown` treats as "unchanged") are always refused (`common::ids`). **Must not be editable by users** | Owner's POSIX ids |
+
+> **Deployment requirement**: ownership is matched on `preferred_username`,
+> and the POSIX ids decide who owns the inbox directory. They must come from
+> a **read-only** LDAP federation in Keycloak (users cannot change them in the
+> account console or in LDAP); otherwise a user could take over another
+> user's inboxes or have a directory handed to another uid.
 
 ---
 
@@ -506,7 +512,7 @@ read). Role helpers take the service name, which selects
 | Method | Meaning |
 |--------|---------|
 | `get_roles(service)` | roles listed for `service` |
-| `posix_identity(uid_claim, gid_claim, min_id)` | the caller as an `InboxOwner` (`preferred_username` + numeric ids); `IdentityError` names what is missing or invalid |
+| `posix_identity(uid_claim, gid_claim, ids)` | the caller as an `InboxOwner` (`preferred_username` + numeric ids); `IdentityError` names what is missing or invalid |
 | `has_role(service, role)` | `role` is listed |
 | `is_admin(service)` | has `admin` |
 
@@ -557,6 +563,7 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` | *(unset)* | Development-only static Citadel token, re-read on every refresh |
 | `BARBICAN_UID_CLAIM` / `BARBICAN_GID_CLAIM` | `uidNumber` / `gidNumber` | Claims holding the owner's POSIX ids ([Inbox Ownership](#inbox-ownership)); read by Barbican's `Config`; empty is a startup error |
 | `BARBICAN_MIN_UID` | `1000` | Lowest uid/gid accepted for an owner; must be ≥ 1 |
+| `BARBICAN_MAX_UID` | `65533` | Highest uid/gid accepted; ≥ `BARBICAN_MIN_UID`. Reserved ids are refused regardless |
 
 Malformed numbers are a startup error naming the variable. Derived values:
 issuer `{URL}/realms/{realm}`, JWKS `{URL}/realms/{realm}/protocol/openid-connect/certs`.

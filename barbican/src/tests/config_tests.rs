@@ -123,6 +123,7 @@ fn test_ownership_settings() {
         (c.uid_claim.as_str(), c.gid_claim.as_str(), c.min_uid),
         ("uidNumber", "gidNumber", 1000)
     );
+    assert_eq!(c.max_uid, 65533);
     let c = load(&[
         ("BARBICAN_UID_CLAIM", "uid"),
         ("BARBICAN_GID_CLAIM", "gid"),
@@ -139,6 +140,8 @@ fn test_ownership_settings() {
         ("BARBICAN_GID_CLAIM", ""),
         ("BARBICAN_MIN_UID", "0"),
         ("BARBICAN_MIN_UID", "x"),
+        ("BARBICAN_MAX_UID", "x"),
+        ("BARBICAN_MAX_UID", "999"), // below the minimum
     ] {
         let err = load(&[(name, value)]).unwrap_err();
         assert!(err.to_string().contains(name), "{name}={value:?}: {err}");

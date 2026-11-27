@@ -40,6 +40,7 @@ pub mod config;
 pub mod db;
 pub mod docs;
 pub mod error;
+pub mod ids;
 pub mod metrics;
 pub mod middleware;
 pub mod models;

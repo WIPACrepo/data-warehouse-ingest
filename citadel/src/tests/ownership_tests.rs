@@ -370,6 +370,9 @@ fn inbox_env_vars_carry_ownership() {
     assert_eq!(vars["CITADEL_INBOX_OWNERSHIP"], "enforce");
     assert_eq!(vars["CITADEL_SERVICE_UID"], "1000");
     assert_eq!(vars["CITADEL_SERVICE_GID"], "1000");
+    // The accepted owner ids reach the take-over step.
+    assert_eq!(vars["CITADEL_OWNER_MIN_ID"], "1000");
+    assert_eq!(vars["CITADEL_OWNER_MAX_ID"], "65533");
     assert!(!vars.contains_key(common::config::TESTING_MODE_VAR));
 
     config.inbox_ownership = InboxOwnership::Off;

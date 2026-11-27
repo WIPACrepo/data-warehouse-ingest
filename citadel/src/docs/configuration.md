@@ -350,6 +350,7 @@ over before it publishes or deletes it ([architecture decision 23](architecture.
 | `CITADEL_INBOX_OWNERSHIP` | `enforce` | `enforce` or `off`. `off` (no take-over; directories stay service-owned) is accepted only in testing mode (`CI_TESTING`); otherwise startup fails |
 | `CITADEL_SERVICE_UID` | `1000` | Service account uid: job pods' `runAsUser`, owner of taken-over inboxes and published data. Non-zero |
 | `CITADEL_SERVICE_GID` | `1000` | Service account gid (`runAsGroup`). Non-zero |
+| `CITADEL_OWNER_MIN_ID` / `CITADEL_OWNER_MAX_ID` | `1000` / `65533` | Owner uids the take-over step accepts (`INBOX_OWNER_UID`); reserved ids always refused. A publish with an owner outside the range fails `ownership_failed`; a delete proceeds as if it had no owner. Keep equal to Barbican's `BARBICAN_MIN_UID`/`_MAX_UID` and the helper's `min_id`/`max_id`. Forwarded to jobs |
 | `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` | Setuid helper that gives a new inbox to its owner ([decision 24](architecture.md#24-a-setuid-helper-gives-new-inboxes-to-their-users)); with `enforce`, startup fails unless it is root-owned with the setuid bit |
 
 **`/etc/citadel/mkinbox.conf`** (fixed path; mount a ConfigMap there,
@@ -360,7 +361,12 @@ startup).
 ```text
 inbox_base = /srv/inboxes
 min_id = 1000
+max_id = 65533
 ```
+
+`min_id`/`max_id` (defaults 1000/65533) bound the uid and gid the helper
+chowns to; the reserved ids (`nobody`, 65535, `(uid_t)-1`, which `fchownat`
+would treat as "unchanged") are refused regardless (`common::ids`).
 
 **Citadel pod** (with `enforce`): `runAsUser`/`runAsGroup` = the service
 ids, `allowPrivilegeEscalation: true` (setuid needs it), capabilities

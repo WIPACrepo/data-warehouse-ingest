@@ -677,7 +677,9 @@ root** (`storage::mkinbox`), which chowns that one directory. The helper:
 
 - reads the inbox base only from the root-owned, not group/other-writable
   `/etc/citadel/mkinbox.conf` (fixed in code; no environment, no argument);
-- accepts only a 24-hex-character id and ids of at least `min_id`;
+- accepts only a 24-hex-character id and ids in `min_id..=max_id` that are
+  not reserved (`nobody`, 65535, `(uid_t)-1`, which `fchownat` treats as
+  "unchanged" and would make the chown a silent no-op);
 - runs only for the owner of the inbox base (the service account);
 - opens the entry `O_PATH | O_NOFOLLOW`, requires a directory owned by the
   caller (new) or already by the target (retry), and chowns that
