@@ -32,7 +32,6 @@ mod tests {
             keycloak_url: "http://keycloak.example.com".to_string(),
             keycloak_realm: "my-realm".to_string(),
             keycloak_client_id: "test-client".to_string(),
-            required_roles: vec!["read".to_string()],
             allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
             jwks_refresh_secs: 60,
             jwks_max_stale_secs: 86_400,
@@ -48,7 +47,6 @@ mod tests {
         assert_eq!(config.keycloak_realm, "data-warehouse");
         // Default audience is the lowercased prefix, not a placeholder.
         assert_eq!(config.keycloak_client_id, "barbican");
-        assert_eq!(config.required_roles, vec!["read", "write"]);
         assert!(config.allowed_algorithms.contains("RS256"));
         assert_eq!(config.jwks_refresh_secs, 60);
         assert_eq!(config.leeway_ms, 5000);
@@ -62,7 +60,6 @@ mod tests {
                 ("CITADEL_KEYCLOAK_URL", "https://kc.example.com"),
                 ("CITADEL_KEYCLOAK_REALM", "my-realm"),
                 ("CITADEL_KEYCLOAK_CLIENT_ID", "my-client"),
-                ("CITADEL_REQUIRED_ROLES", "admin, user"),
                 ("CITADEL_ALLOWED_ALGORITHMS", "RS256,RS384"),
                 ("CITADEL_JWKS_REFRESH_SECS", "120"),
                 ("CITADEL_TOKEN_LEEWAY_MS", "10000"),
@@ -73,7 +70,6 @@ mod tests {
         assert_eq!(config.keycloak_url, "https://kc.example.com");
         assert_eq!(config.keycloak_realm, "my-realm");
         assert_eq!(config.keycloak_client_id, "my-client");
-        assert_eq!(config.required_roles, vec!["admin", "user"]);
         assert!(config.allowed_algorithms.contains("RS384"));
         assert_eq!(config.jwks_refresh_secs, 120);
         assert_eq!(config.leeway_ms, 10000);
@@ -112,12 +108,20 @@ mod tests {
         assert!(err.to_string().contains("CITADEL_TOKEN_LEEWAY_MS"), "{err}");
     }
 
+    /// Roles are fixed per route; a leftover `{P}_REQUIRED_ROLES` is a
+    /// startup error, not silently ignored (any value, even empty).
     #[test]
-    fn test_from_lookup_rejects_empty_required_roles() {
-        let err =
-            AuthConfig::from_lookup("BARBICAN", lookup(&[("BARBICAN_REQUIRED_ROLES", " , ")]))
-                .unwrap_err();
-        assert!(err.to_string().contains("BARBICAN_REQUIRED_ROLES"), "{err}");
+    fn test_from_lookup_rejects_removed_required_roles() {
+        for value in ["read", "read,write", ""] {
+            let err =
+                AuthConfig::from_lookup("BARBICAN", lookup(&[("BARBICAN_REQUIRED_ROLES", value)]))
+                    .unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("BARBICAN_REQUIRED_ROLES") && msg.contains("no longer supported"),
+                "{value:?}: {msg}"
+            );
+        }
     }
 
     /// Production is the default; there the Keycloak URL is required
@@ -293,12 +297,17 @@ mod tests {
         assert_eq!(base_config().audience(), "test-client");
     }
 
+    /// The base state admits `admin` only; route groups derive their own.
     #[tokio::test]
-    async fn test_build_auth_state_uses_config_roles() {
-        let mut config = base_config();
-        config.required_roles = vec!["write".to_string()];
-        let state = crate::auth::build_auth_state(&config, "citadel");
-        assert_eq!(state.required_roles, vec!["write"]);
+    async fn test_build_auth_state_admits_admin_only_until_narrowed() {
+        use crate::auth::roles;
+        let state = crate::auth::build_auth_state(&base_config(), "citadel");
+        assert!(state.required_roles.is_empty());
         assert_eq!(state.service_name, "citadel");
+
+        let readers = state.requiring(roles::READERS);
+        assert_eq!(readers.required_roles, vec!["read", "write"]);
+        assert_eq!(readers.service_name, "citadel");
+        assert!(state.requiring(roles::ADMINS).required_roles.is_empty());
     }
 }

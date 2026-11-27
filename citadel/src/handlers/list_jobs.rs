@@ -57,16 +57,12 @@ pub const JOB_STATUSES: [&str; 7] = [
 
 pub async fn list_jobs(
     State(app_state): State<AppState>,
-    Extension(claims): Extension<Claims>,
+    // Unused, but required: without the auth layer this extractor fails
+    // (500) instead of serving the request unauthenticated.
+    Extension(_claims): Extension<Claims>,
     Query(params): Query<ListJobsParams>,
 ) -> Result<(StatusCode, Json<ListJobsResponse>)> {
-    // Check authorization - read role is sufficient
-    if !claims.can_read("citadel") {
-        return Err(AppError::Forbidden(
-            "Insufficient permissions to list jobs".to_string(),
-        ));
-    }
-
+    // Roles are checked by the router (`create_app`).
     let jobs_coll = jobs_collection(&app_state.db_client, &app_state.config);
 
     // Build query filter

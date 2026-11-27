@@ -23,7 +23,7 @@ Citadel uses **JSON Web Tokens (JWT)** for authentication and **role-based acces
 | Group | Routes | Credential |
 |-------|--------|------------|
 | Public | `/health`, `/ready` | none |
-| User | `/api/v1/inbox/{id}/{create,publish,delete}`, `/api/v1/job/{job_id}`, `/api/v1/jobs`, `/api/v1/job/{job_id}/cancel` | Bearer JWT with one of `CITADEL_REQUIRED_ROLES` (`common::auth_middleware`) |
+| User | `/api/v1/inbox/{id}/{create,publish,delete}`, `/api/v1/job/{job_id}`, `/api/v1/jobs`, `/api/v1/job/{job_id}/cancel` | Bearer JWT with the route's roles (`common::auth_middleware`; set per route group in `create_app`, see [Endpoint Permissions](#role-based-access-control)) |
 | Job | `/api/v1/job/callback`, `/api/v1/job/progress` | Bearer JWT with Citadel `admin`, **or** no `Authorization` header + `X-Callback-Secret` + `timestamp` + `nonce` ([`middleware/job_auth.rs`](../middleware/job_auth.rs), D11) |
 
 Outbound, Citadel authenticates to Barbican with a **service token** (client-credentials grant) — see [Outbound: Citadel → Barbican](#outbound-citadel--barbican-service-token).
@@ -124,7 +124,7 @@ Roles are read from `resource_access.citadel.roles` via `Claims::get_roles("cita
 | `iss` | Equals `{CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}` | Issuer validation |
 | `aud` | Matches `CITADEL_KEYCLOAK_CLIENT_ID` (requires a Keycloak audience mapper on the client) | Audience validation |
 | `exp` | Must be in the future (`CITADEL_TOKEN_LEEWAY_MS` leeway applied) | Expiration check |
-| `resource_access.citadel.roles` | Contains a role from `CITADEL_REQUIRED_ROLES`, or `admin` | Authorization gate |
+| `resource_access.citadel.roles` | Contains a role the route accepts, or `admin` | Authorization gate |
 
 ---
 
@@ -255,29 +255,21 @@ CITADEL_JWKS_MAX_STALE_SECS=86400
 | `GET /health` | None (public) |
 | `GET /ready` | None (public) |
 
-### Role Helpers (`Claims`)
+### Where Roles Are Checked
 
-Defined in [`common/src/auth/claims.rs`](../../../common/src/auth/claims.rs); every helper takes the service name (`"citadel"`) whose `resource_access` entry to inspect:
+Only in the router. `create_app` puts each route group behind
+`common::auth_middleware` with its own role set from `common::auth::roles`:
+`READERS` (`read`, `write`) for the job reads, `WRITERS` (`write`) for
+create/publish/delete, `ADMINS` (only `admin`) for cancel; `admin` passes
+everything. Handlers do not check roles (they used to, with `can_read` /
+`can_write`, next to a configurable gate that could disagree with them).
+The middleware inserts the `Claims` into request extensions; handlers keep
+the `Extension<Claims>` extractor so that a route mounted without the auth
+layer fails instead of running unauthenticated. See
+[common: Roles per route](../../../common/src/docs/auth.md#roles-per-route-commonauthroles).
 
-```rust
-impl Claims {
-    pub fn get_roles(&self, service: &str) -> Vec<String>;       // resource_access.{service}.roles
-    pub fn has_role(&self, service: &str, role: &str) -> bool;
-    pub fn is_admin(&self, service: &str) -> bool;               // has_role(service, "admin")
-    pub fn can_write(&self, service: &str) -> bool;              // admin || write
-    pub fn can_read(&self, service: &str) -> bool;               // admin || read  (write alone does NOT imply read)
-    pub fn is_internal(&self, service: &str) -> bool;            // admin || internal — exists, unused (D9)
-}
-```
-
-`common::auth_middleware` (re-exported by `middleware/auth.rs`) validates the JWT, requires at least one role from `CITADEL_REQUIRED_ROLES` (or `admin`), and inserts a `Claims` into request extensions for handlers. (The common `Claims::is_internal` utility method still exists but is **not used** by either service — Barbican coordination is not role-gated, see [Barbican trust model](../../../barbican/src/docs/authentication.md).)
-
-### Configuration
-
-```bash
-# Comma-separated list of accepted roles (middleware gate); must be non-empty
-CITADEL_REQUIRED_ROLES=read,write
-```
+There is no role configuration; the removed `CITADEL_REQUIRED_ROLES` is a
+startup error if set.
 
 ---
 
@@ -457,7 +449,7 @@ Per request the middleware:
 
 1. Extracts `Bearer <token>` from `Authorization` (missing → `401 auth_error`)
 2. Validates the JWT with `JwtValidator` (JWKS unavailable → `503 service_unavailable`; other failures → `401 auth_error`)
-3. Requires `has_role("citadel", r) || is_admin("citadel")` for some `r` in `required_roles` (else `403 forbidden`)
+3. Requires `has_role("citadel", r) || is_admin("citadel")` for some `r` in the route group's `required_roles` (else `403 forbidden`)
 4. Inserts the `Claims` into request extensions
 
 ### JWKS Cache Core (`auth/jwt_validator.rs`)
@@ -484,7 +476,6 @@ impl JwksCache {
 | `CITADEL_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL incl. any path prefix (`/auth` for Keycloak < 17); trailing `/` trimmed; **required** in production mode (the localhost default applies only with `CI_TESTING` set) |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` (needs a Keycloak audience mapper) |
-| `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, non-empty) |
 | `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
@@ -506,7 +497,6 @@ export CITADEL_KEYCLOAK_CLIENT_ID="citadel"
 
 # JWT validation
 export CITADEL_ALLOWED_ALGORITHMS="RS256"
-export CITADEL_REQUIRED_ROLES="read,write"
 export CITADEL_JWKS_REFRESH_SECS="60"
 export CITADEL_TOKEN_LEEWAY_MS="5000"
 

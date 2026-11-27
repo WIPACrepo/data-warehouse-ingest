@@ -78,7 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
 
     // Set up JWKS cache and auth components
-    // Reads CITADEL_KEYCLOAK_*, CITADEL_REQUIRED_ROLES, ... (decision D10).
+    // Reads CITADEL_KEYCLOAK_*, CITADEL_ALLOWED_ALGORITHMS, ... (decision D10).
     let auth_config = AuthConfig::from_env_prefixed("CITADEL").map_err(|e| {
         error!("Failed to load auth config: {}", e);
         e

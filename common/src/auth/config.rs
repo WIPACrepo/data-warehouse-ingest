@@ -3,7 +3,7 @@
 //! Parsing lives here so every service validates JWTs identically, but each
 //! service owns its own environment-variable namespace: the service passes a
 //! prefix (e.g. `"BARBICAN"`) and this module reads `{PREFIX}_KEYCLOAK_URL`,
-//! `{PREFIX}_REQUIRED_ROLES`, etc. See `common/src/docs/auth.md` (decision D10).
+//! `{PREFIX}_KEYCLOAK_REALM`, etc. See `common/src/docs/auth.md` (decision D10).
 
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -33,8 +33,6 @@ pub fn check_http_url(var: &str, value: &str) -> Result<(), ConfigError> {
 
 /// Default Keycloak realm.
 pub const DEFAULT_KEYCLOAK_REALM: &str = "data-warehouse";
-/// Default required roles (any one grants access; `admin` always passes).
-pub const DEFAULT_REQUIRED_ROLES: &str = "read,write";
 /// Default JWT signature algorithm allow-list.
 pub const DEFAULT_ALLOWED_ALGORITHMS: &str = "RS256";
 /// Default JWKS refresh interval (seconds); also the minimum allowed.
@@ -52,9 +50,6 @@ pub struct AuthConfig {
     /// Expected `aud` claim. Keycloak only puts the client ID in `aud` when an
     /// audience mapper is configured on the client.
     pub keycloak_client_id: String,
-    /// Roles accepted by [`crate::auth::auth_middleware`], in addition to
-    /// `admin`. An empty list admits `admin` only (fail closed).
-    pub required_roles: Vec<String>,
     pub allowed_algorithms: HashSet<String>,
     pub jwks_refresh_secs: u64,
     /// How long the last good JWKS may be used while fetching fails
@@ -74,7 +69,7 @@ impl AuthConfig {
     /// process environment).
     ///
     /// Reads `{prefix}_KEYCLOAK_URL`, `{prefix}_KEYCLOAK_REALM`,
-    /// `{prefix}_KEYCLOAK_CLIENT_ID`, `{prefix}_REQUIRED_ROLES`,
+    /// `{prefix}_KEYCLOAK_CLIENT_ID`,
     /// `{prefix}_ALLOWED_ALGORITHMS`, `{prefix}_JWKS_REFRESH_SECS`,
     /// `{prefix}_TOKEN_LEEWAY_MS`, plus the global `CI_TESTING` flag
     /// (`crate::config::is_testing_mode`).
@@ -121,14 +116,13 @@ impl AuthConfig {
         // Default audience is the service's own name (e.g. "barbican").
         let keycloak_client_id =
             get("KEYCLOAK_CLIENT_ID").unwrap_or_else(|| prefix.to_ascii_lowercase());
-        let required_roles = split_list(
-            &get("REQUIRED_ROLES").unwrap_or_else(|| DEFAULT_REQUIRED_ROLES.to_string()),
-        );
-        // An empty list admits `admin` only (`is_authorized` fails closed), so
-        // an env typo would lock out every non-admin user. Reject it.
-        if required_roles.is_empty() {
+        // Roles are fixed per route (`crate::auth::roles`). A leftover
+        // setting is an error rather than silently ignored: an operator who
+        // set it believed it restricted access.
+        if get("REQUIRED_ROLES").is_some() {
             return Err(ConfigError::InvalidValue(format!(
-                "{} must name at least one role",
+                "{} is no longer supported: roles are fixed per route \
+                 (read, write, admin; see common::auth::roles). Remove it",
                 var("REQUIRED_ROLES")
             )));
         }
@@ -148,7 +142,6 @@ impl AuthConfig {
             keycloak_url,
             keycloak_realm,
             keycloak_client_id,
-            required_roles,
             allowed_algorithms,
             jwks_refresh_secs,
             jwks_max_stale_secs,
@@ -268,6 +261,10 @@ impl AuthConfig {
 
 /// Build the shared auth middleware state (JWKS cache → validator → state)
 /// that every service previously assembled by hand.
+///
+/// The returned state admits `admin` only. Routers derive one per route
+/// group with [`AuthMiddlewareState::requiring`] and a role set from
+/// [`crate::auth::roles`].
 pub fn build_auth_state(config: &AuthConfig, service_name: &str) -> Arc<AuthMiddlewareState> {
     let jwks_cache = Arc::new(
         JwksCache::new(config.jwks_url(), config.jwks_refresh_secs)
@@ -276,7 +273,7 @@ pub fn build_auth_state(config: &AuthConfig, service_name: &str) -> Arc<AuthMidd
     let validator = Arc::new(JwtValidator::new(jwks_cache, config.clone()));
     Arc::new(AuthMiddlewareState {
         validator,
-        required_roles: config.required_roles.clone(),
+        required_roles: Vec::new(),
         service_name: service_name.to_string(),
     })
 }

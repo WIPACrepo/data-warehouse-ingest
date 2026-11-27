@@ -329,7 +329,6 @@ mod forwarding_tests {
                         keycloak_url: "http://localhost:8080".to_string(),
                         keycloak_realm: "test".to_string(),
                         keycloak_client_id: "test".to_string(),
-                        required_roles: vec!["read".to_string()],
                         allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
                         jwks_refresh_secs: 60,
                         jwks_max_stale_secs: 86_400,

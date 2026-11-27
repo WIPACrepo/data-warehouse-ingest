@@ -71,7 +71,7 @@
 //! #[tokio::main]
 //! async fn main() {
 //!     let config = Config::from_env().expect("Failed to load configuration");
-//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_REQUIRED_ROLES, ... (D10)
+//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_KEYCLOAK_REALM, ... (D10)
 //!     let auth_config = AuthConfig::from_env_prefixed("BARBICAN")
 //!         .expect("Failed to load auth configuration");
 //!     let client = Client::with_uri_str(&config.mongodb_uri)
@@ -112,6 +112,7 @@ use axum::{
     Router,
     routing::{delete, get, post},
 };
+use common::auth::roles;
 use common::{db_collection, log_app_errors};
 use mongodb::Collection;
 use std::sync::Arc;
@@ -178,24 +179,29 @@ pub const INTERNAL_ROLE: &str = "citadel";
 
 /// Create the application router with the given state
 pub fn create_app(state: Arc<AppState>) -> Router {
-    // External, client-facing routes — role-gated via `state.auth_state`
-    // (the configured `required_roles`).
-    let external_routes = Router::new()
-        .route("/api/v1/inbox", post(handlers::create_inbox))
+    // Every route group names the roles it accepts (`common::auth::roles`;
+    // `admin` always passes). Handlers do not check roles themselves.
+    let auth = |roles: &[&str]| {
+        axum::middleware::from_fn_with_state(
+            state.auth_state.requiring(roles),
+            common::auth_middleware,
+        )
+    };
+
+    // User API, read: `read` or `write`.
+    let read_routes = Router::new()
         .route("/api/v1/inbox", get(handlers::list_inboxes))
         .route("/api/v1/inbox/{id}", get(handlers::get_inbox))
+        .with_state(state.clone())
+        .layer(auth(roles::READERS));
+
+    // User API, changes: `write` only.
+    let write_routes = Router::new()
+        .route("/api/v1/inbox", post(handlers::create_inbox))
         .route("/api/v1/inbox/{id}", delete(handlers::delete_inbox))
         .route("/api/v1/inbox/{id}/publish", post(handlers::publish_inbox))
-        .with_state(state.clone());
-
-    // Internal (Citadel callback) routes: gated on `INTERNAL_ROLE`, which only
-    // Citadel's service account holds; `admin` also passes. These routes share the public listener, so the role is the only
-    // thing keeping ordinary users from fabricating inbox state.
-    let internal_auth_state = Arc::new(AuthMiddlewareState {
-        validator: state.auth_state.validator.clone(),
-        required_roles: vec![INTERNAL_ROLE.to_string()],
-        service_name: state.auth_state.service_name.clone(),
-    });
+        .with_state(state.clone())
+        .layer(auth(roles::WRITERS));
 
     let internal_routes = Router::new()
         // Create operation
@@ -250,16 +256,11 @@ pub fn create_app(state: Arc<AppState>) -> Router {
             post(handlers::delete_failure),
         )
         .with_state(state.clone())
-        .layer(axum::middleware::from_fn_with_state(
-            internal_auth_state,
-            common::auth_middleware,
-        ));
-
-    // Apply the role-gated auth middleware to external routes
-    let external_routes_with_auth = external_routes.layer(axum::middleware::from_fn_with_state(
-        state.auth_state.clone(),
-        common::auth_middleware,
-    ));
+        // Internal (Citadel callback) routes: only `INTERNAL_ROLE`, which
+        // only Citadel's service account holds. These routes share the
+        // public listener, so the role is the only thing keeping ordinary
+        // users from fabricating inbox state.
+        .layer(auth(&[INTERNAL_ROLE]));
 
     // Public routes (no auth required)
     let public_routes = Router::new()
@@ -269,7 +270,8 @@ pub fn create_app(state: Arc<AppState>) -> Router {
 
     // Combine routes
     let router = public_routes
-        .merge(external_routes_with_auth)
+        .merge(read_routes)
+        .merge(write_routes)
         .merge(internal_routes);
 
     // Record per-request metrics (endpoint template + method + status). Applied

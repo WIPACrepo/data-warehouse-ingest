@@ -204,3 +204,65 @@ async fn test_internal_routes_accept_list_audience() {
     );
     assert_eq!(internal_status(&server, &token).await, 415);
 }
+
+/// Whether the role gate (not the handler) refused the request. A request
+/// that passes the gate may still fail in the handler (the test store has no
+/// expectations); only the gate's 403 matters here.
+async fn denied_by_role(
+    server: &axum_test::TestServer,
+    method: &str,
+    path: &str,
+    token: &str,
+) -> bool {
+    let req = match method {
+        "GET" => server.get(path),
+        "POST" => server.post(path),
+        "DELETE" => server.delete(path),
+        other => panic!("unexpected method {other}"),
+    };
+    let resp = req.authorization_bearer(token).await;
+    resp.status_code() == 403 && resp.text().contains("Missing required role")
+}
+
+/// Roles are set per route: `read` may only read; `write` and `admin` may
+/// also create, publish and delete. (A `read` user used to pass the gate
+/// on every user route, and no handler checked for `write`.)
+#[tokio::test]
+async fn test_user_api_roles_per_route() {
+    let (server, kc) = signed_token_server().await;
+    let id = "000000000000000000000000";
+    let reads = [
+        ("GET", "/api/v1/inbox".to_string()),
+        ("GET", format!("/api/v1/inbox/{id}")),
+    ];
+    let writes = [
+        ("POST", "/api/v1/inbox".to_string()),
+        ("DELETE", format!("/api/v1/inbox/{id}")),
+        ("POST", format!("/api/v1/inbox/{id}/publish")),
+    ];
+    // (roles, may read, may write)
+    let cases: [(&[&str], bool, bool); 5] = [
+        (&[], false, false),
+        (&["read"], true, false),
+        (&["write"], true, true),
+        (&["read", "write"], true, true),
+        (&["admin"], true, true),
+    ];
+    for (roles, may_read, may_write) in cases {
+        let token = kc.token("barbican", "barbican", roles, 300);
+        for (method, path) in &reads {
+            assert_eq!(
+                denied_by_role(&server, method, path, &token).await,
+                !may_read,
+                "{roles:?} {method} {path}"
+            );
+        }
+        for (method, path) in &writes {
+            assert_eq!(
+                denied_by_role(&server, method, path, &token).await,
+                !may_write,
+                "{roles:?} {method} {path}"
+            );
+        }
+    }
+}

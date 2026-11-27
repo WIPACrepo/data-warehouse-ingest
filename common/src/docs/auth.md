@@ -67,7 +67,7 @@ let auth_config = common::AuthConfig::from_lookup("CITADEL", |name| map.get(name
 | `{P}_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak **base URL, including any path prefix** — e.g. `https://kc.example.com/auth` for legacy Keycloak (< 17). A trailing `/` is trimmed. |
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | Realm name. |
 | `{P}_KEYCLOAK_CLIENT_ID` | lowercased prefix (`barbican` / `citadel`) | Expected `aud` claim. Keycloak only puts the client ID into `aud` when an **audience mapper** is configured for the client. |
-| `{P}_REQUIRED_ROLES` | `read,write` | Comma-separated; any one role grants access (`admin` always passes). Must name at least one role. |
+| ~~`{P}_REQUIRED_ROLES`~~ | — | **Removed**; setting it is a startup error. Roles are fixed per route: see [Role Checks](#role-checks). |
 | `{P}_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated allow-list, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA` (`SUPPORTED_ALGORITHMS`). |
 | `{P}_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60`. |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak's JWKS endpoint is unreachable; must be ≥ `{P}_JWKS_REFRESH_SECS`. See [JWKS Cache](#jwks-cache). |
@@ -118,7 +118,7 @@ Every other check applies in both modes. CI sets `CI_TESTING=1` (`.github/workfl
 
 `from_lookup` always validates; `validate()` / `validate_with(production, prefix)` can be called on a hand-built config. A config is rejected when:
 
-1. `{P}_REQUIRED_ROLES` is empty (checked in `from_lookup` only — see [D10](#design-decision-d10));
+1. the removed `{P}_REQUIRED_ROLES` is set, to any value (checked in `from_lookup` only — see [Role Checks](#role-checks));
 2. `{P}_KEYCLOAK_URL` is unset or empty in production mode (testing mode defaults it to `http://localhost:8080`), or is not an `http(s)` URL with a host (both modes);
 2a. `{P}_KEYCLOAK_REALM` or `{P}_KEYCLOAK_CLIENT_ID` is empty;
 3. the algorithm list is empty, contains `none` or any `HS*` algorithm, or names an algorithm other than `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA` (`SUPPORTED_ALGORITHMS`);
@@ -153,7 +153,7 @@ Previously, an unknown `kid` did not trigger a refresh while the cache was fresh
 pub fn build_auth_state(config: &AuthConfig, service_name: &str) -> Arc<AuthMiddlewareState>;
 ```
 
-`build_auth_state` replaces the per-service wiring each service used to do by hand: it creates the `JwksCache` (from `jwks_url()`, `jwks_refresh_secs` and `jwks_max_stale_secs`), wraps it in a `JwtValidator`, and returns an `AuthMiddlewareState` carrying `config.required_roles` and `service_name`. Pass the result to `axum::middleware::from_fn_with_state(state, common::auth_middleware)`.
+`build_auth_state` replaces the per-service wiring each service used to do by hand: it creates the `JwksCache` (from `jwks_url()`, `jwks_refresh_secs` and `jwks_max_stale_secs`), wraps it in a `JwtValidator`, and returns an `AuthMiddlewareState` for `service_name` that admits **`admin` only**. Routers derive one state per route group with `AuthMiddlewareState::requiring(roles)` and pass it to `axum::middleware::from_fn_with_state(state, common::auth_middleware)`.
 
 ```rust
 let auth_config = AuthConfig::from_env_prefixed("CITADEL")?;
@@ -164,13 +164,38 @@ let auth_state = common::build_auth_state(&auth_config, "citadel");
 
 ## Role Checks
 
-`auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error` for token problems (expired, not yet valid (`nbf`), bad signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed), `403 forbidden`, or `503 service_unavailable` for server-side problems (JWKS unavailable, or the named key is published in a form that cannot be used: unsupported key type/curve/algorithm, or an EC curve that does not match the key's algorithm). One mapping decides 401 vs 503: `AuthError::is_server_side`, shared with `From<AuthError> for StatusCode` (they used to disagree on key errors).
+`auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of the route group's `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error` for token problems (expired, not yet valid (`nbf`), bad signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed), `403 forbidden`, or `503 service_unavailable` for server-side problems (JWKS unavailable, or the named key is published in a form that cannot be used: unsupported key type/curve/algorithm, or an EC curve that does not match the key's algorithm). One mapping decides 401 vs 503: `AuthError::is_server_side`, shared with `From<AuthError> for StatusCode` (they used to disagree on key errors).
 
 EC keys: `ES256` needs curve `P-256`, `ES384` needs `P-384`. A JWK without `alg` gets one from its type and curve (`RSA` → `RS256`, `EC` P-256/P-384 → `ES256`/`ES384`, `OKP` → `EdDSA`).
 
-The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only. (It used to disable the role gate entirely, so any valid token passed. Barbican used that for its internal routes, which let any Barbican user fabricate inbox state.) `from_lookup` still rejects an empty `{P}_REQUIRED_ROLES`, because an env typo should not lock out every non-admin user.
+The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only. (It used to disable the role gate entirely, so any valid token passed. Barbican used that for its internal routes, which let any Barbican user fabricate inbox state.)
 
-A service can build a second `AuthMiddlewareState` in code for a route group with its own roles. Barbican does this for its internal Citadel-callback routes (`*/{start,progress,complete,failure}`): same validator, `required_roles: ["citadel"]`.
+### Roles per route (`common::auth::roles`)
+
+Each router states, per route group, which roles it accepts; handlers do not check roles. The names are fixed:
+
+| Set | Roles | Used for |
+|-----|-------|----------|
+| `roles::READERS` | `read`, `write` | read routes (`GET`) |
+| `roles::WRITERS` | `write` | routes that change something (create, publish, delete) |
+| `roles::ADMINS` | none (only `admin`) | operator routes (Citadel's cancel) |
+| service-specific | e.g. `["citadel"]` | Barbican's internal Citadel-callback routes |
+
+`admin` passes every route of its service. So `write` implies `read`, and `read` grants no change.
+
+```rust
+let auth = |roles: &[&str]| {
+    axum::middleware::from_fn_with_state(state.auth_state.requiring(roles), common::auth_middleware)
+};
+let read_routes = Router::new().route("/api/v1/inbox", get(list)).layer(auth(roles::READERS));
+let write_routes = Router::new().route("/api/v1/inbox", post(create)).layer(auth(roles::WRITERS));
+```
+
+Routers with the same path and different methods merge (`axum` merges the method routers), so one path can have a read and a write method with different roles.
+
+**Decision (replaces `{P}_REQUIRED_ROLES`):** the role gate used to be one configurable list per service, "any listed role passes", in front of all user routes, with some handlers adding their own hard-coded `can_read`/`can_write` checks. Barbican's handlers had none, so a `read`-only user could create, publish and delete inboxes. Two mechanisms could also disagree: a renamed role in the list would pass the gate but fail a hard-coded check. Now there is one mechanism, in the router, where a new route cannot be added without choosing its roles. The `Claims::can_read`/`can_write`/`is_internal` helpers were removed (the last checked a role, `internal`, that nothing used). Configurable role *names* were considered and not adopted: nothing needs them, and fixed names keep the router the single source of truth. A leftover `{P}_REQUIRED_ROLES` is a startup error rather than ignored, because whoever set it believed it restricted access.
+
+Handlers keep their `Extension<Claims>` extractor even where they no longer read it: a route mounted without the auth layer then fails (500) instead of serving the request unauthenticated.
 
 ### Identity claims
 
@@ -193,7 +218,7 @@ Barbican and Citadel call each other with a Bearer JWT that the peer's `auth_mid
 | Caller → peer | `from_env(prefix, peer, ..)` | Peer routes |
 |---------------|------------------------------|-------------|
 | Citadel → Barbican | `("CITADEL", "BARBICAN")` | Barbican internal `*/{start,progress,complete,failure}` routes (Barbican role `citadel`) |
-| Barbican → Citadel | `("BARBICAN", "CITADEL")` | Citadel `/api/v1/inbox/*` (one of `CITADEL_REQUIRED_ROLES`) |
+| Barbican → Citadel | `("BARBICAN", "CITADEL")` | Citadel `/api/v1/inbox/{id}/{create,publish,delete}` (Citadel role `write`) |
 
 Implemented in `common/src/auth/service_token.rs`.
 
@@ -250,7 +275,7 @@ env:
 
 - **Audience mapper**: the peer validates `aud` against its own `{Q}_KEYCLOAK_CLIENT_ID` (`aud` may be a string or a list; it must contain the client ID, and Keycloak often adds `account` too), so the caller's client needs an audience mapper that adds the **peer's client ID** to `aud` (Citadel's token must contain `barbican`; Barbican's must contain `citadel`).
 - **Issuer**: the token is issued by the caller's realm (`token_url()`), so both services must use the same Keycloak URL and realm for the peer's `iss` check to pass.
-- **Roles**: the `barbican` client's service account needs a Citadel client role listed in `CITADEL_REQUIRED_ROLES` (grant `write`). Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it.
+- **Roles**: the `barbican` client's service account needs the Citadel client role `write`. Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it.
 
 ---
 
@@ -264,7 +289,7 @@ env:
 | Namespace | `{SERVICE}_*` prefix chosen by the service | Barbican and Citadel can run in one environment (or one `.env`) with different realms, clients or roles without collisions; every other service setting is already prefixed. |
 | Path prefix | Part of `{P}_KEYCLOAK_URL`, not hard-coded | The old `AuthConfig` always inserted `/auth/` before `/realms/`, which breaks Keycloak 17+ (no `/auth` context path). Making the prefix part of the base URL supports both generations. |
 | Testability | `from_lookup` takes a closure | Tests no longer mutate process-global env vars, which raced under parallel `cargo test`. |
-| Empty roles | Rejected from env | An empty list admits `admin` only (fail closed), so a typo such as `BARBICAN_REQUIRED_ROLES=` would lock out every non-admin user. |
+| Roles | Not configuration (see [Roles per route](#roles-per-route-commonauthroles)) | Originally `{P}_REQUIRED_ROLES`; replaced because one "any role passes" list cannot tell read from write. |
 | Default audience | Lowercased prefix | Matches the Keycloak client names (`barbican`, `citadel`) without extra configuration. |
 
 **Consequences:** deployments must set prefixed variables (see the root [README upgrade notes](../../../README.md#upgrading)); unprefixed `KEYCLOAK_*` variables are silently ignored.

@@ -66,60 +66,6 @@ mod tests {
     }
 
     #[test]
-    fn test_can_write_with_admin_role() {
-        let claims = create_test_claims("barbican", vec!["admin"]);
-        assert!(claims.can_write("barbican"));
-    }
-
-    #[test]
-    fn test_can_write_with_explicit_write_role() {
-        let claims = create_test_claims("barbican", vec!["write"]);
-        assert!(claims.can_write("barbican"));
-    }
-
-    #[test]
-    fn test_can_write_without_write_permission() {
-        let claims = create_test_claims("barbican", vec!["read"]);
-        assert!(!claims.can_write("barbican"));
-    }
-
-    #[test]
-    fn test_can_read_with_admin_role() {
-        let claims = create_test_claims("barbican", vec!["admin"]);
-        assert!(claims.can_read("barbican"));
-    }
-
-    #[test]
-    fn test_can_read_with_explicit_read_role() {
-        let claims = create_test_claims("barbican", vec!["read"]);
-        assert!(claims.can_read("barbican"));
-    }
-
-    #[test]
-    fn test_can_read_without_read_permission() {
-        let claims = create_test_claims("barbican", vec!["write"]);
-        assert!(!claims.can_read("barbican"));
-    }
-
-    #[test]
-    fn test_is_internal_with_admin_role() {
-        let claims = create_test_claims("barbican", vec!["admin"]);
-        assert!(claims.is_internal("barbican"));
-    }
-
-    #[test]
-    fn test_is_internal_with_explicit_internal_role() {
-        let claims = create_test_claims("barbican", vec!["internal"]);
-        assert!(claims.is_internal("barbican"));
-    }
-
-    #[test]
-    fn test_is_internal_without_internal_permission() {
-        let claims = create_test_claims("barbican", vec!["read"]);
-        assert!(!claims.is_internal("barbican"));
-    }
-
-    #[test]
     fn test_service_specific_roles() {
         let mut resource_access = HashMap::new();
         resource_access.insert(
@@ -166,9 +112,6 @@ mod tests {
         assert!(claims.get_roles("barbican").is_empty());
         assert!(!claims.has_role("barbican", "read"));
         assert!(!claims.is_admin("barbican"));
-        assert!(!claims.can_write("barbican"));
-        assert!(!claims.can_read("barbican"));
-        assert!(!claims.is_internal("barbican"));
     }
 
     fn parse(aud: serde_json::Value) -> Result<Claims, serde_json::Error> {

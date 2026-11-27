@@ -28,14 +28,13 @@ pub fn create_test_state(store: Arc<MockInboxStore>) -> Arc<AppState> {
 }
 
 /// Auth middleware state for tests: a validator pointed at an unreachable
-/// localhost Keycloak and the default external roles (`read`, `write`).
+/// localhost Keycloak (the router sets the roles per route group).
 #[cfg(test)]
 pub fn test_auth_state() -> Arc<common::AuthMiddlewareState> {
     let auth_config = common::AuthConfig {
         keycloak_url: "http://localhost:8080".to_string(),
         keycloak_realm: "test".to_string(),
         keycloak_client_id: "test-client".to_string(),
-        required_roles: vec!["read".to_string(), "write".to_string()],
         allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
         jwks_refresh_secs: 60,
         jwks_max_stale_secs: 86_400,

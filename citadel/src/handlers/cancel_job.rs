@@ -33,13 +33,7 @@ pub async fn cancel_job(
     Extension(claims): Extension<Claims>,
     Path(job_id): Path<String>,
 ) -> Result<(StatusCode, Json<CancelJobResponse>)> {
-    // Check authorization - admin role required for cancellation
-    if !claims.is_admin("citadel") {
-        return Err(AppError::Forbidden(
-            "Insufficient permissions to cancel jobs".to_string(),
-        ));
-    }
-
+    // Roles are checked by the router (`create_app`).
     let jobs_coll = jobs_collection(&app_state.db_client, &app_state.config);
 
     // Find the job

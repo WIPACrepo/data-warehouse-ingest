@@ -13,11 +13,30 @@ use crate::auth::error::AuthError;
 use crate::error::AppError;
 use crate::metrics;
 
+/// What [`auth_middleware`] checks: a token valid for `validator`, holding
+/// `service_name`'s `admin` role or one of `required_roles`.
+///
+/// [`build_auth_state`](crate::auth::build_auth_state) returns a base state
+/// that admits `admin` only; each route group derives its own with
+/// [`requiring`](Self::requiring) and a role set from
+/// [`roles`](crate::auth::roles).
 #[derive(Clone)]
 pub struct AuthMiddlewareState {
     pub validator: Arc<JwtValidator>,
     pub required_roles: Vec<String>,
     pub service_name: String,
+}
+
+impl AuthMiddlewareState {
+    /// The same validator and service, accepting `roles` (plus `admin`).
+    /// An empty slice admits `admin` only.
+    pub fn requiring(&self, roles: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            validator: self.validator.clone(),
+            required_roles: roles.iter().map(|r| r.to_string()).collect(),
+            service_name: self.service_name.clone(),
+        })
+    }
 }
 
 /// Authenticate and authorize a request against the configured JWT validator.
@@ -32,9 +51,10 @@ pub struct AuthMiddlewareState {
 /// - missing required role → `AppError::Forbidden` (403, code `forbidden`).
 ///
 /// Authorization is [`is_authorized`]: the service's `admin` role, or any of
-/// `required_roles`. The check fails closed: an empty `required_roles` list
-/// admits `admin` only. (It used to disable the role gate entirely, which
-/// left Barbican's internal routes open to every token holder.)
+/// `required_roles` (set per route group, see [`crate::auth::roles`]). The
+/// check fails closed: an empty `required_roles` list admits `admin` only.
+/// (It used to disable the role gate entirely, which left Barbican's
+/// internal routes open to every token holder.)
 pub async fn auth_middleware(
     State(state): State<Arc<AuthMiddlewareState>>,
     mut request: Request,

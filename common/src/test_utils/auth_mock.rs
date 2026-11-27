@@ -176,7 +176,6 @@ impl TestKeycloak {
             keycloak_url: self.base_url.clone(),
             keycloak_realm: self.realm.clone(),
             keycloak_client_id: aud.to_string(),
-            required_roles: vec!["read".to_string(), "write".to_string()],
             allowed_algorithms: ["RS256".to_string()].into_iter().collect(),
             jwks_refresh_secs: 60,
             jwks_max_stale_secs: 86_400,

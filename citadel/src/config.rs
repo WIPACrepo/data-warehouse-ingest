@@ -130,7 +130,7 @@ pub struct CitadelConfig {
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
     // `common::AuthConfig::from_env_prefixed("CITADEL")` (decision D10), which
-    // reads `CITADEL_KEYCLOAK_*`, `CITADEL_REQUIRED_ROLES`, etc.
+    // reads `CITADEL_KEYCLOAK_*`, `CITADEL_ALLOWED_ALGORITHMS`, etc.
 
     // Job execution
     pub job_executor: JobExecutorType,

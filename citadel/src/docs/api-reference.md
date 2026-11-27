@@ -23,7 +23,7 @@ Complete documentation for all Citadel HTTP API endpoints.
 
 ## Overview
 
-Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with a `CITADEL_REQUIRED_ROLES` role; the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** the `citadel-job` callback credentials (D11); `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
+Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with the route's role (`read`/`write`/`admin`, see [Role-Based Authorization](#role-based-authorization)); the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** the `citadel-job` callback credentials (D11); `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
 
 The endpoints map to the following handlers (see [`src/handlers/`](../handlers/)):
 
@@ -74,7 +74,7 @@ Citadel validates JWT tokens with the following checks (see [`auth/jwt_validator
 4. **Expiration**: must not be expired (leeway used)
 5. **Issuer**: must match the configured Keycloak realm issuer
 6. **Audience**: must match `CITADEL_KEYCLOAK_CLIENT_ID`
-7. **Role gate** (middleware): the token must carry at least one role from `CITADEL_REQUIRED_ROLES` (default `read,write`)
+7. **Role gate** (middleware): the token must carry a role the route group accepts (table below; set in `create_app`, not configurable)
 
 ### Role-Based Authorization
 
@@ -86,7 +86,7 @@ Citadel validates JWT tokens with the following checks (see [`auth/jwt_validator
 | Job callback / progress | `admin` (JWT), or no JWT + `X-Callback-Secret` + timestamp + nonce (see below) |
 | `/health`, `/ready` | none |
 
-Roles are read from the `resource_access.citadel.roles` claim. Helper methods on `Claims` (`common/src/auth/claims.rs`) take the service name (`"citadel"`): `get_roles(service)`, `has_role(service, role)`, `is_admin(service)`, `can_write(service)` (`admin` or `write`), `can_read(service)` (`admin` or `read` — a `write`-only token is **not** `can_read`), and `is_internal(service)` (exists but unused — there is no `internal` role, D9).
+Roles are read from the `resource_access.citadel.roles` claim and checked only by the router's per-group middleware (`common::auth::roles`: `READERS`, `WRITERS`, `ADMINS`); handlers do not check roles. A `403 forbidden` with message "Missing required role" comes from that gate.
 
 ---
 

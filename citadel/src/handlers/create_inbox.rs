@@ -21,17 +21,13 @@ use common::api::{CreateInboxRequest, CreateStartedResponse};
 
 pub async fn create_inbox(
     State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
+    // Unused, but required: without the auth layer this extractor fails
+    // (500) instead of serving the request unauthenticated.
+    Extension(_claims): Extension<Claims>,
     Path(inbox_id): Path<String>,
     Json(_params): Json<CreateInboxRequest>,
 ) -> Result<(StatusCode, Json<CreateStartedResponse>)> {
-    // Check authorization
-    if !claims.can_write("citadel") {
-        return Err(AppError::Forbidden(
-            "Insufficient permissions to create inbox".to_string(),
-        ));
-    }
-
+    // Roles are checked by the router (`create_app`).
     let object_id =
         ObjectId::parse_str(&inbox_id).map_err(|_| AppError::InboxNotFound(inbox_id.clone()))?;
 

@@ -14,7 +14,7 @@ pub struct Config {
 
     // Keycloak authentication is *not* parsed here: it is loaded by
     // `common::AuthConfig::from_env_prefixed("BARBICAN")` (decision D10), which
-    // reads `BARBICAN_KEYCLOAK_*`, `BARBICAN_REQUIRED_ROLES`, etc.
+    // reads `BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, etc.
 
     // Citadel Integration. The Bearer token for Citadel is configured via
     // `common::ServiceTokenSource::from_env("BARBICAN", "CITADEL", ..)`:

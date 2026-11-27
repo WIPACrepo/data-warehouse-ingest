@@ -263,16 +263,10 @@ async fn test_cancel_running_job_is_a_request() {
     f.drop_db().await;
 }
 
-/// Only admins, and only running jobs.
+/// Only running jobs. (Admin-only is enforced by the router, not the
+/// handler: see `test_user_routes_roles_per_route`.)
 #[tokio::test]
 async fn test_cancel_rejections() {
-    let f = Fixture::new(JobStatus::Running, false).await;
-    assert!(matches!(
-        f.cancel(&["write"]).await,
-        Err(AppError::Forbidden(_))
-    ));
-    f.drop_db().await;
-
     for status in [
         JobStatus::Queued,
         JobStatus::Cancelling,

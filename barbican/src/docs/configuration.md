@@ -26,7 +26,7 @@ startup by three independent loaders (`barbican/src/main.rs`):
 | Loader | Source | Variables |
 |--------|--------|-----------|
 | `Config::from_env()` | `barbican/src/config.rs` | Service settings: bind address, MongoDB, Citadel client, Prometheus port |
-| `AuthConfig::from_env_prefixed("BARBICAN")` | `common/src/auth/config.rs` | Keycloak/JWT settings (`BARBICAN_KEYCLOAK_*`, `BARBICAN_REQUIRED_ROLES`, ...) — decision **D10** |
+| `AuthConfig::from_env_prefixed("BARBICAN")` | `common/src/auth/config.rs` | Keycloak/JWT settings (`BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, ...) — decision **D10** |
 | `ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)` | `common/src/auth/service_token.rs` | Bearer token for Barbican → Citadel calls (`BARBICAN_CITADEL_CLIENT_ID`/`_CLIENT_SECRET` or `_SERVICE_TOKEN_FILE`) |
 
 `Config::default()` returns the literal built-in defaults and reads **no**
@@ -178,7 +178,7 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 | `BARBICAN_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17 needs `.../auth`). Must be an `http(s)` URL; a trailing `/` is trimmed |
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` claim. Keycloak only puts the client ID in `aud` when an **audience mapper** is configured on the client |
-| `BARBICAN_REQUIRED_ROLES` | `read,write` | Comma-separated roles accepted on external routes (any one grants access; `admin` always passes). Must name at least one role |
+| ~~`BARBICAN_REQUIRED_ROLES`~~ | — | **Removed**: roles are fixed per route (`read`/`write`/`admin`, see [Authentication](authentication.md#where-roles-are-checked)). Setting it is a startup error |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated JWT algorithm allow-list, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`, `ES512`) is a startup error |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval in seconds (minimum `60`) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
@@ -205,7 +205,7 @@ status 1) when:
 
 - a numeric variable (`BARBICAN_JWKS_REFRESH_SECS`, `BARBICAN_TOKEN_LEEWAY_MS`)
   is not a non-negative integer — the message names the variable;
-- `BARBICAN_REQUIRED_ROLES` is empty;
+- the removed `BARBICAN_REQUIRED_ROLES` is set;
 - `BARBICAN_ALLOWED_ALGORITHMS` is empty or contains `HS*` / `none`;
 - `BARBICAN_JWKS_REFRESH_SECS` < 60, `BARBICAN_JWKS_MAX_STALE_SECS` < `BARBICAN_JWKS_REFRESH_SECS`, or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
 - `BARBICAN_KEYCLOAK_URL` is unset in production mode, or is not an `http(s)` URL;
@@ -241,7 +241,6 @@ Legacy Keycloak (< 17) example: `BARBICAN_KEYCLOAK_URL=https://kc.example.com/au
 BARBICAN_KEYCLOAK_URL=http://localhost:8080
 BARBICAN_KEYCLOAK_REALM=data-warehouse
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-dev
-BARBICAN_REQUIRED_ROLES=read,write
 BARBICAN_ALLOWED_ALGORITHMS=RS256
 BARBICAN_JWKS_REFRESH_SECS=60
 BARBICAN_TOKEN_LEEWAY_MS=5000
@@ -252,7 +251,6 @@ BARBICAN_TOKEN_LEEWAY_MS=5000
 BARBICAN_KEYCLOAK_URL=https://auth.example.com
 BARBICAN_KEYCLOAK_REALM=data-warehouse-prod
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-service
-BARBICAN_REQUIRED_ROLES=read,write
 BARBICAN_ALLOWED_ALGORITHMS=RS256,RS384,RS512
 BARBICAN_JWKS_REFRESH_SECS=300
 ```
@@ -310,8 +308,8 @@ a Bearer token. It is supplied by a shared `common::ServiceTokenProvider`
   variable is read once at startup).
 - Keycloak: the token must carry `citadel` in `aud` (add an audience mapper
   to the `barbican` client), and the `barbican` service account needs the
-  `write` role (Citadel's inbox routes require one of
-  `CITADEL_REQUIRED_ROLES`). See
+  `write` role (Citadel's create/publish/delete routes accept `write` or
+  `admin`). See
   [Authentication → Service Accounts](authentication.md#service-accounts).
 
 Startup errors (exit 1):
@@ -481,11 +479,9 @@ BARBICAN_ALLOWED_ALGORITHMS=HS256
 
 ### Role Configuration
 
-**External routes** (create/get/list/delete/publish) require at least one of
-`CITADEL_REQUIRED_ROLES`-style roles (`read`/`write`/`admin`):
-```bash
-BARBICAN_REQUIRED_ROLES=read,write
-```
+**User routes**: `GET` routes accept `read` or `write`; create, delete and
+publish accept `write` only (`admin` always passes). Fixed in code, not
+configurable.
 
 **State-transition endpoints** require the fixed role `citadel` (or
 `admin`). It is not configurable; `BARBICAN_INTERNAL_ROLES` does **not
@@ -522,7 +518,6 @@ BARBICAN_MONGODB_INBOX_COLLECTION=inboxes
 BARBICAN_KEYCLOAK_URL=http://localhost:8080
 BARBICAN_KEYCLOAK_REALM=data-warehouse
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-dev
-BARBICAN_REQUIRED_ROLES=read,write,admin
 BARBICAN_ALLOWED_ALGORITHMS=RS256
 BARBICAN_JWKS_REFRESH_SECS=60
 BARBICAN_TOKEN_LEEWAY_MS=5000
@@ -555,7 +550,6 @@ BARBICAN_MONGODB_INBOX_COLLECTION=inboxes
 BARBICAN_KEYCLOAK_URL=https://auth.example.com
 BARBICAN_KEYCLOAK_REALM=data-warehouse-prod
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-service
-BARBICAN_REQUIRED_ROLES=read,write
 BARBICAN_ALLOWED_ALGORITHMS=RS256,RS384,RS512
 BARBICAN_JWKS_REFRESH_SECS=300
 

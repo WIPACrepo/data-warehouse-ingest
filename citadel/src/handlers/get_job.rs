@@ -27,16 +27,12 @@ pub struct GetJobResponse {
 
 pub async fn get_job(
     State(app_state): State<AppState>,
-    Extension(claims): Extension<Claims>,
+    // Unused, but required: without the auth layer this extractor fails
+    // (500) instead of serving the request unauthenticated.
+    Extension(_claims): Extension<Claims>,
     Path(job_id): Path<String>,
 ) -> Result<(StatusCode, Json<GetJobResponse>)> {
-    // Check authorization - read role is sufficient
-    if !claims.can_read("citadel") {
-        return Err(AppError::Forbidden(
-            "Insufficient permissions to view job status".to_string(),
-        ));
-    }
-
+    // Roles are checked by the router (`create_app`).
     let jobs_coll = jobs_collection(&app_state.db_client, &app_state.config);
 
     let job = jobs_coll

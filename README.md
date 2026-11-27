@@ -254,7 +254,6 @@ prefix `{P}` = `BARBICAN` or `CITADEL`:
 | `{P}_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed |
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | |
 | `{P}_KEYCLOAK_CLIENT_ID` | `barbican` / `citadel` | Expected `aud`; requires a Keycloak audience mapper |
-| `{P}_REQUIRED_ROLES` | `read,write` | Must be non-empty |
 | `{P}_ALLOWED_ALGORITHMS` | `RS256` | Any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `{P}_JWKS_REFRESH_SECS` | `60` | Minimum 60 |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | Last good keys usable this long while Keycloak is unreachable; ≥ refresh interval |
@@ -285,7 +284,7 @@ Breaking configuration changes in this release:
 
 - **Auth variables are now service-prefixed.** Set `BARBICAN_KEYCLOAK_URL`,
   `BARBICAN_KEYCLOAK_REALM`, `BARBICAN_KEYCLOAK_CLIENT_ID`,
-  `BARBICAN_REQUIRED_ROLES`, `BARBICAN_ALLOWED_ALGORITHMS`,
+  `BARBICAN_ALLOWED_ALGORITHMS`,
   `BARBICAN_JWKS_REFRESH_SECS`, `BARBICAN_TOKEN_LEEWAY_MS` (and the same
   names with `CITADEL_` for Citadel). The unprefixed `KEYCLOAK_URL`,
   `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `REQUIRED_ROLES`,
@@ -312,8 +311,8 @@ Breaking configuration changes in this release:
   rejected at startup in production mode.
 - **Keycloak setup.** Add audience mappers so each caller's token contains the
   peer's client ID in `aud` (`citadel` client → `barbican`, `barbican` client
-  → `citadel`), and grant the `barbican` service account a Citadel client role
-  from `CITADEL_REQUIRED_ROLES` (`write`).
+  → `citadel`), and grant the `barbican` service account the Citadel client
+  role `write`.
 - **New Barbican role `citadel` (required).** Barbican's internal
   `*/{start,progress,complete,failure}` routes now require the Barbican client
   role `citadel` (or `admin`); previously any valid token was accepted, so any
@@ -418,6 +417,15 @@ Breaking configuration changes in this release:
     files or FIFOs/sockets/devices. The `chmod 555` inbox lock is gone.
   - *Development/CI*: `CITADEL_INBOX_OWNERSHIP=off` (only with `CI_TESTING`)
     skips the chown steps.
+- **Roles are fixed per route; `{P}_REQUIRED_ROLES` removed.** Both
+  services now check roles only in the router: `GET` routes accept `read` or
+  `write`, create/publish/delete accept `write` only, Citadel's cancel only
+  `admin` (`admin` always passes). Previously one configurable list guarded
+  all user routes, and Barbican's handlers never checked for `write`, so a
+  `read`-only user could create, publish and delete inboxes. Remove
+  `BARBICAN_REQUIRED_ROLES` / `CITADEL_REQUIRED_ROLES` from deployments:
+  setting either is now a startup error. Users who only hold `read` lose
+  write access, as documented.
 - **Job pods no longer talk to MongoDB.** `citadel-job` used to receive
   Citadel's `CITADEL_MONGODB_URI` (with credentials) in its plain pod
   environment for the publish bail-out poll. Citadel now makes that decision

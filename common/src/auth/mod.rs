@@ -10,6 +10,7 @@ pub mod jwks_cache;
 pub mod jwt_validator;
 pub mod metrics;
 pub mod middleware;
+pub mod roles;
 pub mod service_token;
 
 pub use claims::{Claims, IdentityError, ResourceAccess};

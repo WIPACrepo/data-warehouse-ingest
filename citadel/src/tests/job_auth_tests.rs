@@ -223,3 +223,47 @@ async fn test_admin_jwt_still_works_without_secret() {
         assert_eq!(error_code(&resp.text()), "database_error", "{route}");
     }
 }
+
+/// Roles are set per route group in `create_app`: `read`/`write` may read
+/// jobs, only `write` may create/publish/delete, only `admin` may cancel.
+/// Requests that pass the gate fail later in the handler (unreachable
+/// MongoDB); only the gate's 403 is asserted.
+#[tokio::test]
+async fn test_user_routes_roles_per_route() {
+    let (server, kc) = server().await;
+    let id = "000000000000000000000000";
+    let routes = [
+        // (method, path, needs) where needs is "read", "write" or "admin"
+        ("GET", "/api/v1/job/job-1".to_string(), "read"),
+        ("GET", "/api/v1/jobs".to_string(), "read"),
+        ("POST", format!("/api/v1/inbox/{id}/create"), "write"),
+        ("POST", format!("/api/v1/inbox/{id}/publish"), "write"),
+        ("POST", format!("/api/v1/inbox/{id}/delete"), "write"),
+        ("POST", "/api/v1/job/job-1/cancel".to_string(), "admin"),
+    ];
+    let cases: [(&[&str], &[&str]); 4] = [
+        (&[], &[]),
+        (&["read"], &["read"]),
+        (&["write"], &["read", "write"]),
+        (&["admin"], &["read", "write", "admin"]),
+    ];
+    for (roles, allowed) in cases {
+        let token = kc.token("citadel", "citadel", roles, 300);
+        for (method, path, needs) in &routes {
+            let req = match *method {
+                "GET" => server.get(path),
+                _ => server.post(path).json(&json!({})),
+            };
+            let resp = req.authorization_bearer(&token).await;
+            let denied = resp.status_code() == StatusCode::FORBIDDEN
+                && resp.text().contains("Missing required role");
+            assert_eq!(
+                denied,
+                !allowed.contains(needs),
+                "{roles:?} {method} {path}: {} {}",
+                resp.status_code(),
+                resp.text()
+            );
+        }
+    }
+}

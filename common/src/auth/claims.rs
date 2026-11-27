@@ -88,25 +88,10 @@ impl Claims {
             .unwrap_or(false)
     }
 
-    /// Check if claims have admin role for a service
-    /// ADMIN GRANTS ALL PERMISSIONS (read, write, internal)
+    /// Check if claims have the admin role for a service. Admin passes
+    /// every route of the service ([`crate::auth::roles`]).
     pub fn is_admin(&self, service: &str) -> bool {
-        self.has_role(service, "admin")
-    }
-
-    /// Check if claims have explicit write permission for a service
-    pub fn can_write(&self, service: &str) -> bool {
-        self.is_admin(service) || self.has_role(service, "write")
-    }
-
-    /// Check if claims have explicit read permission for a service
-    pub fn can_read(&self, service: &str) -> bool {
-        self.is_admin(service) || self.has_role(service, "read")
-    }
-
-    /// Check if claims have internal permission for a service
-    pub fn is_internal(&self, service: &str) -> bool {
-        self.is_admin(service) || self.has_role(service, "internal")
+        self.has_role(service, crate::auth::roles::ADMIN)
     }
 
     /// The token's user as an inbox owner: `preferred_username` plus the

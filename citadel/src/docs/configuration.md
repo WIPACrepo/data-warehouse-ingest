@@ -110,7 +110,7 @@ Auth parsing lives in `common` ([`common/src/auth/config.rs`](../../../common/sr
 | `CITADEL_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17: `https://host/auth`). Must be an `http(s)` URL; trailing `/` is trimmed |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` claim. Keycloak only includes it when the client has an **audience mapper** |
-| `CITADEL_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated; any one passes). Must be non-empty |
+| ~~`CITADEL_REQUIRED_ROLES`~~ | — | **Removed**: roles are fixed per route ([API reference](api-reference.md#role-based-authorization)). Setting it is a startup error |
 | `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms (comma-separated): any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`) is a startup error |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60` |
 | `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
@@ -121,7 +121,7 @@ Any validation failure, or a non-integer numeric value, aborts startup with an e
 
 > **Units**: `jsonwebtoken` takes leeway in seconds, so `AuthConfig::leeway_secs()` converts the millisecond value, rounding up (5000 ms → 5 s). Before this fix the value was passed through unconverted (≈ 83 minutes of leeway).
 
-**Removed variables**: `CITADEL_KEYCLOAK_CLIENT_SECRET` (never used for validation) and the unprefixed `KEYCLOAK_URL` / `KEYCLOAK_REALM` / `REQUIRED_ROLES` / ... names. Before D10 Citadel's JWT validator actually read the *unprefixed* `KEYCLOAK_URL` / `KEYCLOAK_REALM` / `KEYCLOAK_CLIENT_ID` / `ALLOWED_ALGORITHMS` / `JWKS_REFRESH_SECS` / `TOKEN_LEEWAY_MS`, so the documented `CITADEL_KEYCLOAK_*` settings were silently ignored (only `CITADEL_REQUIRED_ROLES` was honoured); deployments must now set the `CITADEL_` names.
+**Removed variables**: `CITADEL_KEYCLOAK_CLIENT_SECRET` (never used for validation) and the unprefixed `KEYCLOAK_URL` / `KEYCLOAK_REALM` / `REQUIRED_ROLES` / ... names, and `CITADEL_REQUIRED_ROLES` (roles are now fixed per route; setting it is a startup error). Before D10 Citadel's JWT validator actually read the *unprefixed* `KEYCLOAK_URL` / `KEYCLOAK_REALM` / `KEYCLOAK_CLIENT_ID` / `ALLOWED_ALGORITHMS` / `JWKS_REFRESH_SECS` / `TOKEN_LEEWAY_MS`, so the documented `CITADEL_KEYCLOAK_*` settings were silently ignored (only `CITADEL_REQUIRED_ROLES` was honoured); deployments must now set the `CITADEL_` names.
 
 **Derived URLs** (`AuthConfig::jwks_url()` / `issuer()`; `/auth` is no longer hard-coded):
 
@@ -134,7 +134,6 @@ Issuer:  {CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}
 CITADEL_KEYCLOAK_URL=http://localhost:8080          # legacy Keycloak: http://localhost:8080/auth
 CITADEL_KEYCLOAK_REALM=data-warehouse
 CITADEL_KEYCLOAK_CLIENT_ID=citadel
-CITADEL_REQUIRED_ROLES=read,write
 CITADEL_ALLOWED_ALGORITHMS=RS256
 CITADEL_JWKS_REFRESH_SECS=60
 CITADEL_TOKEN_LEEWAY_MS=5000
@@ -490,7 +489,6 @@ CITADEL_MONGODB_DATABASE=data_warehouse
 CITADEL_KEYCLOAK_URL=http://localhost:8080
 CITADEL_KEYCLOAK_REALM=data-warehouse
 CITADEL_KEYCLOAK_CLIENT_ID=citadel
-CITADEL_REQUIRED_ROLES=read,write
 CITADEL_ALLOWED_ALGORITHMS=RS256
 
 # Job executor (mock = no cluster)
@@ -536,7 +534,6 @@ CITADEL_MONGODB_DATABASE=data_warehouse
 CITADEL_KEYCLOAK_URL=https://auth.example.com
 CITADEL_KEYCLOAK_REALM=data-warehouse-prod
 CITADEL_KEYCLOAK_CLIENT_ID=citadel-service
-CITADEL_REQUIRED_ROLES=read,write
 CITADEL_ALLOWED_ALGORITHMS=RS256,RS384
 
 # Job executor
@@ -589,7 +586,6 @@ RUST_LOG=info,citadel=info
 | `CITADEL_KEYCLOAK_URL` | `http://localhost:8080` |
 | `CITADEL_KEYCLOAK_REALM` | `data-warehouse` |
 | `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` |
-| `CITADEL_REQUIRED_ROLES` | `read,write` |
 | `CITADEL_ALLOWED_ALGORITHMS` | `RS256` |
 | `CITADEL_JWKS_REFRESH_SECS` | `60` |
 | `CITADEL_TOKEN_LEEWAY_MS` | `5000` |

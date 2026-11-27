@@ -121,7 +121,6 @@ BARBICAN_MONGODB_DATABASE=data_warehouse_dev
 BARBICAN_KEYCLOAK_URL=http://localhost:8080
 BARBICAN_KEYCLOAK_REALM=data-warehouse
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-dev
-BARBICAN_REQUIRED_ROLES=read,write
 BARBICAN_CITADEL_API_URL=http://localhost:8081
 BARBICAN_PROMETHEUS_PORT=9091
 RUST_LOG=debug
@@ -130,7 +129,7 @@ RUST_LOG=debug
 CI_TESTING=1
 ```
 
-Auth variables (`BARBICAN_KEYCLOAK_*`, `BARBICAN_REQUIRED_ROLES`, ...) are
+Auth variables (`BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, ...) are
 read by `common::AuthConfig::from_env_prefixed("BARBICAN")`; an invalid value
 stops startup before MongoDB is contacted. There is no client secret
 variable. See [Configuration](configuration.md).

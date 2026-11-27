@@ -287,18 +287,20 @@ write ⊃ {read}
 > Citadel's service account and nothing else. See
 > [architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes).
 
-### Configuration
+### Where Roles Are Checked
 
-```bash
-# Comma-separated list of accepted roles (external routes only).
-# Must name at least one role; an empty value is a startup error.
-BARBICAN_REQUIRED_ROLES=read,write
-```
+Only in the router. `create_app` puts each route group behind
+`common::auth_middleware` with its own role set: reads with
+`common::auth::roles::READERS` (`read`, `write`), changes with `WRITERS`
+(`write`), the internal routes with `[INTERNAL_ROLE]` (`citadel`). `admin`
+always passes. Handlers do not check roles, so a route cannot exist without
+a role set chosen in the router. None of this is configurable: the removed
+`BARBICAN_REQUIRED_ROLES` is a startup error if set.
 
-`admin` always passes the role check (hard-coded in
-`common::auth_middleware`; there is no `BARBICAN_ADMIN_ROLE` variable).
-The internal role is fixed in code as `citadel` (`barbican::INTERNAL_ROLE`);
-there is no `BARBICAN_INTERNAL_ROLES` variable.
+Previously one configurable list (`BARBICAN_REQUIRED_ROLES`, default
+`read,write`, any role passes) guarded all user routes and no handler checked
+for `write`, so a `read`-only user could create, publish and delete inboxes.
+See [common: Roles per route](../../../common/src/docs/auth.md#roles-per-route-commonauthroles).
 
 ---
 
@@ -366,8 +368,8 @@ token:
 **Setup (Keycloak):**
 1. Enable *Service accounts* (client-credentials) on the `barbican` client.
 2. Add an audience mapper so the token's `aud` contains `citadel`.
-3. Grant the `barbican` service account Citadel's `write` role (one of
-   `CITADEL_REQUIRED_ROLES`).
+3. Grant the `barbican` service account Citadel's `write` role (Citadel's
+   create/publish/delete routes accept `write` or `admin`).
 
 **Configuration:**
 ```bash
@@ -488,11 +490,11 @@ let citadel_token = citadel_token.map(|s| Arc::new(ServiceTokenProvider::new(s))
 let state = Arc::new(AppState::new(store, config, auth_state, citadel_token));
 ```
 
-`create_app` derives a second `AuthMiddlewareState` for the internal
-`*/{start,progress,complete,failure}` routes with the same validator and an
-`required_roles: ["citadel"]` (`INTERNAL_ROLE`). `common::is_authorized`
-fails closed: `admin` always passes, and an empty list would admit `admin`
-only.
+`build_auth_state` returns a state that admits `admin` only; `create_app`
+derives one per route group with `AuthMiddlewareState::requiring` (same
+validator): `READERS`, `WRITERS`, and `[INTERNAL_ROLE]` for the internal
+`*/{start,progress,complete,failure}` routes. `common::is_authorized` fails
+closed: `admin` always passes, and an empty list admits `admin` only.
 
 ### Claims (`common/src/auth/claims.rs`)
 
@@ -507,9 +509,6 @@ read). Role helpers take the service name, which selects
 | `posix_identity(uid_claim, gid_claim, min_id)` | the caller as an `InboxOwner` (`preferred_username` + numeric ids); `IdentityError` names what is missing or invalid |
 | `has_role(service, role)` | `role` is listed |
 | `is_admin(service)` | has `admin` |
-| `can_write(service)` | `admin` or `write` |
-| `can_read(service)` | `admin` or `read` |
-| `is_internal(service)` | `admin` or `internal` — exists but unused (the internal routes use the `citadel` role) |
 
 ### JWT validation (`common/src/auth/jwt_validator.rs`)
 
@@ -527,7 +526,7 @@ read). Role helpers take the service name, which selects
 missing/invalid Bearer, or a token problem (expired, not yet valid, bad
 signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed)
 → 401 `auth_error`; a server-side problem (JWKS unavailable, unusable key) →
-503 `service_unavailable` (`AuthError::is_server_side`); none of `required_roles` (and not `admin`) → 403
+503 `service_unavailable` (`AuthError::is_server_side`); none of the route group's `required_roles` (and not `admin`) → 403
 `forbidden`; otherwise `Claims` are inserted into request extensions.
 
 ---
@@ -548,7 +547,7 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak base URL including any path prefix (e.g. `.../auth` for Keycloak < 17); trailing `/` trimmed |
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` (requires an audience mapper on the Keycloak client) |
-| `BARBICAN_REQUIRED_ROLES` | `read,write` | Accepted roles (comma-separated, external routes); must be non-empty |
+| ~~`BARBICAN_REQUIRED_ROLES`~~ | — | **Removed**: roles are fixed per route ([Where Roles Are Checked](#where-roles-are-checked)); setting it is a startup error |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
@@ -586,7 +585,6 @@ export BARBICAN_JWKS_REFRESH_SECS="60"
 export BARBICAN_TOKEN_LEEWAY_MS="5000"
 
 # Roles
-export BARBICAN_REQUIRED_ROLES="read,write"
 
 # Citadel Integration (secret injected from a Kubernetes Secret)
 export BARBICAN_CITADEL_CLIENT_ID="barbican"

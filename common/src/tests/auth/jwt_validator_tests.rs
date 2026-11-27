@@ -7,6 +7,8 @@ mod tests {
     use crate::auth::error::AuthError;
     use crate::auth::jwks_cache::JwksCache;
     use crate::auth::jwt_validator::JwtValidator;
+    use crate::auth::middleware::is_authorized;
+    use crate::auth::roles;
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -26,7 +28,6 @@ mod tests {
             keycloak_url: "http://localhost:8080".to_string(),
             keycloak_realm: "test".to_string(),
             keycloak_client_id: "test-client".to_string(),
-            required_roles: vec!["read".to_string()],
             allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
             jwks_refresh_secs: 60,
             jwks_max_stale_secs: 86_400,
@@ -50,7 +51,6 @@ mod tests {
             keycloak_url: "http://localhost:8080".to_string(),
             keycloak_realm: "test".to_string(),
             keycloak_client_id: "test-client".to_string(),
-            required_roles: vec!["read".to_string()],
             allowed_algorithms: vec!["RS256".to_string()].into_iter().collect(),
             jwks_refresh_secs: 60,
             jwks_max_stale_secs: 86_400,
@@ -121,9 +121,9 @@ mod tests {
         assert!(claims.has_role("test-service", "write"));
         assert!(!claims.has_role("test-service", "admin"));
         assert!(!claims.is_admin("test-service"));
-        assert!(claims.can_read("test-service"));
-        assert!(claims.can_write("test-service"));
-        assert!(!claims.is_internal("test-service"));
+        assert!(is_authorized(&claims, "test-service", &own(roles::READERS)));
+        assert!(is_authorized(&claims, "test-service", &own(roles::WRITERS)));
+        assert!(!is_authorized(&claims, "test-service", &own(roles::ADMINS)));
     }
 
     #[tokio::test]
@@ -148,9 +148,10 @@ mod tests {
 
         // Admin should grant all permissions
         assert!(claims.is_admin("test-service"));
-        assert!(claims.can_read("test-service"));
-        assert!(claims.can_write("test-service"));
-        assert!(claims.is_internal("test-service"));
+        assert!(is_authorized(&claims, "test-service", &own(roles::READERS)));
+        assert!(is_authorized(&claims, "test-service", &own(roles::WRITERS)));
+        assert!(is_authorized(&claims, "test-service", &own(roles::ADMINS)));
+        assert!(is_authorized(&claims, "test-service", &own(&["citadel"])));
     }
 
     #[tokio::test]
@@ -174,8 +175,16 @@ mod tests {
         };
 
         // Read should NOT grant write permission
-        assert!(claims.can_read("test-service"));
-        assert!(!claims.can_write("test-service"));
-        assert!(!claims.is_internal("test-service"));
+        assert!(is_authorized(&claims, "test-service", &own(roles::READERS)));
+        assert!(!is_authorized(
+            &claims,
+            "test-service",
+            &own(roles::WRITERS)
+        ));
+        assert!(!is_authorized(&claims, "test-service", &own(roles::ADMINS)));
+    }
+
+    fn own(roles: &[&str]) -> Vec<String> {
+        roles.iter().map(|r| r.to_string()).collect()
     }
 }
