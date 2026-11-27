@@ -174,6 +174,7 @@ untouched); an existing *empty* directory is removed and replaced.
 | Symlink-farm inode reference counting | `count_symlink_reference` |
 | Pre-transfer integrity scan (fail fast) | `pre_transfer_integrity_scan` |
 | Disk space check with 10% buffer (`statvfs`) | `check_disk_space` |
+| Byte budget per publish (global cap + declared size), enforced on bytes actually written | `ByteBudget`, `TransferCounters::reserve_bytes` (decision 26) |
 | Take ownership of the inbox before work (init container; foreign owners, hard links and special files refused) | `storage::ownership` (F11) |
 | Copy only the scanned file (`O_NOFOLLOW` + `fstat` `(dev, ino)` check) | `open_verified_source` |
 | Warehouse containment validation | `validate_warehouse_path` |
@@ -302,6 +303,8 @@ CITADEL_INBOX_MAX_SYMLINK_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=100000
 CITADEL_INBOX_MAX_TOTAL_SYMLINKS=1000
 CITADEL_INBOX_MAX_SYMLINK_REFERENCES=10
+# No default; required in production. Keep well below the warehouse's free space.
+CITADEL_INBOX_MAX_TOTAL_BYTES=<bytes>
 CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL=1
 CITADEL_INBOX_ATOMIC_TRANSFER=true
 CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true

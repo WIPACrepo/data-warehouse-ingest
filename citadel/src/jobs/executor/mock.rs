@@ -379,6 +379,7 @@ mod tests {
                 notify_lta: true,
                 warehouse_path: "/exp/run1".to_string(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             "mock",
         );
@@ -453,6 +454,7 @@ mod tests {
                     notify_lta: true,
                     warehouse_path: bad.to_string(),
                     owner_uid: Some(5000),
+                    declared_size: None,
                 },
                 "mock",
             );

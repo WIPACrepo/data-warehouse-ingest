@@ -99,6 +99,7 @@ impl Fixture {
                 notify_lta: false,
                 warehouse_path: "/test/warehouse/cancel".into(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             "mock",
         );

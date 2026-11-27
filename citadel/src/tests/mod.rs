@@ -4,6 +4,8 @@ pub mod test_utils;
 
 #[cfg(test)]
 mod barbican_client_tests;
+#[cfg(all(test, unix))]
+mod byte_budget_tests;
 #[cfg(test)]
 mod compensate_tests;
 #[cfg(test)]

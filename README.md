@@ -431,6 +431,14 @@ Breaking configuration changes in this release:
   another inbox that is not yet published or deleted, or above a published
   one. Paths under a published dataset are allowed (by any user); a path
   that was ever used stays taken. See Barbican architecture decision 14.
+- **A byte limit per publish (required).** Set
+  `CITADEL_INBOX_MAX_TOTAL_BYTES` (bytes one publish may write); Citadel
+  refuses to start without it in production. An inbox's declared `size` is
+  now a limit too: a publish may write at most `size` + 10 %
+  (`CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`) when `size` is not `0`.
+  Exceeding either fails the publish with `max_total_bytes_exceeded` or
+  `declared_size_exceeded` (forwarded to Barbican). See Citadel architecture
+  decision 26.
 - **Job pods no longer talk to MongoDB.** `citadel-job` used to receive
   Citadel's `CITADEL_MONGODB_URI` (with credentials) in its plain pod
   environment for the publish bail-out poll. Citadel now makes that decision

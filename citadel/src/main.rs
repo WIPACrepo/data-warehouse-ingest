@@ -45,6 +45,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         error!("Invalid job storage configuration: {}", e);
         e
     })?;
+    // Global byte cap per publish (decision 26): required in production.
+    config
+        .validate_byte_cap(common::config::testing_mode_from_env())
+        .map_err(|e| {
+            error!("Invalid publish size limit: {}", e);
+            e
+        })?;
     // Inbox ownership (F11): the setuid helper and its configuration.
     config.validate_inbox_ownership().map_err(|e| {
         error!("Inbox ownership cannot be enforced: {}", e);

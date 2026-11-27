@@ -19,6 +19,9 @@ pub struct InboxDB {
     #[serde(rename = "_id", skip_serializing_if = "Option::is_none")]
     pub id: Option<ObjectId>,
     pub name: String,
+    /// Declared size in bytes; a publish may write at most this plus
+    /// Citadel's tolerance (and never more than its global cap). `0` means
+    /// not declared.
     #[serde(default)]
     pub size: u64,
     pub status: InboxStatus,
@@ -88,6 +91,7 @@ pub struct InboxError {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct CreateInbox {
     pub name: String,
+    /// Declared size in bytes (see `InboxDB::size`); `0` = not declared.
     pub size: u64,
     pub warehouse_path: String,
     #[serde(default)]

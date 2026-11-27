@@ -769,6 +769,53 @@ used.
   is no worse than before.
 - An admin JWT (operator path) still acts on any job, by design.
 
+### 26. A Byte Budget per Publish
+
+**Decision**: one publish may write at most its **byte budget**: the
+smaller of
+
+- the global cap `CITADEL_INBOX_MAX_TOTAL_BYTES` (required in production;
+  Citadel refuses to start without it, and `citadel-job` refuses to publish
+  without it outside testing mode), and
+- the inbox's **declared size** (`InboxDB.size`, snapshotted on the job as
+  `PublishInbox.declared_size` and passed as `INBOX_DECLARED_BYTES`) plus
+  `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT` (default 10 %). A declared
+  size of `0` means "not declared": only the cap applies.
+
+It is checked twice (`storage::transfer::ByteBudget`):
+
+1. after the integrity scan, against the scan's total (fail before copying);
+2. in the copy loop, per chunk, against the bytes **actually written** by
+   all workers together (`TransferCounters::reserve_bytes`). Exceeding it
+   aborts the whole transfer; nothing is committed.
+
+The failure code is `max_total_bytes_exceeded` (cap) or
+`declared_size_exceeded` (declared size); both are forwarded to Barbican as
+the inbox's failure, so the user learns which limit they hit.
+
+**Rationale**: there was a file-count limit but no byte limit, so one inbox
+could fill the warehouse filesystem and fail every other publish. The scan's
+total cannot be trusted as the limit: it counts a directory reached through
+several symlinks once while the copy writes it each time (up to
+`max_symlink_references`), it uses apparent sizes (a sparse file costs the
+user almost nothing but is written densely), files can grow during the copy
+(a descriptor opened before the take-over), and the scan can be disabled.
+Counting written bytes covers all of these. The global cap is the real
+protection; the declared size is user-controlled and stops accidents (a
+publish much larger than announced).
+
+**Alternatives considered**: declared size only (a user can declare any
+size); global cap only (the declared size would stay meaningless);
+rejecting sparse files (legitimate data formats use them; counting their
+apparent size is enough); an exact scan that mirrors the collector's symlink
+rules (duplicates the collector's logic and still misses growth during the
+copy).
+
+**Not covered**: the disk-space check still uses the scan's total, so with
+symlinked duplicates it can pass and the copy can then hit `ENOSPC`; the
+budget bounds that. Choose a cap well below the warehouse's free space. The
+budget is per publish, not per user.
+
 ## Implementation Status
 
 The source tree implements the full core framework plus the recursive,

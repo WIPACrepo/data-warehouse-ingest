@@ -268,6 +268,8 @@ defends against.
 | `CITADEL_INBOX_MAX_SYMLINK_REFERENCES` | `10` | Maximum references to the same inode via different symlinks (`0` = unlimited) |
 | `CITADEL_INBOX_ATOMIC_TRANSFER` | `true` | Use the atomic transfer pattern (temp dir + commit marker + rename; rollback on failure; safe to rerun). **Must be `true`** with the Kubernetes executor |
 | `CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN` | `true` | Perform a read-only security scan before transfer begins (fail fast) |
+| `CITADEL_INBOX_MAX_TOTAL_BYTES` | *(required in production; testing mode: unlimited)* | Most bytes one publish may write into the warehouse, counted as bytes actually written ([architecture decision 26](architecture.md#26-a-byte-budget-per-publish)). Positive integer; Citadel refuses to start without it in production |
+| `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT` | `10` | Headroom over the inbox's declared size: a publish may write at most `size × (1 + percent/100)` when the inbox declared a size (not `0`), and never more than the cap |
 
 ```bash
 # Security-critical defaults (already the built-in values)
@@ -278,6 +280,8 @@ CITADEL_INBOX_MAX_TOTAL_FILES=100000
 CITADEL_INBOX_MAX_TOTAL_SYMLINKS=1000
 CITADEL_INBOX_ATOMIC_TRANSFER=true
 CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
+# Required in production (no default): bytes one publish may write
+CITADEL_INBOX_MAX_TOTAL_BYTES=10995116277760   # e.g. 10 TiB
 ```
 
 > **Warning**: enabling `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=true` lets a
@@ -562,6 +566,7 @@ CITADEL_TRANSFER_CHUNK_SIZE_MB=16
 CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS=false
 CITADEL_INBOX_MAX_RECURSION_DEPTH=10
 CITADEL_INBOX_MAX_TOTAL_FILES=50000
+CITADEL_INBOX_MAX_TOTAL_BYTES=10995116277760
 CITADEL_INBOX_ATOMIC_TRANSFER=true
 CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN=true
 
@@ -610,6 +615,8 @@ RUST_LOG=info,citadel=info
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` |
 | `CITADEL_INBOX_MAX_PATH_LENGTH` | `4096` |
 | `CITADEL_INBOX_MAX_TOTAL_FILES` | `100000` |
+| `CITADEL_INBOX_MAX_TOTAL_BYTES` | *(none; required in production)* |
+| `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT` | `10` |
 | `CITADEL_INBOX_MAX_TOTAL_SYMLINKS` | `1000` |
 | `CITADEL_INBOX_MAX_SYMLINK_DEPTH` | `10` |
 | `CITADEL_INBOX_MAX_SYMLINK_REFERENCES` | `10` |

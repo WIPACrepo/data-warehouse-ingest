@@ -525,9 +525,14 @@ pub const CANCELLED_CODE: &str = "cancelled";
 /// (`storage::ownership::OWNERSHIP_FAILURE_CODES`): each tells the user
 /// something they can act on.
 pub fn forwarded_failure_code(code: &str) -> Option<&'static str> {
-    std::iter::once(TOO_MANY_INTERRUPTIONS_CODE)
-        .chain(crate::storage::ownership::OWNERSHIP_FAILURE_CODES)
-        .find(|c| *c == code)
+    [
+        TOO_MANY_INTERRUPTIONS_CODE,
+        crate::storage::transfer::MAX_TOTAL_BYTES_EXCEEDED_CODE,
+        crate::storage::transfer::DECLARED_SIZE_EXCEEDED_CODE,
+    ]
+    .into_iter()
+    .chain(crate::storage::ownership::OWNERSHIP_FAILURE_CODES)
+    .find(|c| *c == code)
 }
 
 pub(crate) fn failure_reason(status: &JobStatus, op: &str) -> (String, String) {

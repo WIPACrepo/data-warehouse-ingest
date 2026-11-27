@@ -135,6 +135,9 @@ pub struct JobConfig {
     pub callback_url: String,
     /// This job's key (`CITADEL_JOB_KEY_FILE`).
     pub job_key_file: PathBuf,
+    /// The inbox's declared size (`INBOX_DECLARED_BYTES`, publish only;
+    /// absent when the inbox declared none). Architecture decision 26.
+    pub declared_bytes: Option<u64>,
     pub transfer_parallelism: usize,
     pub transfer_chunk_size_mb: usize,
     pub progress_update_interval_secs: u64,
@@ -220,6 +223,14 @@ impl JobConfig {
             },
             callback_url: lookup("CITADEL_CALLBACK_URL")
                 .unwrap_or_else(|| "http://localhost:8081/api/v1/job/callback".to_string()),
+            declared_bytes: match lookup("INBOX_DECLARED_BYTES") {
+                None => None,
+                Some(raw) => Some(raw.trim().parse::<u64>().map_err(|_| {
+                    JobError::ConfigError(format!(
+                        "INBOX_DECLARED_BYTES must be a number of bytes, got '{raw}'"
+                    ))
+                })?),
+            },
             job_key_file: lookup("CITADEL_JOB_KEY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/etc/citadel/job-key/job-key")),
@@ -268,6 +279,7 @@ mod tests {
             warehouse_path: Some(PathBuf::from("/tmp/warehouse")),
             callback_url: url.to_string(),
             job_key_file: PathBuf::from("/tmp/job-key"),
+            declared_bytes: None,
             transfer_parallelism: 4,
             transfer_chunk_size_mb: 16,
             progress_update_interval_secs: 30,
@@ -386,6 +398,34 @@ mod tests {
     }
 
     /// The id is parsed once at startup, so a bad id fails loudly.
+    /// Architecture decision 26: the declared size arrives as
+    /// `INBOX_DECLARED_BYTES` (absent: not declared), and a byte-budget
+    /// failure becomes its forwarded code.
+    #[test]
+    fn test_declared_bytes_and_byte_limit_failure() {
+        use citadel::storage::transfer::{ByteBudget, ByteLimitKind, TransferError};
+        let c = JobConfig::from_lookup(|n| job_vars(&[]).get(n).cloned()).unwrap();
+        assert_eq!(c.declared_bytes, None);
+        let vars = job_vars(&[("INBOX_DECLARED_BYTES", "1024")]);
+        let c = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap();
+        assert_eq!(c.declared_bytes, Some(1024));
+        let vars = job_vars(&[("INBOX_DECLARED_BYTES", "lots")]);
+        let err = JobConfig::from_lookup(|n| vars.get(n).cloned()).unwrap_err();
+        assert!(err.to_string().contains("INBOX_DECLARED_BYTES"), "{err}");
+
+        let budget = ByteBudget {
+            limit: 10,
+            kind: ByteLimitKind::Declared,
+        };
+        let wrapped = TransferError::TransferFailed {
+            errors: vec![TransferError::ByteLimitExceeded(budget)],
+            audit_events: vec![],
+        };
+        let failure = byte_limit_failure(&wrapped).unwrap();
+        assert_eq!(failure.code, "declared_size_exceeded");
+        assert!(byte_limit_failure(&TransferError::MaxTotalFilesExceeded(1)).is_none());
+    }
+
     #[test]
     fn test_job_config_parses_inbox_id_as_object_id() {
         let vars = job_vars(&[("INBOX_ID", "65a1b2c3d4e5f6a7b8c9d0e1")]);
@@ -1185,7 +1225,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
     // Load the full Citadel configuration (protected base path + inbox
     // security settings). `from_env` only fails on malformed values; the
     // deployment forwards the relevant variables via the job environment.
-    let citadel_config = match citadel::config::CitadelConfig::from_env() {
+    let mut citadel_config = match citadel::config::CitadelConfig::from_env() {
         Ok(c) => c,
         Err(e) => {
             error!(
@@ -1195,6 +1235,17 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
             citadel::config::CitadelConfig::default()
         }
     };
+    // Byte budget (architecture decision 26). Without the global cap (e.g.
+    // the defaults above) a publish outside testing mode is refused rather
+    // than run unlimited.
+    citadel_config.inbox.declared_size = config.declared_bytes;
+    if let Err(e) = citadel_config.validate_byte_cap(common::config::testing_mode_from_env()) {
+        error!("Refusing to publish: {}", e);
+        return TransferResult::failed_with(WorkerFailure {
+            code: "configuration_error".to_string(),
+            message: e.to_string(),
+        });
+    }
 
     // `from_lookup` guarantees WAREHOUSE_PATH for publish jobs.
     let Some(warehouse_path) = config.warehouse_path.as_ref() else {
@@ -1258,10 +1309,29 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
                 files_transferred: 0,
                 total_bytes: 0,
                 cleanup_complete: true,
-                error: None,
+                error: byte_limit_failure(&e),
             }
         }
     }
+}
+
+/// The user-facing failure for a publish that exceeded its byte budget
+/// (`max_total_bytes_exceeded` / `declared_size_exceeded`, forwarded to
+/// Barbican), if that is why `e` failed.
+fn byte_limit_failure(e: &citadel::storage::transfer::TransferError) -> Option<WorkerFailure> {
+    use citadel::storage::transfer::TransferError;
+    let budget = match e {
+        TransferError::ByteLimitExceeded(b) => Some(*b),
+        TransferError::TransferFailed { errors, .. } => errors.iter().find_map(|e| match e {
+            TransferError::ByteLimitExceeded(b) => Some(*b),
+            _ => None,
+        }),
+        _ => None,
+    }?;
+    Some(WorkerFailure {
+        code: budget.code().to_string(),
+        message: budget.message(),
+    })
 }
 
 /// Execute a delete job

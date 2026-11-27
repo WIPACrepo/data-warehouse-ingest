@@ -28,6 +28,7 @@ impl Default for JobBuilder {
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             status: JobStatus::Queued,
             version: 0,
@@ -114,6 +115,7 @@ pub fn queued_publish_job() -> JobDB {
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
+            declared_size: None,
         })
         .build()
 }
@@ -129,6 +131,7 @@ pub fn running_publish_job() -> JobDB {
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
+            declared_size: None,
         })
         .build()
 }
@@ -143,6 +146,7 @@ pub fn completed_publish_job() -> JobDB {
             notify_lta: true,
             warehouse_path: "/test/warehouse".to_string(),
             owner_uid: Some(5000),
+            declared_size: None,
         })
         .build()
 }

@@ -28,7 +28,8 @@ pub trait JobExecutor: Send + Sync {
 /// volumes at the same paths, so no translation is needed.
 ///
 /// Also `INBOX_OWNER_UID` (the inbox owner's uid recorded on the job), which
-/// the take-ownership step needs (DESIGN_GOALS F11).
+/// the take-ownership step needs (DESIGN_GOALS F11), and for a publish with a
+/// declared size `INBOX_DECLARED_BYTES` (its byte budget, decision 26).
 pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(String, String)>> {
     let inbox_path = config.inbox_base_path.join(job.inbox_id.to_hex());
     let mut env = vec![(
@@ -38,7 +39,15 @@ pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(S
     if let Some(uid) = job.job_type.owner_uid() {
         env.push(("INBOX_OWNER_UID".to_string(), uid.to_string()));
     }
-    if let JobType::PublishInbox { warehouse_path, .. } = &job.job_type {
+    if let JobType::PublishInbox {
+        warehouse_path,
+        declared_size,
+        ..
+    } = &job.job_type
+    {
+        if let Some(bytes) = declared_size {
+            env.push(("INBOX_DECLARED_BYTES".to_string(), bytes.to_string()));
+        }
         let relative = common::warehouse::relative_warehouse_path(warehouse_path)
             .map_err(AppError::InvalidPublishParameters)?;
         env.push((

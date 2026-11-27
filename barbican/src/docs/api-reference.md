@@ -128,6 +128,13 @@ Paths are first come, first served: there are no per-user or per-group
 namespaces. The message names a conflicting path only when it is above the
 requested one. See [architecture decision 14](architecture.md#14-warehouse-path-nesting).
 
+**`size`** is the inbox's declared size in bytes. It is a limit: a publish
+may write at most `size` plus a tolerance (Citadel's
+`CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, default 10 %), and never
+more than Citadel's per-publish cap; otherwise the inbox becomes `failed`
+with `declared_size_exceeded` or `max_total_bytes_exceeded`. `0` means "not
+declared" (only the cap applies).
+
 **`warehouse_path`** is where the data is published **inside** the warehouse:
 Citadel writes it to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, and the
 same value is sent to catalog and LTA. Rules (`common::warehouse`):

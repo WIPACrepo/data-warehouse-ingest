@@ -752,6 +752,7 @@ mod tests {
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             "kubernetes",
         );
@@ -843,6 +844,7 @@ mod namespace_tests {
                 notify_lta: true,
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             "kubernetes",
         );
@@ -871,6 +873,7 @@ mod namespace_tests {
                 notify_lta: false,
                 warehouse_path: "/test/warehouse".to_string(),
                 owner_uid: Some(5000),
+                declared_size: None,
             },
             "kubernetes",
         );
@@ -936,7 +939,25 @@ pub(crate) mod storage_tests {
             notify_lta: true,
             warehouse_path: warehouse_path.to_string(),
             owner_uid: Some(5000),
+            declared_size: None,
         }
+    }
+
+    /// A publish's declared size reaches the job (its byte budget); none is
+    /// sent when the inbox declared no size.
+    #[test]
+    fn test_declared_size_is_forwarded() {
+        let id = ObjectId::new();
+        let config = storage_config();
+        let mut job_type = publish(id, "/a");
+        if let JobType::PublishInbox { declared_size, .. } = &mut job_type {
+            *declared_size = Some(4096);
+        }
+        assert_eq!(
+            env(&pod(&config, job_type, id))["INBOX_DECLARED_BYTES"],
+            "4096"
+        );
+        assert!(!env(&pod(&config, publish(id, "/a"), id)).contains_key("INBOX_DECLARED_BYTES"));
     }
 
     #[test]

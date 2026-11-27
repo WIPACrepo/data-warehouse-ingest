@@ -131,6 +131,79 @@ pub enum TransferError {
 
     #[error("Maximum total symlinks exceeded: {0}")]
     MaxTotalSymlinksExceeded(u32),
+
+    /// The publish would write more than its byte budget ([`ByteBudget`]).
+    #[error("{}", .0.message())]
+    ByteLimitExceeded(ByteBudget),
+}
+
+/// Which limit a [`ByteBudget`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteLimitKind {
+    /// `CITADEL_INBOX_MAX_TOTAL_BYTES`.
+    Global,
+    /// The inbox's declared size plus the tolerance.
+    Declared,
+}
+
+/// Error code for a publish over the global cap (forwarded to Barbican).
+pub const MAX_TOTAL_BYTES_EXCEEDED_CODE: &str = "max_total_bytes_exceeded";
+/// Error code for a publish over its declared size (forwarded to Barbican).
+pub const DECLARED_SIZE_EXCEEDED_CODE: &str = "declared_size_exceeded";
+
+/// The most bytes one publish may write (architecture decision 26): the
+/// smaller of the global cap and the inbox's declared size plus the
+/// tolerance. Counted as bytes actually written, so symlinked duplicates,
+/// sparse files (written densely) and files growing during the copy all
+/// count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteBudget {
+    pub limit: u64,
+    pub kind: ByteLimitKind,
+}
+
+impl ByteBudget {
+    /// The budget for `config` (`None`: unlimited, testing mode only).
+    pub fn for_inbox(config: &InboxConfig) -> Option<Self> {
+        let global = config.max_total_bytes.map(|limit| Self {
+            limit,
+            kind: ByteLimitKind::Global,
+        });
+        let declared = config.declared_size.map(|size| Self {
+            limit: size.saturating_add(
+                size.saturating_mul(u64::from(config.declared_size_tolerance_percent))
+                    .div_ceil(100),
+            ),
+            kind: ByteLimitKind::Declared,
+        });
+        match (global, declared) {
+            (Some(g), Some(d)) => Some(if d.limit < g.limit { d } else { g }),
+            (g, d) => g.or(d),
+        }
+    }
+
+    /// Stable error code (forwarded to Barbican as the inbox's failure).
+    pub fn code(&self) -> &'static str {
+        match self.kind {
+            ByteLimitKind::Global => MAX_TOTAL_BYTES_EXCEEDED_CODE,
+            ByteLimitKind::Declared => DECLARED_SIZE_EXCEEDED_CODE,
+        }
+    }
+
+    /// User-facing explanation.
+    pub fn message(&self) -> String {
+        match self.kind {
+            ByteLimitKind::Global => format!(
+                "The publish exceeds the warehouse limit of {} bytes per publish",
+                self.limit
+            ),
+            ByteLimitKind::Declared => format!(
+                "The publish exceeds the inbox's declared size (limit {} bytes including \
+                 tolerance); declare a larger size",
+                self.limit
+            ),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, TransferError>;
@@ -159,6 +232,8 @@ pub enum SecurityEventType {
     MaxSymlinkReferencesExceeded,
     MaxTotalFilesExceeded,
     MaxTotalSymlinksExceeded,
+    /// The publish exceeded its byte budget.
+    ByteLimitExceeded,
     /// A source was replaced between the scan and the copy.
     SourceChangedDuringTransfer,
 }
@@ -315,14 +390,35 @@ pub(crate) struct TransferCounters {
     file_count: AtomicU64,
     symlink_count: AtomicU32,
     byte_count: AtomicU64,
+    /// Bytes written so far by all workers, counted per chunk against
+    /// `budget`.
+    written: AtomicU64,
+    budget: Option<ByteBudget>,
 }
 
 impl TransferCounters {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_budget(None)
+    }
+
+    pub(crate) fn with_budget(budget: Option<ByteBudget>) -> Self {
         Self {
             file_count: AtomicU64::new(0),
             symlink_count: AtomicU32::new(0),
             byte_count: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            budget,
+        }
+    }
+
+    /// Account for `bytes` about to be written; an error once the total
+    /// would exceed the budget (nothing is written then).
+    fn reserve_bytes(&self, bytes: u64) -> Result<()> {
+        let total = self.written.fetch_add(bytes, Ordering::SeqCst) + bytes;
+        match self.budget {
+            Some(budget) if total > budget.limit => Err(TransferError::ByteLimitExceeded(budget)),
+            _ => Ok(()),
         }
     }
 
@@ -623,6 +719,12 @@ pub(crate) async fn copy_file_worker(
         let bytes_read = source_file.read(&mut buffer).await?;
         if bytes_read == 0 {
             break;
+        }
+        // Backstop for the byte budget: counts what is really written
+        // (symlinked duplicates, sparse files, files growing mid-copy).
+        if let Err(e) = counters.reserve_bytes(bytes_read as u64) {
+            context.abort();
+            return Err(e);
         }
         hasher.update(&buffer[..bytes_read]);
         target_file.write_all(&buffer[..bytes_read]).await?;
@@ -1595,6 +1697,31 @@ pub async fn transfer_files_with_metrics(
         (0, 0)
     };
 
+    // Step 4b: Byte budget (architecture decision 26). The scan's total is a
+    // lower bound (a directory reached through several symlinks is counted
+    // once but copied each time), so this is only the early check; the copy
+    // loop enforces the budget on the bytes actually written.
+    let budget = ByteBudget::for_inbox(&config.inbox);
+    if let Some(budget) = budget
+        && required_bytes > budget.limit
+    {
+        tracing::error!(
+            "Publish of {} bytes exceeds its budget: {}",
+            required_bytes,
+            budget.message()
+        );
+        if let Some(m) = metrics.as_ref() {
+            m.transfer_errors_total
+                .with_label_values(&[budget.code()])
+                .inc();
+        }
+        return Err(early_transfer_failure(
+            vec![TransferError::ByteLimitExceeded(budget)],
+            SecurityEventType::ByteLimitExceeded,
+            &audit_context,
+        ));
+    }
+
     // Step 5: Disk space check with 10% buffer.
     if required_bytes > 0 {
         let required_with_buffer = (required_bytes as f64 * 1.10).ceil() as u64;
@@ -1649,7 +1776,7 @@ pub async fn transfer_files_with_metrics(
         config.inbox.max_errors_before_fail.max(1),
         external_cancel.unwrap_or_default(),
     ));
-    let counters = Arc::new(TransferCounters::new());
+    let counters = Arc::new(TransferCounters::with_budget(budget));
     let chunk_size = chunk_size_mb.max(1) * 1024 * 1024;
     let start = std::time::Instant::now();
 

@@ -71,7 +71,10 @@ Resolve inbox root                 // canonical path + (dev, ino) identity
   │
   ▼
 Pre-transfer integrity scan?       // optional read-only fail-fast security walk
-  │  (sums sizes for disk-space check)
+  │  (sums sizes for the byte budget and disk-space check)
+  ▼
+Byte budget (early)                // scan total ≤ min(cap, declared + tolerance)
+  │
   ▼
 Disk space check (10% buffer)      // statvfs on the warehouse filesystem
   │
@@ -461,6 +464,7 @@ removed by an operator.
 | `max_symlink_references` | 10 | `MaxSymlinkReferencesExceeded` per link (threshold-gated) — symlink-farm defense: the same resolved inode referenced through more than N links |
 | `max_errors_before_fail` | 1 | — (threshold for the above) |
 | disk space (statvfs, +10% buffer) | — | `InsufficientDiskSpace` (pre-transfer, structural) |
+| byte budget (`max_total_bytes`, declared size + tolerance) | cap required in production | `ByteLimitExceeded` — after the scan, and per chunk in the copy loop on bytes actually written (aborts the transfer; [decision 26](architecture.md#26-a-byte-budget-per-publish)) |
 
 ---
 
@@ -475,7 +479,10 @@ the whole tree runs before any data is copied:
 - **fails fast** with `InboxIntegrityFailed` on a broken symlink or any
   violation — nothing is copied, no temp dir is created, the inbox is
   untouched,
-- sums file sizes, which feeds the pre-transfer **disk space check**.
+- sums file sizes, which feeds the pre-transfer **byte budget** and **disk
+  space** checks. The sum is a lower bound: a directory reached through
+  several symlinks is counted once but copied each time, so the copy loop
+  enforces the byte budget again on the bytes it writes.
 
 It trades a second O(tree) pass for: (a) early failure before allocating the
 temp tree, (b) a trustworthy size estimate for the space check, and (c) a

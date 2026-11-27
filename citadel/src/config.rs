@@ -16,6 +16,17 @@ pub struct InboxConfig {
     pub max_symlink_references: Option<u32>,
     pub atomic_transfer: bool,
     pub pre_transfer_integrity_scan: bool,
+    /// Most bytes one publish may write into the warehouse
+    /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`). Required in production mode;
+    /// `None` (unlimited) only in testing mode. Architecture decision 26.
+    pub max_total_bytes: Option<u64>,
+    /// Headroom over an inbox's declared size, in percent
+    /// (`CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, default 10).
+    pub declared_size_tolerance_percent: u32,
+    /// The declared size of the inbox being published. Not configuration:
+    /// `citadel-job` sets it per publish from `INBOX_DECLARED_BYTES`; `None`
+    /// when the inbox declared no size.
+    pub declared_size: Option<u64>,
 }
 
 impl Default for InboxConfig {
@@ -31,6 +42,9 @@ impl Default for InboxConfig {
             max_symlink_references: Some(10),
             atomic_transfer: true,
             pre_transfer_integrity_scan: true,
+            max_total_bytes: None,
+            declared_size_tolerance_percent: 10,
+            declared_size: None,
         }
     }
 }
@@ -94,6 +108,17 @@ pub fn parse_service_id(name: &str, val: &str) -> Result<u32, ConfigError> {
     }
 }
 
+/// Parse `CITADEL_INBOX_MAX_TOTAL_BYTES`: a positive number of bytes.
+pub fn parse_max_total_bytes(val: &str) -> Result<u64, ConfigError> {
+    match val.trim().parse::<u64>() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(ConfigError::InvalidValue(
+            "CITADEL_INBOX_MAX_TOTAL_BYTES".to_string(),
+            format!("'{val}' must be a positive number of bytes"),
+        )),
+    }
+}
+
 /// Job executor type
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobExecutorType {
@@ -124,8 +149,8 @@ pub struct CitadelConfig {
     pub mongodb_uri: String,
     pub mongodb_database: String,
     /// Shared inbox collection (`CITADEL_MONGODB_INBOX_COLLECTION`, default
-    /// `inboxes`). Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`;
-    /// also passed to `citadel-job` for its metadata poll.
+    /// `inboxes`). Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`.
+    /// Citadel only: job pods have no database access.
     pub mongodb_inbox_collection: String,
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
@@ -525,6 +550,17 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN") {
             config.inbox.pre_transfer_integrity_scan = parse_bool(&val)?;
         }
+        if let Ok(val) = std::env::var("CITADEL_INBOX_MAX_TOTAL_BYTES") {
+            config.inbox.max_total_bytes = Some(parse_max_total_bytes(&val)?);
+        }
+        if let Ok(val) = std::env::var("CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT") {
+            config.inbox.declared_size_tolerance_percent = val.trim().parse().map_err(|_| {
+                ConfigError::InvalidValue(
+                    "CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT".to_string(),
+                    val,
+                )
+            })?;
+        }
 
         config.validate_request_timeout()?;
         // `validate_job_storage` is NOT called here: `citadel-job` pods also
@@ -636,6 +672,24 @@ impl CitadelConfig {
     /// (`storage::mkinbox::check_installation`). Called by the service at
     /// startup (main.rs), so a broken image or deployment fails the deploy,
     /// not every create.
+    /// Production mode requires a global byte cap
+    /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`): without it one inbox could fill
+    /// the warehouse filesystem. Testing mode may leave it unset
+    /// (unlimited). Service only, like the other `validate_*` checks.
+    pub fn validate_byte_cap(&self, testing_mode: bool) -> Result<(), ConfigError> {
+        if self.inbox.max_total_bytes.is_none() && !testing_mode {
+            return Err(ConfigError::InvalidValue(
+                "CITADEL_INBOX_MAX_TOTAL_BYTES".to_string(),
+                format!(
+                    "must be set in production mode (the most bytes one publish may write; \
+                     unset is allowed only with {})",
+                    common::config::TESTING_MODE_VAR
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_inbox_ownership(&self) -> Result<(), ConfigError> {
         if self.inbox_ownership != InboxOwnership::Enforce {
             return Ok(());
@@ -737,7 +791,14 @@ impl CitadelConfig {
                 "CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN".to_string(),
                 inbox.pre_transfer_integrity_scan.to_string(),
             ),
+            (
+                "CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT".to_string(),
+                inbox.declared_size_tolerance_percent.to_string(),
+            ),
         ]);
+        if let Some(max) = inbox.max_total_bytes {
+            vars.push(("CITADEL_INBOX_MAX_TOTAL_BYTES".to_string(), max.to_string()));
+        }
         vars
     }
 }

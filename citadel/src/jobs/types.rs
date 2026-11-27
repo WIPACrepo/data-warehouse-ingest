@@ -24,6 +24,13 @@ pub enum JobType {
         /// before ownership existed.
         #[serde(default)]
         owner_uid: Option<u32>,
+        /// The inbox's declared size in bytes (`InboxDB.size`) when the job
+        /// was created; `None` when it declared `0` (not declared). The
+        /// publish may write at most this plus
+        /// `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, and never more
+        /// than `CITADEL_INBOX_MAX_TOTAL_BYTES` (architecture decision 26).
+        #[serde(default)]
+        declared_size: Option<u64>,
     },
     DeleteInbox {
         inbox_id: ObjectId,
