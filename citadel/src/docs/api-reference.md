@@ -296,8 +296,8 @@ Authorization: Bearer <jwt_token>
 
 **Query Parameters:**
 - `status` — filter by job status (optional): one of the values above; anything else is `400 validation_error`
-- `inbox_id` — filter by inbox ObjectId (optional)
-- `limit` — maximum results (default `100`)
+- `inbox_id` — filter by inbox ObjectId (optional); not an ObjectId → `400 validation_error`
+- `limit` — maximum results (default `100`); `0` → `400 validation_error` (MongoDB reads 0 as "no limit"); values above `1000` are clamped
 
 **Response (200 OK):**
 ```json

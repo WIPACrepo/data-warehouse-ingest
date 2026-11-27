@@ -69,9 +69,9 @@ async fn test_get_job_reports_snake_case_status() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// An unknown status filter is a 400 (it matched nothing silently).
+/// Bad filters are a 400: unknown status, `limit=0`, unparsable `inbox_id`.
 #[tokio::test]
-async fn test_list_jobs_rejects_unknown_status() {
+async fn test_list_jobs_rejects_bad_parameters() {
     let (client, config) = fresh_db("citadel_jobapi").await;
     let state = support::app_state(
         &config,
@@ -79,16 +79,26 @@ async fn test_list_jobs_rejects_unknown_status() {
         Arc::new(RecordingTransitioner::default()),
         Arc::new(MockExecutor::new(config.clone())),
     );
-    let query: ListJobsParams =
-        serde_json::from_value(serde_json::json!({ "status": "timedout" })).unwrap();
-    let err = list_jobs(
-        State(state),
-        Extension(citadel_claims(&["read"])),
-        Query(query),
-    )
-    .await
-    .expect_err("unknown status must be rejected");
-    assert!(matches!(err, AppError::ValidationError(_)), "{err:?}");
+    // Each of these used to match nothing, or the whole collection
+    // (limit 0 means "no limit" to MongoDB; a bad inbox_id was ignored).
+    for bad in [
+        serde_json::json!({ "status": "timedout" }),
+        serde_json::json!({ "limit": 0 }),
+        serde_json::json!({ "inbox_id": "not-an-id" }),
+    ] {
+        let query: ListJobsParams = serde_json::from_value(bad.clone()).unwrap();
+        let err = list_jobs(
+            State(state.clone()),
+            Extension(citadel_claims(&["read"])),
+            Query(query),
+        )
+        .await
+        .expect_err("must be rejected");
+        assert!(
+            matches!(err, AppError::ValidationError(_)),
+            "{bad}: {err:?}"
+        );
+    }
     assert!(JOB_STATUSES.contains(&"timed_out"));
     client.database(&config.mongodb_database).drop().await.ok();
 }

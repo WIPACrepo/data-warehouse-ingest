@@ -30,6 +30,9 @@ fn default_limit() -> u64 {
     100
 }
 
+/// Largest page; larger `limit` values are clamped (as Barbican's lists).
+pub const MAX_LIMIT: u64 = 1000;
+
 #[derive(Debug, Serialize)]
 pub struct JobSummary {
     pub job_id: String,
@@ -80,14 +83,21 @@ pub async fn list_jobs(
         filter.insert("status", status);
     }
 
-    if let Some(inbox_id) = params.inbox_id
-        && let Ok(object_id) = mongodb::bson::oid::ObjectId::parse_str(&inbox_id)
-    {
+    if let Some(inbox_id) = params.inbox_id {
+        // An unparsable id used to be ignored, listing every job.
+        let object_id = mongodb::bson::oid::ObjectId::parse_str(&inbox_id)
+            .map_err(|_| AppError::ValidationError(format!("invalid inbox_id '{inbox_id}'")))?;
         filter.insert("inbox_id", object_id);
     }
 
+    // MongoDB reads a limit of 0 as "no limit" (the whole collection).
+    if params.limit == 0 {
+        return Err(AppError::ValidationError(
+            "limit must be at least 1".to_string(),
+        ));
+    }
     let options = mongodb::options::FindOptions::builder()
-        .limit(params.limit as i64)
+        .limit(params.limit.min(MAX_LIMIT) as i64)
         .sort(doc! { "created_at": -1 })
         .build();
 

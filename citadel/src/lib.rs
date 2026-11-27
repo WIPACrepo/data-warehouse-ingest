@@ -89,7 +89,7 @@ pub struct AppState {
 ///   for cancel (`common::auth::roles`; `admin` always passes).
 /// - **Job** (`/api/v1/job/callback`, `/api/v1/job/progress`): either a Bearer
 ///   JWT with Citadel `admin`, or — with no `Authorization` header — the
-///   `citadel-job` credentials (X-Callback-Secret + timestamp + nonce, D9),
+///   `citadel-job`'s per-job signature + timestamp + nonce (D9, decision 25),
 ///   checked in the handlers. See [`middleware::job_auth`].
 pub fn create_app(app_state: AppState) -> Router {
     // Every user route group names the roles it accepts
