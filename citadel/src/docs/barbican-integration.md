@@ -121,7 +121,7 @@ let barbican_client: Arc<dyn InboxTransitioner> = Arc::new(barbican);
 
 All methods go through a private `post_action` → `do_post` → `send_once` helper. Request bodies are the shared wire types in `common::api` (D-B1.5), so Citadel sends exactly what Barbican's handlers decode.
 
-`do_post` classifies every outcome (`PostErrorKind`, `classify_status`; REVIEW.md B6):
+`do_post` classifies every outcome (`PostErrorKind`, `classify_status`):
 
 | Barbican result | `AppError` | Kind | Retried? | Counts toward breaker? |
 |---|---|---|---|---|
@@ -188,9 +188,9 @@ Retry 2:   after 2x
 `BarbicanClient` has an in-process circuit breaker (`admit` / `trip_breaker` / `close_breaker`), with three states: closed, open, and half-open (one test call running):
 
 - **Failure counting**: a call whose retries are exhausted, or that got an unparsable 2xx, increments a failure counter. A successful call, or a 4xx (Barbican answered, so it is up), resets the counter and closes the breaker.
-- **Trip threshold**: the breaker opens after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls. Each counted call has already been retried (`CITADEL_BARBICAN_API_RETRY_MAX`, default 2), so with the defaults Barbican failed 15 attempts in a row. The threshold used to be the retry count, so lowering retries for the timeout budget made the breaker trip after 2 failed calls (B25). Rejections (4xx) never count.
+- **Trip threshold**: the breaker opens after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls. Each counted call has already been retried (`CITADEL_BARBICAN_API_RETRY_MAX`, default 2), so with the defaults Barbican failed 15 attempts in a row. The threshold used to be the retry count, so lowering retries for the timeout budget made the breaker trip after 2 failed calls. Rejections (4xx) never count.
 - **Open**: calls fail fast with `AppError::ServiceUnavailable("Barbican circuit breaker open")`; the `citadel_circuit_breaker_state` gauge is `1`.
-- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) **one** caller is let through as a test call; all others keep failing fast until it ends (B25: every caller used to be let through at once, hitting a Barbican that might still be down). A success or a 4xx closes the breaker (gauge `0`); a retryable failure re-opens it with a fresh 30 s cooldown. The test-call slot is released by a guard when the call ends however it ends (also if the caller's future is dropped), so a lost test call cannot keep the breaker open for good.
+- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) **one** caller is let through as a test call; all others keep failing fast until it ends (every caller used to be let through at once, hitting a Barbican that might still be down). A success or a 4xx closes the breaker (gauge `0`); a retryable failure re-opens it with a fresh 30 s cooldown. The test-call slot is released by a guard when the call ends however it ends (also if the caller's future is dropped), so a lost test call cannot keep the breaker open for good.
 
 The breaker state is per-process (not shared across Citadel replicas).
 
@@ -225,7 +225,7 @@ Handled by [`handlers/compensate.rs`](../handlers/compensate.rs) when an operati
 | `create_complete` fails | `create_failure` → `Failed`; the directory is kept (idempotent create, reused on retry) | `barbican_error` |
 | `executor.submit` fails after `publish_start` / `delete_start` | `publish_failure` / `delete_failure` → `Failed`, **and** job document set `failed` with an error entry (leaves the in-flight quota) | `executor_error` |
 | `*_start` **definitely rejected** (404, 409, 422; or never sent: breaker open, no token) | No Barbican call (the inbox never changed state); the just-inserted `queued` job row is deleted (`rollback_job`) so it cannot leak into the in-flight quota. The error is returned unchanged, so the caller sees Barbican's status | — |
-| `*_start` **ambiguous** (transport error, timeout, 5xx after retries) | The start may have committed (REVIEW.md B7), so the job is **kept**: `*_failure` → `Failed` and the job document set `failed`. If the start never committed, Barbican rejects the `*_failure` (logged) and the inbox stays as it was. Create: `create_failure` | `barbican_error` |
+| `*_start` **ambiguous** (transport error, timeout, 5xx after retries) | The start may have committed, so the job is **kept**: `*_failure` → `Failed` and the job document set `failed`. If the start never committed, Barbican rejects the `*_failure` (logged) and the inbox stays as it was. Create: `create_failure` | `barbican_error` |
 
 `job_start::is_definite_rejection` decides between the two `*_start` rows.
 

@@ -22,7 +22,7 @@ MongoDB.
 
 ## What the Tests Cover
 
-`tests/publish_delete.rs` (REVIEW.md rev. 2, B1/B2):
+`tests/publish_delete.rs`:
 
 | Test | Checks |
 |---|---|
@@ -68,7 +68,7 @@ Details:
   `/api/v1/job/callback` with a Citadel `admin` JWT (the operator path),
   which drives the real completion forwarding to Barbican. This keeps the
   tests independent of the `citadel-job` binary and its filesystem layout,
-  which have open issues of their own (REVIEW.md B4, B5, B12).
+  which have open issues of their own.
 - **Not started:** Barbican's metrics refresh loop runs, but Citadel's
   job-status poller and both metrics servers do not.
 

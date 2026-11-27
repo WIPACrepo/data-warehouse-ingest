@@ -1,6 +1,6 @@
 //! Cancel job handler (`POST /api/v1/job/{job_id}/cancel`, admin only).
 //!
-//! A cancel is a **request** (REVIEW.md rev. 2, B11): the job moves to
+//! A cancel is a **request**: the job moves to
 //! `cancelling`, the executor is asked to stop it, and the response is
 //! `202 Accepted`. The job's own callback decides the outcome; the
 //! job-status poller finishes cancels that never report. See Citadel
@@ -50,7 +50,7 @@ pub async fn cancel_job(
         .ok_or_else(|| AppError::JobNotFound(job_id.clone()))?;
 
     // A running job, or a `queued` one whose start sequence is stuck, can be
-    // cancelled (REVIEW.md rev. 2, B11). Both executors stop a job by its
+    // cancelled. Both executors stop a job by its
     // job id, so this also reaches a job that was submitted but never
     // recorded as `running`.
     match job.status {

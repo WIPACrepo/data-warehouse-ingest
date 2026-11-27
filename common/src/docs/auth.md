@@ -27,7 +27,7 @@ All JWT handling lives in `common/src/auth/` behind the `auth` Cargo feature (wh
 | `config.rs` | `AuthConfig` (parse + validate), `build_auth_state` |
 | `jwks_cache.rs` | `JwksCache` — fetches and caches the realm's signing keys |
 | `jwt_validator.rs` | `JwtValidator` — signature, `exp`, `iss`, `aud` and algorithm checks |
-| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`); `aud` is a `Vec<String>` that accepts a JSON string or list (B10) |
+| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`); `aud` is a `Vec<String>` that accepts a JSON string or list |
 | `middleware.rs` | `AuthMiddlewareState`, `auth_middleware`, `ClaimsExtractor` |
 | `service_token.rs` | `SecretString`, `ServiceTokenSource`, `ServiceTokenProvider` — outgoing service-to-service Bearer tokens (see [below](#service-to-service-tokens)) |
 | `metrics.rs` | Auth Prometheus metrics (`AUTH_REGISTRY`, `init_auth_metrics`, ...); re-exported as `common::metrics::*` |
@@ -101,7 +101,7 @@ The issuer must match the token's `iss` claim exactly, so this value must be the
 
 ## Run Mode (production by default)
 
-Services run in **production mode** unless `CI_TESTING` is set to a non-empty value (any value: `1`, `yes`, ...), which selects **testing mode** (`common::config::is_testing_mode`; REVIEW.md rev. 2, B19). Each service logs its mode at startup, as a warning in testing mode.
+Services run in **production mode** unless `CI_TESTING` is set to a non-empty value (any value: `1`, `yes`, ...), which selects **testing mode** (`common::config::is_testing_mode`). Each service logs its mode at startup, as a warning in testing mode.
 
 Testing mode relaxes exactly two things a CI runner or developer machine cannot provide:
 
@@ -132,7 +132,7 @@ Services treat a `ConfigError` as fatal at startup.
 
 ## JWKS Cache
 
-`JwksCache` (`common/src/auth/jwks_cache.rs`) holds Keycloak's signing keys for `JwtValidator` (REVIEW.md rev. 2, B18):
+`JwksCache` (`common/src/auth/jwks_cache.rs`) holds Keycloak's signing keys for `JwtValidator`:
 
 | Situation | Behaviour |
 |-----------|-----------|
@@ -145,7 +145,7 @@ Services treat a `ConfigError` as fatal at startup.
 
 **Security trade-off of the stale limit:** while Keycloak is unreachable, a key that was removed from Keycloak (e.g. because it was compromised) stays accepted until the limit. Lower `{P}_JWKS_MAX_STALE_SECS` to shorten that window, at the cost of failing authentication sooner during an outage.
 
-Before B18: an unknown `kid` did not trigger a refresh while the cache was fresh (a rotated key was rejected for up to the refresh interval); a failed refresh did not fall back to the stale keys, did not count toward the rate limit, and every request tried again; concurrent requests each fetched; and the HTTP client had no timeout, so a stalled Keycloak hung every authenticated request.
+Previously, an unknown `kid` did not trigger a refresh while the cache was fresh (a rotated key was rejected for up to the refresh interval); a failed refresh did not fall back to the stale keys, did not count toward the rate limit, and every request tried again; concurrent requests each fetched; and the HTTP client had no timeout, so a stalled Keycloak hung every authenticated request.
 
 ## Building the Middleware State
 
@@ -164,11 +164,11 @@ let auth_state = common::build_auth_state(&auth_config, "citadel");
 
 ## Role Checks
 
-`auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error` for token problems (expired, not yet valid (`nbf`), bad signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed), `403 forbidden`, or `503 service_unavailable` for server-side problems (JWKS unavailable, or the named key is published in a form that cannot be used: unsupported key type/curve/algorithm, or an EC curve that does not match the key's algorithm). One mapping decides 401 vs 503: `AuthError::is_server_side`, shared with `From<AuthError> for StatusCode` (B23: they used to disagree on key errors).
+`auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error` for token problems (expired, not yet valid (`nbf`), bad signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed), `403 forbidden`, or `503 service_unavailable` for server-side problems (JWKS unavailable, or the named key is published in a form that cannot be used: unsupported key type/curve/algorithm, or an EC curve that does not match the key's algorithm). One mapping decides 401 vs 503: `AuthError::is_server_side`, shared with `From<AuthError> for StatusCode` (they used to disagree on key errors).
 
 EC keys: `ES256` needs curve `P-256`, `ES384` needs `P-384`. A JWK without `alg` gets one from its type and curve (`RSA` → `RS256`, `EC` P-256/P-384 → `ES256`/`ES384`, `OKP` → `EdDSA`).
 
-The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only. (It used to disable the role gate entirely, so any valid token passed. Barbican used that for its internal routes, which let any Barbican user fabricate inbox state; REVIEW.md rev. 2, B3.) `from_lookup` still rejects an empty `{P}_REQUIRED_ROLES`, because an env typo should not lock out every non-admin user.
+The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only. (It used to disable the role gate entirely, so any valid token passed. Barbican used that for its internal routes, which let any Barbican user fabricate inbox state.) `from_lookup` still rejects an empty `{P}_REQUIRED_ROLES`, because an env typo should not lock out every non-admin user.
 
 A service can build a second `AuthMiddlewareState` in code for a route group with its own roles. Barbican does this for its internal Citadel-callback routes (`*/{start,progress,complete,failure}`): same validator, `required_roles: ["citadel"]`.
 
@@ -235,7 +235,7 @@ env:
 ### Fetching and caching (`ServiceTokenProvider`)
 
 - `ServiceTokenProvider::new(source)`; `source()` returns the configuration.
-- `bearer().await` returns a valid token (REVIEW.md rev. 2, B25):
+- `bearer().await` returns a valid token:
   - before the refresh point: the cached token;
   - between the refresh point and expiry: the cached token **at once**, while one caller (the one that takes the refresh lock without waiting) fetches a new one; if that fetch fails the still-valid token is used and the next call tries again;
   - no token, or expired: callers wait for **one** shared fetch.
@@ -264,7 +264,7 @@ env:
 | Namespace | `{SERVICE}_*` prefix chosen by the service | Barbican and Citadel can run in one environment (or one `.env`) with different realms, clients or roles without collisions; every other service setting is already prefixed. |
 | Path prefix | Part of `{P}_KEYCLOAK_URL`, not hard-coded | The old `AuthConfig` always inserted `/auth/` before `/realms/`, which breaks Keycloak 17+ (no `/auth` context path). Making the prefix part of the base URL supports both generations. |
 | Testability | `from_lookup` takes a closure | Tests no longer mutate process-global env vars, which raced under parallel `cargo test`. |
-| Empty roles | Rejected from env | An empty list admits `admin` only (fail closed, B3), so a typo such as `BARBICAN_REQUIRED_ROLES=` would lock out every non-admin user. |
+| Empty roles | Rejected from env | An empty list admits `admin` only (fail closed), so a typo such as `BARBICAN_REQUIRED_ROLES=` would lock out every non-admin user. |
 | Default audience | Lowercased prefix | Matches the Keycloak client names (`barbican`, `citadel`) without extra configuration. |
 
 **Consequences:** deployments must set prefixed variables (see the root [README upgrade notes](../../../README.md#upgrading)); unprefixed `KEYCLOAK_*` variables are silently ignored.

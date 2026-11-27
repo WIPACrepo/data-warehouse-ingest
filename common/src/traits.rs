@@ -10,7 +10,7 @@ use crate::models::InboxDB;
 /// Storage abstraction for inbox documents.
 ///
 /// `MockInboxStore` is generated only for tests and the `test-utils` feature,
-/// so `mockall` stays out of production dependency graphs (REVIEW #8).
+/// so `mockall` stays out of production dependency graphs.
 #[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
 pub trait InboxStore: Send + Sync {

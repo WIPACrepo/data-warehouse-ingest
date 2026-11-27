@@ -4,7 +4,7 @@ use std::time::Duration;
 use tower_http::{catch_panic::CatchPanicLayer, timeout::TimeoutLayer, trace::TraceLayer};
 use tracing::info_span;
 
-/// Turn a panic inside a handler into a JSON `500` (REVIEW.md rev. 2, B21).
+/// Turn a panic inside a handler into a JSON `500`.
 ///
 /// Without this, a panicking handler dropped the connection with no
 /// response. The panic message is logged, not returned.
@@ -72,7 +72,7 @@ mod tests {
         let _: Router<()> = layered;
     }
 
-    /// B21: a panicking handler returns a JSON 500 instead of dropping the
+    /// A panicking handler returns a JSON 500 instead of dropping the
     /// connection.
     #[tokio::test]
     async fn panicking_handler_returns_json_500() {

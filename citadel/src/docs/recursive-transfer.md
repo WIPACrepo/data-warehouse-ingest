@@ -207,14 +207,14 @@ Why manual walking instead of `canonicalize()` alone:
 - Rust's `symlink_metadata`/`read_link` are the non-following
   (`lstat`-based) operations used by the scan. The copy opens regular
   entries with `O_NOFOLLOW` and checks the opened file's `(dev, ino)`
-  against the scan's (`open_verified_source`, B20).
+  against the scan's (`open_verified_source`).
 
 **TOCTOU note:** the scan records the `(dev, ino)` of every file it
 approves (for an approved symlink, its resolved target), and the copy
 worker verifies the file it actually opened against it (`O_NOFOLLOW` for
 regular entries, then `fstat`). A file swapped after the scan, through any
 path component, fails the transfer with `SourceChangedDuringTransfer`
-instead of being copied (REVIEW.md rev. 2, B20). See
+instead of being copied. See
 [Symlink Limitations → TOCTOU](symlink-limitations.md#toctou-vulnerabilities).
 
 ---
@@ -315,7 +315,7 @@ before in-flight copies are joined.
 With `atomic_transfer = true` (default):
 
 ```
-0. RESUME    (rerun of an interrupted job, B16)
+0. RESUME    (rerun of an interrupted job)
                 - remove stale {warehouse}.citadel-transfer-* temp dirs
                 - commit marker + warehouse present → the previous run
                   committed: remove the inbox and the marker, report the
@@ -329,7 +329,7 @@ With `atomic_transfer = true` (default):
                   removed) — a non-empty warehouse is rejected, never clobbered
                 - write the commit marker {warehouse}.citadel-commit
                 - rename(temp → warehouse)
-                - a failed commit removes the temp dir and marker (B20)
+                - a failed commit removes the temp dir and marker
 4. CLEANUP   remove the inbox, then the commit marker. Never fails the
             transfer (the data is already published): anything that
             cannot be removed is reported (see below)
@@ -542,7 +542,7 @@ Notes when writing transfer tests:
 
 - `transfer_files` no longer locks the inbox (the job takes ownership of
   it first, see `storage::ownership`); tests that change the inbox during a
-  transfer test the source checks (B20), not a lock.
+  transfer test the source checks, not a lock.
 - Do not pre-create the warehouse dir for atomic tests (or keep it empty);
   a non-empty existing warehouse path is rejected.
 - `Path::exists()` follows symlinks — use `fs::symlink_metadata` to check

@@ -1,7 +1,6 @@
 use std::str::FromStr;
 
-/// Environment variable that switches a service into **testing mode**
-/// (REVIEW.md rev. 2, B19).
+/// Environment variable that switches a service into **testing mode**.
 ///
 /// Services run in production mode by default. Testing mode is on when this
 /// variable exists with any non-empty value (`CI_TESTING=1`, `=yes`, ...).
@@ -26,7 +25,7 @@ pub fn testing_mode_from_env() -> bool {
     is_testing_mode(|name| std::env::var(name).ok())
 }
 
-/// True when `value` is an absolute `http`/`https` URL with a host (B19).
+/// True when `value` is an absolute `http`/`https` URL with a host.
 pub fn is_http_url(value: &str) -> bool {
     reqwest::Url::parse(value.trim()).ok().is_some_and(|u| {
         matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())

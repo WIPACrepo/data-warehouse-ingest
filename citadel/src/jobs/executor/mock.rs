@@ -20,7 +20,7 @@ pub struct MockExecutor {
     running_jobs: Arc<RwLock<HashMap<String, chrono::DateTime<chrono::Utc>>>>,
     /// Completed job status map
     completed_jobs: Arc<RwLock<HashMap<String, JobStatus>>>,
-    /// PIDs of spawned `citadel-job` processes, for `cancel` (B11).
+    /// PIDs of spawned `citadel-job` processes, for `cancel`.
     pids: Arc<RwLock<HashMap<String, u32>>>,
 }
 
@@ -246,7 +246,7 @@ impl JobExecutor for MockExecutor {
     }
 
     /// Stop the job's process with SIGTERM, as Kubernetes does to a pod
-    /// (REVIEW.md rev. 2, B11). `citadel-job` then stops its transfer and
+    ///. `citadel-job` then stops its transfer and
     /// reports `cancelled`; its exit is recorded by the monitor task. A job
     /// with no live process is marked `Cancelled` directly.
     async fn cancel(&self, job_id: &str) -> Result<()> {
@@ -285,7 +285,7 @@ impl JobExecutor for MockExecutor {
             return Ok(ExecutorJobState::Running);
         }
         // Unknown here (e.g. Citadel restarted): it used to read as `Running`
-        // forever (B15).
+        // forever.
         Ok(ExecutorJobState::NotFound)
     }
 }
@@ -316,7 +316,7 @@ mod tests {
         let config = CitadelConfig::default();
         let executor = MockExecutor::new(config);
 
-        // B15: an unknown job is NotFound (it used to read as Running).
+        // An unknown job is NotFound (it used to read as Running).
         let result = executor.status("test-job-123").await;
         assert_eq!(result.unwrap(), ExecutorJobState::NotFound);
     }
@@ -358,7 +358,7 @@ mod tests {
         let env_vars = executor.build_job_env(&job).unwrap();
         let env_map: HashMap<String, String> = env_vars.into_iter().collect();
 
-        // B12: the destination is the inbox's warehouse_path under the
+        // The destination is the inbox's warehouse_path under the
         // protected base, not `{protected_base}/{inbox_id}`.
         assert_eq!(
             env_map.get("INBOX_PATH").map(String::as_str),
@@ -432,7 +432,7 @@ mod tests {
         }
     }
 
-    /// B11: cancel really stops the process (SIGTERM), instead of only
+    /// Cancel really stops the process (SIGTERM), instead of only
     /// marking the job cancelled while the transfer kept running.
     #[cfg(unix)]
     #[tokio::test]

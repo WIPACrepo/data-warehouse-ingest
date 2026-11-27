@@ -105,7 +105,7 @@ impl ServiceTokenSource {
     {
         let var = |suffix: &str| format!("{prefix}_{peer}_{suffix}");
         let get = |suffix: &str| lookup(&var(suffix)).filter(|v| !v.trim().is_empty());
-        // Production unless CI_TESTING is set (B19).
+        // Production unless CI_TESTING is set.
         let production = !crate::config::is_testing_mode(&lookup);
 
         let client_id = get("CLIENT_ID");
@@ -166,7 +166,7 @@ struct CachedToken {
     /// When to start refreshing (a margin before expiry).
     refresh_at: Instant,
     /// When the token stops being valid. Between `refresh_at` and this, the
-    /// token is still used while one caller refreshes it (B25).
+    /// token is still used while one caller refreshes it.
     expires_at: Instant,
 }
 
@@ -214,7 +214,7 @@ impl ServiceTokenProvider {
         &self.source
     }
 
-    /// A currently valid Bearer token (REVIEW.md rev. 2, B25).
+    /// A currently valid Bearer token.
     ///
     /// - Before `refresh_at`: the cached token.
     /// - Between `refresh_at` and expiry: the cached token **immediately**;

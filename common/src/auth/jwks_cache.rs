@@ -1,5 +1,5 @@
 //! JWKS caching: refresh on unknown `kid`, single-flight fetches, timeouts,
-//! failure backoff and bounded use of stale keys (REVIEW.md rev. 2, B18).
+//! failure backoff and bounded use of stale keys.
 
 use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey};
@@ -45,7 +45,7 @@ pub const UNKNOWN_KID_REFRESH_INTERVAL_SECS: i64 = 10;
 /// Upper bound of the backoff after failed fetches.
 const MAX_BACKOFF_SECS: i64 = 60;
 
-/// What the cache knows (REVIEW.md rev. 2, B18).
+/// What the cache knows.
 #[derive(Default)]
 struct CacheState {
     /// Last successfully fetched key set and when it was fetched.
@@ -257,7 +257,7 @@ impl JwksCache {
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
         // Without an `alg`, infer it from the key (it used to default to
-        // RS256 for every key type, B23).
+        // RS256 for every key type).
         let inferred = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
             ("EC", Some("P-384")) => "ES384",
             ("EC", _) => "ES256",
@@ -296,7 +296,7 @@ impl JwksCache {
                     let crv = jwk.crv.as_ref().ok_or_else(|| {
                         AuthError::InvalidKey("Missing 'crv' in EC JWK".to_string())
                     })?;
-                    // The curve must be the one the algorithm uses (B23: only
+                    // The curve must be the one the algorithm uses (only
                     // P-256 was accepted, so ES384 keys always failed).
                     match (alg, crv.as_str()) {
                         (Algorithm::ES256, "P-256") | (Algorithm::ES384, "P-384") => {
@@ -328,7 +328,7 @@ impl JwksCache {
     /// Refresh at once if `kid` is not in the cached set (key rotation),
     /// at most every `UNKNOWN_KID_REFRESH_INTERVAL_SECS`. It used to go
     /// through `get_jwks`, which returned the cached set while it was fresh,
-    /// so a rotated key was rejected for up to the refresh interval (B18).
+    /// so a rotated key was rejected for up to the refresh interval.
     pub async fn refresh_on_unknown_kid(&self, kid: &str) -> Result<(), AuthError> {
         {
             let state = self.state.read().await;

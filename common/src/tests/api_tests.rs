@@ -69,7 +69,7 @@ fn job_started_response() {
     );
 }
 
-/// A Citadel that predates `message` must still parse (B2 regression).
+/// A Citadel that predates `message` must still parse (regression test).
 #[test]
 fn job_started_response_without_message() {
     let decoded: JobStartedResponse = serde_json::from_value(json!({
@@ -80,7 +80,7 @@ fn job_started_response_without_message() {
 }
 
 /// The old Barbican-side shape (`{job_id, message}`) is NOT a valid response:
-/// this is the mismatch that hid B2.
+/// this is the mismatch that once made every trigger look failed.
 #[test]
 fn job_started_response_rejects_old_stub_shape() {
     let res: Result<JobStartedResponse, _> =

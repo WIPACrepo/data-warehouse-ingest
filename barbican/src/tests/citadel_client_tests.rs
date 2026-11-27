@@ -37,7 +37,7 @@ async fn start_stub(reject_first: usize) -> (String, Stub) {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
                 // Citadel's real response shape (common::api). The old stub
-                // returned `{job_id, message}`, which hid REVIEW.md B2.
+                // returned `{job_id, message}`, which hid the mismatch.
                 Ok(Json(json!({
                     "job_id": "job-1",
                     "inbox_id": "abc",

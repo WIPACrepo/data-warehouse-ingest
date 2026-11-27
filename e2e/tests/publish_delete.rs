@@ -1,5 +1,5 @@
 //! End-to-end: Barbican → Citadel → Barbican for create, publish and delete
-//! (REVIEW.md rev. 2, B1/B2; decisions D-B1.1–D-B1.6).
+//! (decisions D-B1.1–D-B1.6).
 //!
 //! Run with: `cargo test -p e2e --features integration-tests` (needs MongoDB;
 //! `MONGODB_URI` defaults to `mongodb://localhost:27017`).

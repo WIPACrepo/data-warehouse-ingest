@@ -91,7 +91,7 @@ Citadel expects JWT tokens with the following structure:
 `aud` may be a single string (as above) or a list, e.g.
 `["citadel", "account"]`, which Keycloak issues when a token has more than one
 audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
-`String`, so every list-`aud` token failed with 401; REVIEW.md rev. 2, B10.)
+`String`, so every list-`aud` token failed with 401.)
 
 **Signature:**
 - Signed with Keycloak's private key
@@ -303,8 +303,7 @@ From `validate_callback_credentials` in [`handlers/job_callback.rs`](../handlers
 
 1. **Callback secret validation**: the `X-Callback-Secret` header is compared in constant time; missing/mismatch → `401 invalid_callback_secret`; no secret loaded → `503` (see [Callback Secret Validation](#callback-secret-validation-implemented))
 2. **Timestamp validation**: `now - timestamp` must be `< 300s` and `> -60s` (5-minute window, 1-minute clock skew). `citadel-job` stamps a fresh timestamp and UUID nonce on **every** send attempt (`build_callback_request` / `build_progress_request` in `job_main.rs`), so the window bounds network delay only, not job duration
-3. **Nonce validation & storage** (`db::claim_nonce`, one atomic upsert;
-   REVIEW.md rev. 2, B9):
+3. **Nonce validation & storage** (`db::claim_nonce`, one atomic upsert):
    - the nonce is recorded until `timestamp + 300 s` (`nonce_expiry`), the
      moment its timestamp stops being accepted, so it cannot be replayed
      while the timestamp is still valid;
@@ -358,7 +357,7 @@ to prevent timing side-channels:
 - No secret loaded (only possible for a state built in code) → rejected
   with `503 service_unavailable`; an `admin` JWT still works
 
-> **Changed (REVIEW.md rev. 2, B8):** with no secret, the worker path used to
+> **Changed:** with no secret, the worker path used to
 > let every request through, so anyone who could reach Citadel could complete
 > or fail any job (triggering catalog/LTA notifications and Barbican
 > transitions) with just a fresh timestamp and nonce. See
@@ -421,7 +420,7 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
   constant-time comparison and hot-reload (implemented)
 - Replay protection via an atomic per-nonce claim (unique index on `nonce`)
   + 5-minute timestamp window; nonces expire with their timestamp and are
-  removed by a **TTL index** on the BSON-date `expires_at` (implemented, B9)
+  removed by a **TTL index** on the BSON-date `expires_at` (implemented)
 - K8s NetworkPolicy restricting the callback endpoint to internal pods
   (deployment-level, not yet wired)
 

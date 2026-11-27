@@ -78,7 +78,7 @@ A workspace-wide `cargo test` enables `auth`/`test-utils` through the services' 
 - `test_claims(issuer, aud, service, roles, ttl_secs)` — standard claims with `resource_access.<service>.roles`; a negative `ttl_secs` gives an expired token.
 - `start_test_keycloak(realm).await -> TestKeycloak` — an axum server on an ephemeral port serving `GET /realms/{realm}/protocol/openid-connect/certs` and a client-credentials `POST .../token`. The token endpoint accepts only `client_secret == TEST_CLIENT_SECRET` (otherwise `401`) and returns a signed token with `sub`/`azp` = `client_id` and `aud` = `"peer"`.
   - Fields: `base_url`, `realm`, `token_requests` (count of token requests), `token_ttl_secs` (adjustable `expires_in`, default 300), `handle`.
-  - Methods: `issuer()`, `auth_config(aud)` (an `AuthConfig` pointed at the mock), `token(aud, service, roles, ttl_secs)`, and `token_with_audiences(&[aud, ...], service, roles, ttl_secs)`, which signs `aud` as a **list** the way Keycloak does for multi-audience tokens (B10).
+  - Methods: `issuer()`, `auth_config(aud)` (an `AuthConfig` pointed at the mock), `token(aud, service, roles, ttl_secs)`, and `token_with_audiences(&[aud, ...], service, roles, ttl_secs)`, which signs `aud` as a **list** the way Keycloak does for multi-audience tokens.
 
 The older `mock_jwks()` / `generate_test_token()` helpers (a fixed token with a fake signature) remain.
 

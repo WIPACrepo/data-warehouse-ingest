@@ -1,5 +1,5 @@
 //! Integration tests (MongoDB) for job writes that must respect optimistic
-//! locking (REVIEW.md rev. 2, B14).
+//! locking.
 //!
 //! Run with: `cargo test -p citadel --test job_writes --features integration-tests`
 
@@ -56,7 +56,7 @@ async fn test_record_running_promotes_queued_job() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B14: a fast job's callback finished it before step 5. The old
+/// A fast job's callback finished it before step 5. The old
 /// whole-document `replace_one` put it back to `running` at version 0 and
 /// dropped its result; now the callback's write is kept and only the
 /// executor id is filled in.
@@ -99,7 +99,7 @@ async fn test_record_running_keeps_a_finished_callback() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B14: compensation marks a `queued` job failed and bumps the version, but
+/// Compensation marks a `queued` job failed and bumps the version, but
 /// never overwrites a job that has already finished.
 #[tokio::test]
 async fn test_compensation_is_guarded_and_versioned() {

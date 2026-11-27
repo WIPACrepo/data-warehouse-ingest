@@ -1,16 +1,16 @@
 //! Background job-status poller.
 //!
 //! Each tick (`CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`):
-//! 1. **Settle finished jobs whose callback was missed** (B15): ask the
+//! 1. **Settle finished jobs whose callback was missed**: ask the
 //!    executor; `Succeeded` → completed, `Failed` → failed, `NotFound` → read
 //!    the outcome from the shared storage.
 //! 2. **Time out** jobs older than `CITADEL_JOB_MAX_DURATION_SECS`.
 //! 3. **Cancel stuck `queued` jobs**, then **finish cancels** that never
-//!    reported (B11), using the same storage evidence (a job that committed
+//!    reported, using the same storage evidence (a job that committed
 //!    ends `completed`).
 //! 4. **Self-heal** Barbican for finished jobs it has not yet accepted
 //!    (`barbican_synced_at` unset), so a lost transition is retried without
-//!    re-reading every finished job forever (B15).
+//!    re-reading every finished job forever.
 //!
 //! Every terminal outcome goes through [`crate::jobs::finish::finish_job`],
 //! the same path as the callback.
@@ -93,8 +93,7 @@ impl JobStatusPoller {
         Ok(jobs)
     }
 
-    /// Settle `running` jobs that finished without a callback (REVIEW.md
-    /// rev. 2, B15). This used to mark every finished job `failed`, so a
+    /// Settle `running` jobs that finished without a callback. This used to mark every finished job `failed`, so a
     /// successful publish whose callback was lost ended with Barbican
     /// `publish_failure` for data that had been committed.
     async fn settle_finished_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
@@ -241,7 +240,7 @@ impl JobStatusPoller {
         Ok(())
     }
 
-    /// Cancel jobs stuck in `queued` (REVIEW.md rev. 2, B11).
+    /// Cancel jobs stuck in `queued`.
     ///
     /// A `queued` job older than `STALE_QUEUED_AFTER_SECS` means the start
     /// sequence never finished: Citadel died part-way, or the job was
@@ -250,7 +249,7 @@ impl JobStatusPoller {
     /// `finalize_cancelling_jobs` then finishes it after the grace period and
     /// tells Barbican, unless the job reports first. The executor's status is
     /// deliberately not used to "repair" the job to `running`: Kubernetes
-    /// reports a missing Job as `Completed` (B15).
+    /// reports a missing Job as `Completed`.
     async fn cancel_stale_queued_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
         use crate::handlers::job_start::{STALE_QUEUED_AFTER_SECS, is_stale_queued};
         let mut cursor = jobs_coll
@@ -306,14 +305,14 @@ impl JobStatusPoller {
         Ok(())
     }
 
-    /// Finish cancels that the job never reported (REVIEW.md rev. 2, B11).
+    /// Finish cancels that the job never reported.
     ///
     /// A `cancelling` job normally ends through its own callback. If none
     /// arrives within `CITADEL_JOB_CANCEL_GRACE_SECS` of the request (pod
     /// killed hard, callback lost), the poller:
     /// 1. asks the executor to stop the job again (idempotent); on error the
     ///    job is left for the next tick, since the work may still be running;
-    /// 2. reads the outcome from storage (B15): a job that committed before
+    /// 2. reads the outcome from storage: a job that committed before
     ///    it was stopped ends `completed`, otherwise `cancelled`;
     /// 3. finishes it through `finish_job` (Barbican `*_complete`, or
     ///    `*_failure` with code `cancelled`).
@@ -348,7 +347,7 @@ impl JobStatusPoller {
                 .iter()
                 .any(|e| e.code == TOO_MANY_INTERRUPTIONS_CODE)
             {
-                // Stopped by Citadel after too many cluster interruptions (B16).
+                // Stopped by Citadel after too many cluster interruptions.
                 Outcome::ended(
                     JobStatus::Failed,
                     TOO_MANY_INTERRUPTIONS_CODE,
@@ -373,7 +372,7 @@ impl JobStatusPoller {
 
     /// Self-heal Barbican for finished jobs it has not accepted yet.
     ///
-    /// Reads only terminal jobs without `barbican_synced_at` (B15; this used
+    /// Reads only terminal jobs without `barbican_synced_at` (this used
     /// to re-read every finished job on every tick). For each:
     /// - inbox gone, or no longer `publishing`/`deleting` under this job →
     ///   nothing to heal: mark synced;

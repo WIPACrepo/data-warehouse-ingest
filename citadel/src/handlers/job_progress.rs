@@ -189,14 +189,14 @@ async fn publish_decision(
     }
 }
 
-/// Store the latest progress on the job (B24: `JobDB.progress` was never
-/// written, although `GET /api/v1/job/{id}` shows it, and B15's recovery of
+/// Store the latest progress on the job (`JobDB.progress` was never
+/// written, although `GET /api/v1/job/{id}` shows it, and the poller's recovery of
 /// a missed successful callback reads its counts).
 ///
 /// Only while the job is still in progress (`queued|running|cancelling`), so
 /// a late report cannot change a finished job. It sets only `progress`, which
 /// no other write touches, so it is not version-checked (like
-/// `push_job_error`, B14) and does not bump `version`. Best effort: a failure
+/// `push_job_error`) and does not bump `version`. Best effort: a failure
 /// is logged and never fails the report.
 async fn record_progress(
     jobs_coll: &mongodb::Collection<crate::models::JobDB>,

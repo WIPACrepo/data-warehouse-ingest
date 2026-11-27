@@ -10,7 +10,7 @@
 //!   running `citadel-job`. Tests finish a job by POSTing Citadel's real
 //!   `/api/v1/job/callback` with an admin JWT, which is how an operator (or
 //!   the job) completes one. This keeps the tests independent of the job
-//!   binary and its filesystem layout (REVIEW.md B4, B5, B12).
+//!   binary and its filesystem layout.
 //! - Barbican's background loops are not started; Citadel's status poller is
 //!   not started.
 
@@ -176,7 +176,7 @@ impl Harness {
             lta_notifier: Arc::new(citadel::integrations::lta::NoOpLtaNotifier),
             metrics: Arc::new(citadel::metrics::CitadelMetrics::new().unwrap()),
             db_client: Arc::new(mongo.clone()),
-            // Citadel requires a callback secret at startup (B8); mirror that.
+            // Citadel requires a callback secret at startup; mirror that.
             callback_secret: Arc::new(tokio::sync::RwLock::new(Some(
                 "e2e-callback-secret".to_string(),
             ))),

@@ -120,7 +120,7 @@ mod tests {
         assert!(err.to_string().contains("BARBICAN_REQUIRED_ROLES"), "{err}");
     }
 
-    /// B19: production is the default; there the Keycloak URL is required
+    /// Production is the default; there the Keycloak URL is required
     /// (the localhost default used to apply everywhere).
     #[test]
     fn test_production_requires_keycloak_url() {
@@ -144,13 +144,13 @@ mod tests {
         assert_eq!(config.keycloak_url, "http://localhost:8080");
     }
 
-    /// B19: `PRODUCTION` is no longer read; only `CI_TESTING` changes the mode.
+    /// `PRODUCTION` is no longer read; only `CI_TESTING` changes the mode.
     #[test]
     fn test_production_variable_is_ignored() {
         assert!(AuthConfig::from_lookup("X", prod_lookup(&[("PRODUCTION", "false")])).is_err());
     }
 
-    /// B19: the URL must parse as http(s) with a host, in both modes.
+    /// The URL must parse as http(s) with a host, in both modes.
     #[test]
     fn test_keycloak_url_must_be_http_url() {
         for bad in [
@@ -164,7 +164,7 @@ mod tests {
         }
     }
 
-    /// B19: empty realm or client id is a startup error.
+    /// Empty realm or client id is a startup error.
     #[test]
     fn test_empty_realm_or_client_id_rejected() {
         for var in ["X_KEYCLOAK_REALM", "X_KEYCLOAK_CLIENT_ID"] {
@@ -173,7 +173,7 @@ mod tests {
         }
     }
 
-    /// B19: unknown algorithm names are rejected at startup.
+    /// Unknown algorithm names are rejected at startup.
     #[test]
     fn test_unknown_algorithm_rejected() {
         let err = AuthConfig::from_lookup("X", lookup(&[("X_ALLOWED_ALGORITHMS", "RS256,RS265")]))

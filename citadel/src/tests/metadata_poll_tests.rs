@@ -1,4 +1,4 @@
-//! `citadel-job` metadata bail-out decisions (REVIEW.md rev. 2, B4).
+//! `citadel-job` metadata bail-out decisions.
 //! The MongoDB lookup itself is covered by `tests/integration.rs`.
 
 use crate::jobs::metadata_poll::{PollDecision, PollObservation, decide};
@@ -28,7 +28,7 @@ fn test_status_change_cancels() {
     }
 }
 
-/// B4: not found used to cancel every publish. It now warns and continues,
+/// Not found used to cancel every publish. It now warns and continues,
 /// and the warning names the settings to check.
 #[test]
 fn test_not_found_warns_and_continues() {

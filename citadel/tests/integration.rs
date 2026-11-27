@@ -57,7 +57,7 @@ async fn test_db_lifecycle() {
         .expect("Failed to delete job");
 }
 
-/// A fresh database with the callback-nonce indexes, for one B9 test.
+/// A fresh database with the callback-nonce indexes, for one nonce test.
 async fn nonce_db() -> (
     mongodb::Client,
     CitadelConfig,
@@ -77,7 +77,7 @@ async fn nonce_db() -> (
     (client, config, coll)
 }
 
-/// B9: `expires_at` is stored as a BSON date (so the TTL index can delete
+/// `expires_at` is stored as a BSON date (so the TTL index can delete
 /// it), and both indexes exist.
 #[tokio::test]
 async fn test_nonce_dates_are_bson_dates_and_indexes_exist() {
@@ -121,7 +121,7 @@ async fn test_nonce_dates_are_bson_dates_and_indexes_exist() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B9: a live nonce is a replay; an expired one may be used again.
+/// A live nonce is a replay; an expired one may be used again.
 #[tokio::test]
 async fn test_claim_nonce_rejects_live_and_recycles_expired() {
     use citadel::db::{NonceClaim, claim_nonce};
@@ -159,7 +159,7 @@ async fn test_claim_nonce_rejects_live_and_recycles_expired() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B9: concurrent claims of one nonce get exactly one success (the old
+/// Concurrent claims of one nonce get exactly one success (the old
 /// find_one + insert_one let several through).
 #[tokio::test]
 async fn test_concurrent_claims_have_one_winner() {
@@ -183,7 +183,7 @@ async fn test_concurrent_claims_have_one_winner() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B4: the metadata poll finds the inbox by its `ObjectId` and reports its
+/// The metadata poll finds the inbox by its `ObjectId` and reports its
 /// status. (The old query used the id as a string, which never matched a
 /// stored `_id`, so every publish was cancelled.)
 #[tokio::test]

@@ -43,13 +43,12 @@ pub struct JobDB {
     pub timeout_at: Option<DateTime<Utc>>,
     /// When `POST /api/v1/job/{job_id}/cancel` moved the job to `cancelling`;
     /// the poller finishes the cancel `CITADEL_JOB_CANCEL_GRACE_SECS` later
-    /// if the job has not reported (REVIEW.md rev. 2, B11).
+    /// if the job has not reported.
     #[serde(default)]
     pub cancel_requested_at: Option<DateTime<Utc>>,
     /// Set once Barbican needs nothing more for this finished job (it
     /// accepted the final transition, or the inbox already left this job).
-    /// The poller's self-heal step reads only finished jobs without it
-    /// (REVIEW.md rev. 2, B15).
+    /// The poller's self-heal step reads only finished jobs without it.
     #[serde(default)]
     pub barbican_synced_at: Option<DateTime<Utc>>,
 }
@@ -85,7 +84,7 @@ impl JobDB {
 ///
 /// Dates are stored as **BSON dates**, not the RFC 3339 strings plain serde
 /// produces: MongoDB's TTL index on `expires_at` ignores non-date values, so
-/// with strings no nonce was ever removed (REVIEW.md rev. 2, B9). `nonce` has
+/// with strings no nonce was ever removed. `nonce` has
 /// a unique index (`db::NONCE_UNIQUE_INDEX`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackNonceDB {

@@ -73,7 +73,7 @@ responses, `*/start|progress|complete|failure` requests, and the shared
 See [api.md](api.md).
 
 `common::warehouse` holds the `warehouse_path` rules both services apply
-(REVIEW.md rev. 2, B12): `relative_warehouse_path` (the path under the
+: `relative_warehouse_path` (the path under the
 warehouse root; plain segments only, no `.`/`..`, no `.citadel-` (reserved,
 `RESERVED_INFIX`), not empty) and
 `canonical_warehouse_path` (the single stored spelling, `/a/b`). Barbican

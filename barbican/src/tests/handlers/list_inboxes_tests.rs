@@ -1,4 +1,4 @@
-//! Paging rules for `GET /api/v1/inbox` (REVIEW.md rev. 2, B22).
+//! Paging rules for `GET /api/v1/inbox`.
 
 #[cfg(test)]
 mod tests {

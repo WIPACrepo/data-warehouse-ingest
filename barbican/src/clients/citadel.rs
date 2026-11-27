@@ -3,7 +3,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use common::AppError;
 // Wire types shared with Citadel (D-B1.5): a shape mismatch is a compile
-// error, not a runtime parse failure (REVIEW.md B2).
+// error, not a runtime parse failure.
 use common::api::{CreateInboxRequest, CreateStartedResponse, ErrorBody, JobStartedResponse};
 use std::sync::Arc;
 use std::time::Duration;

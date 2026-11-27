@@ -31,7 +31,7 @@ mod tests {
         assert!(state.validator.validate(&token).await.is_err());
     }
 
-    /// B10: Keycloak sends `aud` as a list when a token has several
+    /// Keycloak sends `aud` as a list when a token has several
     /// audiences. A list containing the expected client ID is accepted.
     #[tokio::test]
     async fn test_list_audience_containing_client_id_accepted() {
@@ -44,7 +44,7 @@ mod tests {
         assert!(claims.is_admin("citadel"));
     }
 
-    /// B10: a list without the expected client ID is still rejected.
+    /// A list without the expected client ID is still rejected.
     #[tokio::test]
     async fn test_list_audience_without_client_id_rejected() {
         let kc = start_test_keycloak("test").await;

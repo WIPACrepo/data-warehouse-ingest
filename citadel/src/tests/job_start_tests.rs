@@ -65,7 +65,7 @@ async fn test_run_detached_maps_panic() {
     assert!(matches!(err, AppError::InternalError(_)), "{err:?}");
 }
 
-/// B11: a queued job is stuck once it is STALE_QUEUED_AFTER_SECS old.
+/// A queued job is stuck once it is STALE_QUEUED_AFTER_SECS old.
 #[test]
 fn test_is_stale_queued_threshold() {
     use crate::handlers::job_start::{STALE_QUEUED_AFTER_SECS, is_stale_queued};

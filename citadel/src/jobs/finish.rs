@@ -1,5 +1,4 @@
-//! Finishing a job: one path for every terminal outcome (REVIEW.md rev. 2,
-//! B15).
+//! Finishing a job: one path for every terminal outcome.
 //!
 //! The callback, the poller's missed-callback settling, and the cancel
 //! finaliser all end a job through [`finish_job`]:
@@ -79,12 +78,12 @@ impl Outcome {
     }
 }
 
-/// Error code recorded each time the cluster stops a job's pod (B16).
+/// Error code recorded each time the cluster stops a job's pod.
 pub const INTERRUPTED_CODE: &str = "interrupted";
 /// Code when a job was interrupted more than [`MAX_INTERRUPTIONS`] times.
 pub const TOO_MANY_INTERRUPTIONS_CODE: &str = "too_many_interruptions";
 /// Cluster interruptions a job survives (Kubernetes replaces the pod each
-/// time); the next one ends it as failed (B16). Kubernetes' `Ignore` rule
+/// time); the next one ends it as failed. Kubernetes' `Ignore` rule
 /// has no limit of its own.
 pub const MAX_INTERRUPTIONS: usize = 3;
 
@@ -300,9 +299,9 @@ async fn forward_terminal_transition_with(
 }
 
 /// Record that Barbican needs nothing more for this job, so the self-heal
-/// step stops reading it (B15).
+/// step stops reading it.
 pub async fn mark_barbican_synced(state: &AppState, job_id: &str) {
-    // Only sets a marker field; cannot undo another write (B14).
+    // Only sets a marker field; cannot undo another write.
     if let Err(e) = jobs_collection(&state.db_client, &state.config)
         .update_one(
             doc! { "job_id": job_id },
@@ -318,8 +317,8 @@ pub async fn mark_barbican_synced(state: &AppState, job_id: &str) {
 }
 
 /// Whether the shared storage shows that `job` succeeded, for when the
-/// executor no longer knows the job (B15). Citadel mounts the same storage
-/// as the job pods at the same paths (B5).
+/// executor no longer knows the job. Citadel mounts the same storage
+/// as the job pods at the same paths.
 ///
 /// - **Publish**: the destination `{protected}/{warehouse_path}` exists.
 ///   With `atomic_transfer` (the default) it appears only at commit (rename
@@ -357,7 +356,7 @@ async fn dir_missing_or_empty(path: &std::path::Path) -> bool {
 
 /// Push an error onto a job's `errors` array (used for notification failures).
 ///
-/// Deliberately **not** version-checked (REVIEW.md rev. 2, B14): it only
+/// Deliberately **not** version-checked: it only
 /// appends to `errors`, which cannot undo another writer's change, and no
 /// job write replaces the whole document any more, so nothing erases the
 /// entry. Bumping `version` here would only make concurrent versioned
@@ -514,8 +513,7 @@ pub(crate) fn status_str(status: &JobStatus) -> &'static str {
     }
 }
 
-/// Error code on a cancelled job and on the Barbican `*_failure` it causes
-/// (REVIEW.md rev. 2, B11).
+/// Error code on a cancelled job and on the Barbican `*_failure` it causes.
 pub const CANCELLED_CODE: &str = "cancelled";
 
 /// Barbican `*_failure` code and message for a terminal job status, per

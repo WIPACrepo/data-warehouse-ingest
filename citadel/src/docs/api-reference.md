@@ -210,7 +210,7 @@ Authorization: Bearer <jwt_token>
 - `id` — the MongoDB `ObjectId` of the inbox
 
 **Behavior:**
-1. Checks the inbox exists in the shared MongoDB (`404` otherwise). It does **not** require an `inbox_path`: an inbox whose create failed has none and must still be deletable (B17). Whether the inbox may be deleted is decided by Barbican's `delete/start` (`ready|failed` only)
+1. Checks the inbox exists in the shared MongoDB (`404` otherwise). It does **not** require an `inbox_path`: an inbox whose create failed has none and must still be deletable. Whether the inbox may be deleted is decided by Barbican's `delete/start` (`ready|failed` only)
 2. The job removes `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`; a directory that does not exist counts as deleted (so a create that failed before or after making the directory are both handled)
 3. Creates a `DeleteInbox` job record in MongoDB (status `queued`)
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_DELETE_RATE_LIMIT`
@@ -272,9 +272,9 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out` (it used to come out as `timedout`; B24).
+`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out` (it used to come out as `timedout`).
 
-`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report. (It was never stored before B24.)
+`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report. (Earlier versions never stored it.)
 
 **Errors:**
 - `404` — job not found
@@ -393,14 +393,14 @@ X-Callback-Secret: <shared-secret>
 `timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards. An unsuccessful run may carry `result.error: {"code": "...", "message": "..."}`, e.g. `{"code": "hard_link", "message": "... has 2 hard links"}` from the take-over step (architecture decision 23).
 
 **Behavior:**
-1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (B8; Citadel does not start without one).
+1. **Callback secret validation** (worker path only; steps 1–3 are skipped for admin callers): `X-Callback-Secret` must match the secret using a **constant-time comparison**; missing/mismatch → `401 invalid_callback_secret`. No secret loaded → `503` (Citadel does not start without one).
 2. **Timestamp validation**: `age < 300 s` (`NONCE_TTL_SECS`) and no more than 60 s in the future (`TIMESTAMP_SKEW_SECS`). `citadel-job` stamps a fresh timestamp + UUID nonce on **every** send attempt (including retries), so long-running jobs are not rejected
-3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows (B9)
-4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed` (B11)
+3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows
+4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed`
 5. On `completed` + `success`: sets `Completed`, records `JobResult` (with `cleanup_complete: false`, also an error entry `inbox_cleanup_incomplete` naming the inbox directory; the job stays `completed`); the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError` with `result.error`'s code and message when present (otherwise `job_execution_failed`). Codes Barbican should show the user (`too_many_interruptions` and the take-over codes `foreign_owner`, `hard_link`, `special_file`, `inbox_not_a_directory`, `ownership_failed`, `ownership_not_taken`) are also sent as the inbox's `*_failure` code instead of `publish_failed`/`delete_failed`
 7. On `timed_out`: sets `TimedOut`
-8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions` (B16)
+8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions`
 9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
 
 **Response (200 OK):**

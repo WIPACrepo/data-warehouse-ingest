@@ -1,4 +1,4 @@
-//! `warehouse_path` rules (REVIEW.md rev. 2, B12).
+//! `warehouse_path` rules.
 
 use crate::warehouse::{canonical_warehouse_path, relative_warehouse_path};
 use std::path::PathBuf;
@@ -54,7 +54,7 @@ fn test_dots_inside_names_are_fine() {
     );
 }
 
-/// B16: `.citadel-` is reserved for Citadel's temp dirs and commit markers.
+/// `.citadel-` is reserved for Citadel's temp dirs and commit markers.
 #[test]
 fn test_rejects_reserved_infix() {
     for raw in ["/exp/run1.citadel-commit", "/a.citadel-transfer-1-2/b"] {

@@ -107,12 +107,12 @@ Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers
 3. Quota check: `count_documents` over `[queued, running, cancelling]` jobs of the same type; at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` (10) / `CITADEL_QUEUE_DELETE_RATE_LIMIT` (20) → roll back the JobDB and return `429 Too Many Requests` (D8)
 4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens, D-B1.1). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
 5. `app_state.executor.submit(&job)` returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures))
-6. `record_running`: `Queued → Running` + `executor.executor_id`, only if the job is still as inserted (`{job_id, version, status: queued}`), with `$inc version`. If a fast job's callback (or a cancel) already moved it on, its status is kept and only a missing executor id is filled in (B14; this used to be a whole-document `replace_one` that could put a `completed` job back to `running`)
-7. A failure in step 6 is only logged; the request still returns `202` because the job is already running (a job left `queued` is cancelled by the poller after 5 minutes, B11)
+6. `record_running`: `Queued → Running` + `executor.executor_id`, only if the job is still as inserted (`{job_id, version, status: queued}`), with `$inc version`. If a fast job's callback (or a cancel) already moved it on, its status is kept and only a missing executor id is filled in (this used to be a whole-document `replace_one` that could put a `completed` job back to `running`)
+7. A failure in step 6 is only logged; the request still returns `202` because the job is already running (a job left `queued` is cancelled by the poller after 5 minutes)
 
 > **Note**: Queue admission is enforced by a **MongoDB-backed in-flight count** (no semaphore): the `JobQueue`/`JobProcessor` modules were removed (they had no callers). The counter is the source of truth for both submit paths.
 
-### Job writes and their guards (B14)
+### Job writes and their guards
 
 Every write to a job document, and what stops it from undoing a concurrent write:
 
@@ -150,7 +150,7 @@ Where: [`handlers/job_callback.rs`](../handlers/job_callback.rs).
   - **Security failure**: external symlink rejected, integrity scan failure, insufficient disk space, warehouse path outside the protected base — fail before or during copy
   - In all failure cases the warehouse is left clean (atomic rollback) and the **inbox is untouched**; sub-threshold errors do *not* fail the job but are reported in the transfer result
 
-### Running → Completed | Failed without a callback (B15)
+### Running → Completed | Failed without a callback
 
 Where: [`polling/job_status.rs`](../polling/job_status.rs) `settle_finished_jobs`; the outcome is recorded through [`jobs/finish.rs`](../jobs/finish.rs) `finish_job`, the same path as the callback (version-checked write, metrics, catalog/LTA for a completed publish, Barbican transition).
 
@@ -163,17 +163,17 @@ Each tick, for every `running` job the poller asks the executor (`ExecutorJobSta
 | `Failed` | `Failed` | `job_failed_no_callback` |
 | `NotFound` (K8s removed the Job after its 1 h TTL, or Citadel restarted with the mock executor) | from storage: committed → `Completed`, otherwise `Failed` | `job_lost` |
 
-**Storage evidence** (`storage_shows_success`; Citadel mounts the same storage as the job pods, B5):
+**Storage evidence** (`storage_shows_success`; Citadel mounts the same storage as the job pods):
 - publish: `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}` exists. With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
 - delete: the inbox directory is gone.
 
-Before B15 every finished job without a callback was marked `Failed`, and Kubernetes reported a missing Job as `Completed`, so a committed publish whose callback was lost ended with `publish_failure`.
+Previously, every finished job without a callback was marked `Failed`, and Kubernetes reported a missing Job as `Completed`, so a committed publish whose callback was lost ended with `publish_failure`.
 
-### Barbican self-heal (`barbican_synced_at`, B15)
+### Barbican self-heal (`barbican_synced_at`)
 
 A finished job is marked `barbican_synced_at` once Barbican needs nothing more for it: it accepted the final transition, definitely rejected it (404/409/422), or the inbox is no longer in progress under this job. The self-heal step reads only finished jobs **without** that marker (index `status_barbican_synced_at`) and re-sends the matching transition; transport errors, 5xx and an open breaker are retried next tick. It used to re-read every finished job on every tick.
 
-### Running → Running: interrupted by the cluster (B16)
+### Running → Running: interrupted by the cluster
 
 Kubernetes replaces a pod the cluster stopped (`podFailurePolicy`: `Ignore` on the `DisruptionTarget` condition; drains, evictions, preemption, node loss), and never a pod that failed (`backoffLimit: 0`, `FailJob` on a non-zero exit). The stopped pod gets SIGTERM and reports `interrupted`:
 
@@ -190,19 +190,19 @@ Kubernetes replaces a pod the cluster stopped (`podFailurePolicy`: `Ignore` on t
 Where: [`handlers/cancel_job.rs`](../handlers/cancel_job.rs), the callback
 ([`handlers/job_callback.rs`](../handlers/job_callback.rs)) and the poller
 ([`polling/job_status.rs`](../polling/job_status.rs) `finalize_cancelling_jobs`).
-REVIEW.md rev. 2, B11; [architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome).
+See [architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome).
 
 1. A `running` job can be cancelled, and so can a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s: its start sequence never finished). A fresh `queued` job → `409`, retry. The poller also cancels stale `queued` jobs by itself (`cancel_stale_queued_jobs`, error code `stale_queued`), instead of waiting for the 24 h timeout
 2. `Cancelling` + `cancel_requested_at`, version-checked; the executor is asked to stop the job (K8s Job and pods deleted; mock SIGTERM). Response `202`
 3. `citadel-job` gets SIGTERM, stops its transfer, and reports:
    - `cancelled` → job `Cancelled`, Barbican `*_failure` code `cancelled` (inbox `failed`, can then be deleted)
    - `completed` (it had committed first) → job `Completed`, `*_complete` as usual
-4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick) and reads the outcome from storage (B15): committed → `Completed` + `*_complete`; otherwise `Cancelled` + `*_failure(cancelled)`
+4. No callback after `CITADEL_JOB_CANCEL_GRACE_SECS` → the poller stops the job again (if that fails, it retries next tick) and reads the outcome from storage: committed → `Completed` + `*_complete`; otherwise `Cancelled` + `*_failure(cancelled)`
 5. An `interrupted` callback for a job that was **not** `cancelling` means the cluster stopped the pod; it is not final (see [Interrupted by the cluster](#running--running-interrupted-by-the-cluster-b16))
 
 `Cancelling` jobs keep counting toward the queue limit until they end, because the work may still be running.
 
-A pod killed hard after committing but before reporting now ends `Completed`: the poller sees the committed destination (B15).
+A pod killed hard after committing but before reporting now ends `Completed`: the poller sees the committed destination.
 
 ---
 
@@ -282,7 +282,7 @@ failure cause — only the underlying errors are.
 
 [`handlers/compensate.rs`](../handlers/compensate.rs) undoes a `*/start` transition when the operation cannot proceed:
 
-- **Publish / delete**: if `executor.submit()` fails, Citadel calls Barbican `publish_failure` / `delete_failure` with `executor_error` (inbox → `Failed`) **and** sets the job document to `failed` with an error entry, so it no longer counts toward the in-flight quota. The same happens with `barbican_error` when `*_start` fails ambiguously (it may have committed; REVIEW.md B7).
+- **Publish / delete**: if `executor.submit()` fails, Citadel calls Barbican `publish_failure` / `delete_failure` with `executor_error` (inbox → `Failed`) **and** sets the job document to `failed` with an error entry, so it no longer counts toward the in-flight quota. The same happens with `barbican_error` when `*_start` fails ambiguously (it may have committed).
 - **Create**: if the directory cannot be created (`storage_error`), `create_complete` fails, or `create_start` fails ambiguously (`barbican_error`), Citadel calls `create_failure` (inbox → `Failed`). The directory is kept; creation is idempotent, so a retry reuses it.
 - Compensation is **best-effort**: its own failures are logged, never raised, and the handler returns the original error.
 - It never runs once the job may be running: after a successful `submit`, a failure to record the executor info is only logged (the callback and the job-status poller reconcile the job).
@@ -290,9 +290,9 @@ failure cause — only the underlying errors are.
 ### Barbican Coordination Failures
 
 - Every `InboxTransitioner` call retries **retryable** failures (transport, timeout, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` retries (default 2), backoff doubling from `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS`, capped at 30 s
-- A **rejection** (404, 409, 422, other 4xx) fails immediately (no retry, not counted toward the breaker; REVIEW.md B6)
+- A **rejection** (404, 409, 422, other 4xx) fails immediately (no retry, not counted toward the breaker)
 - After `RETRY_MAX` consecutive failed calls the client's circuit breaker opens and calls fail fast with `503 service_unavailable` for 30 s (see [Barbican Integration](barbican-integration.md#circuit-breaker))
-- The `jobs` record is inserted before the Barbican `publish_start`/`delete_start` call. If that call is **definitely rejected** (404/409/422, or never sent), the job row is deleted (`rollback_job`, the same path as a quota rejection) and the error returned: the inbox never left its state, so no `*_failure` is sent. If it fails **ambiguously**, the job is kept, marked `failed`, and `*_failure` is sent (B7). Both paths are tested in `citadel/tests/compensation.rs`
+- The `jobs` record is inserted before the Barbican `publish_start`/`delete_start` call. If that call is **definitely rejected** (404/409/422, or never sent), the job row is deleted (`rollback_job`, the same path as a quota rejection) and the error returned: the inbox never left its state, so no `*_failure` is sent. If it fails **ambiguously**, the job is kept, marked `failed`, and `*_failure` is sent. Both paths are tested in `citadel/tests/compensation.rs`
 
 ### Callback Handling
 

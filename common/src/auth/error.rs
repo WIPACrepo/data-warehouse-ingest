@@ -66,8 +66,7 @@ impl AuthError {
     /// fetched or parsed, or a key Keycloak published cannot be used), so the
     /// caller cannot fix it with a different token: `503`. Everything else
     /// is a problem with the token: `401`. The middleware and
-    /// `From<AuthError> for StatusCode` both use this (REVIEW.md rev. 2, B23:
-    /// they used to disagree on key errors).
+    /// `From<AuthError> for StatusCode` both use this (they used to disagree on key errors).
     pub fn is_server_side(&self) -> bool {
         axum::http::StatusCode::from(self) == axum::http::StatusCode::SERVICE_UNAVAILABLE
     }

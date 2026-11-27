@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{error, info, warn};
 
-/// Load the callback secret Citadel needs to start (REVIEW.md rev. 2, B8).
+/// Load the callback secret Citadel needs to start.
 ///
 /// Errors when the file is missing, unreadable or blank. Citadel must not
 /// start without one: with no secret, `citadel-job` callbacks could not be

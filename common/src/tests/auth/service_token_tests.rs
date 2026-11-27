@@ -197,7 +197,7 @@ mod provider_tests {
     }
 }
 
-/// B25: refreshing the service token does not block callers while the
+/// Refreshing the service token does not block callers while the
 /// cached token is still valid.
 #[cfg(test)]
 mod refresh_tests {

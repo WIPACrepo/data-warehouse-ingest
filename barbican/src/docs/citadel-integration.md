@@ -113,7 +113,7 @@ service** (`barbican/src/clients/citadel.rs`). Barbican's own `create/start`,
 All request and response bodies are the shared wire types in `common::api`
 (D-B1.5), so Barbican and Citadel cannot disagree about their shape. (They
 did: Barbican expected `{job_id, message}`, which Citadel never sent, so
-every successful trigger was treated as a failure — REVIEW.md B2.)
+every successful trigger was treated as a failure.)
 
 ### Who Changes the Inbox State (D-B1.1)
 
@@ -125,7 +125,7 @@ the trigger.
 Previously Barbican moved the inbox to `publishing`/`deleting` *before*
 triggering Citadel. Citadel's `*/start` then found the inbox in the wrong
 state and got 422, so every publish and delete started through Barbican
-failed (REVIEW.md B1).
+failed.
 
 **Rejected alternative:** let `*/start` also accept `publishing`/`deleting`
 when no job is recorded. This was rejected because:
@@ -425,7 +425,7 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
   `CI_TESTING` is set). See
   [Configuration → Citadel service token](configuration.md#citadel-service-token).
 
-> **Changed (REVIEW.md rev. 2, B3):** these 12 action endpoints used to
+> **Changed:** these 12 action endpoints used to
 > accept any valid Bearer token (D9), so any Barbican user could fabricate
 > inbox state. They now require the `citadel` role
 > ([architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes)).
@@ -514,13 +514,13 @@ currently sends:
 | Code | Endpoint(s) | When |
 |------|-------------|------|
 | `storage_error` | `create/failure` | The inbox directory could not be created |
-| `barbican_error` | `create/failure`, `publish/failure`, `delete/failure` | Barbican did not answer `create/complete`, or `*/start` failed ambiguously (it may have committed; REVIEW.md B7) |
+| `barbican_error` | `create/failure`, `publish/failure`, `delete/failure` | Barbican did not answer `create/complete`, or `*/start` failed ambiguously (it may have committed) |
 | `executor_error` | `publish/failure`, `delete/failure` | The job could not be submitted to the executor |
 | `publish_failed` | `publish/failure` | The publish job reported failure, or the poller found it terminated without a callback |
 | `delete_failed` | `delete/failure` | Same, for delete jobs |
 | `publish_timed_out`, `delete_timed_out` | `publish/failure`, `delete/failure` | The job exceeded `CITADEL_JOB_MAX_DURATION_SECS` |
-| `cancelled` | `publish/failure`, `delete/failure` | An admin cancelled the job (Citadel `POST /api/v1/job/{job_id}/cancel`, B11) |
-| `too_many_interruptions` | `publish/failure`, `delete/failure` | The cluster stopped the job's pod more than 3 times (drains, evictions, preemption); each earlier stop was rerun automatically (B16) |
+| `cancelled` | `publish/failure`, `delete/failure` | An admin cancelled the job (Citadel `POST /api/v1/job/{job_id}/cancel`) |
+| `too_many_interruptions` | `publish/failure`, `delete/failure` | The cluster stopped the job's pod more than 3 times (drains, evictions, preemption); each earlier stop was rerun automatically |
 
 Barbican itself writes `citadel_trigger_failed` (D2 fallback, no endpoint
 call) when its **create** trigger to Citadel fails. A failed publish or delete

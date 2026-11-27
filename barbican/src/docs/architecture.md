@@ -350,15 +350,14 @@ can build a `Config` without being affected by the process environment.
 **Rationale**:
 - Barbican used to set `publishing`/`deleting` before triggering Citadel,
   whose `*/start` then required `ready` and returned 422: every publish and
-  delete started through Barbican failed (REVIEW.md B1). One owner per state
+  delete started through Barbican failed. One owner per state
   change removes the conflict, and matches create, where the inbox already
   waited in `active` for Citadel's `create/start`.
 - With a synchronous trigger, a full Citadel queue (429) or a refusal
   reaches the user, and the inbox stays as it was. Under fire-and-forget the
   user got 202 and the inbox was then marked `failed`, which for publish is
   permanent.
-- Idempotent `*/start` lets Citadel safely resend after a timeout (REVIEW.md
-  B7).
+- Idempotent `*/start` lets Citadel safely resend after a timeout.
 
 **Rejected alternative**: let `*/start` also accept `publishing`/`deleting`
 while no job is recorded. Two writers for one state change, a temporary 429
@@ -377,7 +376,7 @@ the triggers and the `*/{start,progress,complete,failure}` actions, and the
 
 **Rationale**: Each service used to define its own copy. Barbican's copy of
 Citadel's trigger response (`{job_id, message}`) matched nothing Citadel
-sent, so every successful trigger failed to parse (REVIEW.md B2), and a stub
+sent, so every successful trigger failed to parse, and a stub
 in the unit tests hid it. A shared type makes such a mismatch a compile
 error; contract tests in `common` pin the JSON format. See
 [common: API wire types](../../../common/src/docs/api.md).
@@ -396,7 +395,7 @@ shared `common::auth_middleware` now fails closed: an empty role list admits
 **Rationale**: Keycloak puts `barbican` in `aud` for every user with any
 Barbican role, and the internal routes share the public listener. Under D9 an
 ordinary `read` user could call `publish/complete` and fabricate inbox state
-(REVIEW.md rev. 2, B3). A role reuses the existing middleware and needs no
+. A role reuses the existing middleware and needs no
 deployment change.
 
 **Rejected alternative**: a separate, cluster-internal listener. It would
@@ -406,7 +405,7 @@ is misconfigured. It can still be added later as defence in depth.
 **Not covered**: `admin` users can still call these routes directly, by
 design (operator repair). Keycloak role assignment is the trust boundary:
 granting `citadel` to anything other than Citadel's service account reopens
-B3.
+the internal routes to it.
 
 ### 13. Inbox Ownership (DESIGN_GOALS F11)
 

@@ -10,7 +10,7 @@ pub struct Claims {
     pub iss: String,
     /// Audiences. Keycloak sends a single string for one audience and a
     /// list for several (e.g. `["barbican", "account"]`); both are accepted
-    /// (REVIEW.md rev. 2, B10). The validator has already checked that the
+    ///. The validator has already checked that the
     /// expected client ID is among them.
     #[serde(deserialize_with = "one_or_many")]
     pub aud: Vec<String>,

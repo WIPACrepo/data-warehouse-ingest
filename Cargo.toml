@@ -21,7 +21,7 @@ futures = "0.3"
 futures-util = "0.3"
 base64 = "0.22"
 # Same bson 2.x that mongodb uses; `chrono-0_4` enables serde helpers that
-# store chrono dates as BSON dates (needed for TTL indexes, REVIEW.md B9).
+# store chrono dates as BSON dates (needed for TTL indexes).
 bson = { version = "2.15", features = ["chrono-0_4"] }
 hex = "0.4"
 jsonwebtoken = "9.3"

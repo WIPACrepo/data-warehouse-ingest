@@ -1,5 +1,4 @@
-//! Integration test (MongoDB): an inbox whose create failed can be deleted
-//! (REVIEW.md rev. 2, B17).
+//! Integration test (MongoDB): an inbox whose create failed can be deleted.
 //!
 //! Run with: `cargo test -p citadel --test delete --features integration-tests`
 

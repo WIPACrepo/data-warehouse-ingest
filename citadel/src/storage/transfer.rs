@@ -55,8 +55,7 @@ pub enum TransferError {
 
     /// The file at a source path is no longer the one the scan approved: it
     /// was replaced (e.g. by a symlink to a file outside the inbox) between
-    /// the scan and the copy. Always fails the transfer (REVIEW.md rev. 2,
-    /// B20).
+    /// the scan and the copy. Always fails the transfer.
     #[error("Source changed during transfer: {0} is no longer the file that was checked")]
     SourceChangedDuringTransfer(PathBuf),
 
@@ -160,7 +159,7 @@ pub enum SecurityEventType {
     MaxSymlinkReferencesExceeded,
     MaxTotalFilesExceeded,
     MaxTotalSymlinksExceeded,
-    /// A source was replaced between the scan and the copy (B20).
+    /// A source was replaced between the scan and the copy.
     SourceChangedDuringTransfer,
 }
 
@@ -519,7 +518,7 @@ async fn emit_error(
     None
 }
 
-/// A file the scan approved for copying (REVIEW.md rev. 2, B20).
+/// A file the scan approved for copying.
 #[derive(Debug, Clone)]
 pub(crate) struct CopySource {
     /// Path in the inbox (a symlink path when `follow_symlinks`).
@@ -594,7 +593,7 @@ pub(crate) async fn copy_file_worker(
         ));
     }
 
-    // Open the source and prove it is the file the scan approved (B20).
+    // Open the source and prove it is the file the scan approved.
     let mut source_file = match open_verified_source(&source).await {
         Ok(f) => f,
         Err(e @ TransferError::SourceChangedDuringTransfer(_)) => {
@@ -1217,7 +1216,7 @@ async fn pre_transfer_integrity_scan(
 /// Infix reserved for Citadel's own entries next to a warehouse
 /// destination (temporary transfer directories and the commit marker).
 /// `common::warehouse` rejects warehouse paths containing it, so these
-/// names can only belong to the destination they sit next to (B16).
+/// names can only belong to the destination they sit next to.
 pub const RESERVED_INFIX: &str = common::warehouse::RESERVED_INFIX;
 
 fn leaf_name(warehouse_path: &Path) -> String {
@@ -1260,7 +1259,7 @@ pub(crate) fn temp_transfer_dir_name(warehouse_path: &Path) -> PathBuf {
 ///
 /// Written just before the commit rename and removed after the inbox
 /// cleanup, so a rerun of an interrupted job knows where the previous run
-/// stopped (B16): marker + destination = committed, cleanup unfinished;
+/// stopped: marker + destination = committed, cleanup unfinished;
 /// marker without destination = stopped before the rename.
 pub(crate) fn commit_marker_path(warehouse_path: &Path) -> PathBuf {
     sibling(
@@ -1334,8 +1333,7 @@ async fn tally_tree(dir: &Path) -> Result<(Vec<FileInfo>, u64)> {
     Ok((files, total))
 }
 
-/// Pick up after a run of this transfer that was interrupted (atomic mode,
-/// REVIEW.md rev. 2, B16). Kubernetes reruns a job whose pod the cluster
+/// Pick up after a run of this transfer that was interrupted (atomic mode). Kubernetes reruns a job whose pod the cluster
 /// stopped (drain, eviction, preemption), so a run must handle what the
 /// previous one left:
 ///
@@ -1540,7 +1538,7 @@ pub async fn transfer_files_with_metrics(
             }
         };
 
-    // Step 1b: Continue from an interrupted run of this transfer (B16).
+    // Step 1b: Continue from an interrupted run of this transfer.
     if config.inbox.atomic_transfer
         && let Some(result) = resume_interrupted_commit(inbox_path, &warehouse_canonical).await?
     {
@@ -1895,8 +1893,8 @@ pub async fn transfer_files_with_metrics(
 
     // Step 8: Commit atomic transfer. The commit marker is written first,
     // so a rerun after an interruption between here and the end of step 9
-    // can tell whether the rename happened (B16). A failed commit removes
-    // its temporary directory and marker (B20).
+    // can tell whether the rename happened. A failed commit removes
+    // its temporary directory and marker.
     let marker = temp_dir
         .as_ref()
         .map(|_| commit_marker_path(&warehouse_canonical));

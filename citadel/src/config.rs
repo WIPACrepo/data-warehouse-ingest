@@ -125,7 +125,7 @@ pub struct CitadelConfig {
     pub mongodb_database: String,
     /// Shared inbox collection (`CITADEL_MONGODB_INBOX_COLLECTION`, default
     /// `inboxes`). Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`;
-    /// also passed to `citadel-job` for its metadata poll (REVIEW.md B4).
+    /// also passed to `citadel-job` for its metadata poll.
     pub mongodb_inbox_collection: String,
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
@@ -137,7 +137,7 @@ pub struct CitadelConfig {
     pub kube_config_path: Option<PathBuf>,
     pub kube_namespace: String,
     /// PVC (in `kube_namespace`) holding the inbox tree; job pods mount it at
-    /// `inbox_base_path` (`CITADEL_KUBE_INBOX_PVC`, REVIEW.md rev. 2 B5).
+    /// `inbox_base_path` (`CITADEL_KUBE_INBOX_PVC`).
     /// Required with the Kubernetes executor.
     pub kube_inbox_pvc: Option<String>,
     /// PVC (in `kube_namespace`) holding the protected warehouse; job pods
@@ -147,12 +147,12 @@ pub struct CitadelConfig {
     /// Kubernetes Secret (in `kube_namespace`) holding the callback secret;
     /// job pods mount it at `/etc/citadel/secrets` and read the
     /// `callback-secret` key (`CITADEL_KUBE_CALLBACK_SECRET`, default
-    /// `citadel-callback-secret`, REVIEW.md rev. 2 B8).
+    /// `citadel-callback-secret`).
     pub kube_callback_secret: String,
     /// Base URL job pods use to reach Citadel's job routes, e.g.
     /// `http://citadel.data-warehouse.svc.cluster.local:8081`
     /// (`CITADEL_KUBE_CALLBACK_BASE_URL`). Required with the Kubernetes
-    /// executor; it replaced a hard-coded `citadel.citadel.svc` host (B19).
+    /// executor; it replaced a hard-coded `citadel.citadel.svc` host.
     pub kube_callback_base_url: Option<String>,
     pub job_image: String,
     pub job_binary: String,
@@ -194,7 +194,7 @@ pub struct CitadelConfig {
     /// Consecutive failed Barbican calls (each after its retries) that open
     /// the circuit breaker (`CITADEL_BARBICAN_BREAKER_THRESHOLD`, default 5).
     /// It used to be `barbican_api_retry_max`, so lowering retries for the
-    /// timeout budget also made the breaker trip after 2 failures (B25).
+    /// timeout budget also made the breaker trip after 2 failures.
     pub barbican_breaker_threshold: u32,
     /// Request timeout for Citadel's HTTP routes
     /// (`CITADEL_REQUEST_TIMEOUT_SECS`, default 25). Must exceed the worst
@@ -209,7 +209,7 @@ pub struct CitadelConfig {
     pub job_status_poll_interval_secs: u64,
     /// Service-side: how long a `cancelling` job may wait for its own
     /// callback before the poller marks it `cancelled` and tells Barbican
-    /// (`CITADEL_JOB_CANCEL_GRACE_SECS`, default 60, REVIEW.md rev. 2 B11).
+    /// (`CITADEL_JOB_CANCEL_GRACE_SECS`, default 60).
     /// Kubernetes gives a pod 30 s after SIGTERM; the rest is callback time.
     pub job_cancel_grace_secs: u64,
     pub progress_update_interval_secs: u64,
@@ -357,13 +357,13 @@ impl CitadelConfig {
             })?;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_PARALLELISM") {
-            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Zero is rejected here as in `citadel-job`; it used to pass
             // Citadel and then fail every job at startup.
             config.transfer_parallelism =
                 parse_positive_secs("CITADEL_TRANSFER_PARALLELISM", &val)? as usize;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_CHUNK_SIZE_MB") {
-            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Zero is rejected here as in `citadel-job`; it used to pass
             // Citadel and then fail every job at startup.
             config.transfer_chunk_size_mb =
                 parse_positive_secs("CITADEL_TRANSFER_CHUNK_SIZE_MB", &val)? as usize;
@@ -387,7 +387,7 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_URL") {
             config.barbican_api_url = val;
         }
-        // A typo used to surface only as failed Barbican calls (B19).
+        // A typo used to surface only as failed Barbican calls.
         if !common::config::is_http_url(&config.barbican_api_url) {
             return Err(ConfigError::InvalidValue(
                 "CITADEL_BARBICAN_API_URL".to_string(),
@@ -429,7 +429,7 @@ impl CitadelConfig {
                 parse_positive_secs("CITADEL_JOB_CANCEL_GRACE_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS") {
-            // Zero is rejected here as in `citadel-job` (B19); it used to pass
+            // Zero is rejected here as in `citadel-job`; it used to pass
             // Citadel and then fail every job at startup.
             config.progress_update_interval_secs =
                 parse_positive_secs("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS", &val)?;
@@ -583,7 +583,7 @@ impl CitadelConfig {
     }
 
     /// With the Kubernetes executor, job pods mount the shared storage at
-    /// Citadel's own base paths (REVIEW.md rev. 2, B5), so both PVC names are
+    /// Citadel's own base paths, so both PVC names are
     /// required and both base paths must be absolute (a pod mount path cannot
     /// be relative). Called by the service at startup (not by `from_env`,
     /// which job pods also use), so a mistake fails the deploy, not the
@@ -618,7 +618,7 @@ impl CitadelConfig {
                 ));
             }
         }
-        // Kubernetes reruns pods the cluster stopped (B16); only the atomic
+        // Kubernetes reruns pods the cluster stopped; only the atomic
         // transfer (temp dir + commit marker + rename) is safe to rerun.
         if !self.inbox.atomic_transfer {
             return Err(ConfigError::InvalidValue(
@@ -780,7 +780,7 @@ pub(crate) fn parse_inbox_collection(val: &str) -> Result<String, ConfigError> {
 }
 
 /// Parse `CITADEL_JOB_EXECUTOR`: `kubernetes` or `mock` (any case). Anything
-/// else used to mean Kubernetes silently (B19).
+/// else used to mean Kubernetes silently.
 pub(crate) fn parse_job_executor(val: &str) -> Result<JobExecutorType, ConfigError> {
     match val.trim().to_ascii_lowercase().as_str() {
         "kubernetes" => Ok(JobExecutorType::Kubernetes),

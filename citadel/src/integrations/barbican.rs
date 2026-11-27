@@ -115,7 +115,7 @@ pub struct BarbicanClient {
     metrics: Option<Arc<crate::metrics::CitadelMetrics>>,
     /// Circuit-breaker state (P4.4): `0 = closed`, `1 = open`. After the
     /// cooldown an open breaker is half-open: a single test call is let
-    /// through (`probe_in_flight`), the rest still fail fast (B25).
+    /// through (`probe_in_flight`), the rest still fail fast.
     breaker_open: std::sync::atomic::AtomicU8,
     /// A half-open test call is running.
     probe_in_flight: std::sync::atomic::AtomicBool,
@@ -396,7 +396,7 @@ impl InboxTransitioner for BarbicanClient {
 }
 
 // ---------------------------------------------------------------------------
-// Error classification (REVIEW.md B6)
+// Error classification
 // ---------------------------------------------------------------------------
 
 /// How `post_action` must treat a failed POST.
@@ -515,7 +515,7 @@ impl BarbicanClient {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// May a call go to Barbican now? (REVIEW.md rev. 2, B25)
+    /// May a call go to Barbican now?
     ///
     /// - closed → yes;
     /// - open, within the cooldown → no;
@@ -585,7 +585,7 @@ impl BarbicanClient {
                 .breaker_failures
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
-            // Its own threshold, no longer `barbican_api_retry_max` (B25).
+            // Its own threshold, no longer `barbican_api_retry_max`.
             if failures >= self.config.barbican_breaker_threshold.max(1) {
                 self.trip_breaker();
             }
@@ -595,7 +595,7 @@ impl BarbicanClient {
 
     /// Record a definite rejection (Barbican answered with a 4xx): meter it
     /// only. It says nothing about Barbican's health, so it must not count
-    /// toward the breaker (REVIEW.md B6).
+    /// toward the breaker.
     fn record_rejection(&self, label: &str, err: &AppError) {
         if let Some(m) = self.metrics.as_ref() {
             m.barbican_api_errors_total.inc();
@@ -1062,7 +1062,7 @@ mod breaker_tests {
             Some(std::time::Instant::now() - std::time::Duration::from_secs(secs_ago));
     }
 
-    /// B25: after the cooldown exactly one caller is admitted as the test
+    /// After the cooldown exactly one caller is admitted as the test
     /// call; it used to be every caller.
     #[test]
     fn test_half_open_admits_a_single_test_call() {

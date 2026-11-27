@@ -93,7 +93,7 @@ pub async fn compensate(
 }
 
 /// Set the job document to `failed` with an error entry (best-effort).
-/// Mark the job `failed` (REVIEW.md rev. 2, B14): only while it is still
+/// Mark the job `failed`: only while it is still
 /// `queued`/`running`, so a final state is never overwritten, and with
 /// `$inc version` so a writer holding the old version cannot overwrite
 /// `failed` afterwards.

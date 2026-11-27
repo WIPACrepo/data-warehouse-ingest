@@ -36,7 +36,7 @@ pub fn from_env() -> Result<Self, ConfigError> {
 }
 ```
 
-> **Note**: `CitadelConfig::from_env` holds only non-auth settings. A malformed value is a startup error naming the variable: non-numeric numbers, `0` for `CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`, `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`, `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`, `CITADEL_JOB_CANCEL_GRACE_SECS` (the job pod rejects 0 too), a `CITADEL_JOB_EXECUTOR` other than `kubernetes`/`mock`, and a `CITADEL_BARBICAN_API_URL` that is not an `http(s)` URL (B19). Authentication settings are parsed separately by `common::AuthConfig::from_env_prefixed("CITADEL")` in `main.rs` (decision D10) — see [Keycloak Authentication](#keycloak-authentication).
+> **Note**: `CitadelConfig::from_env` holds only non-auth settings. A malformed value is a startup error naming the variable: non-numeric numbers, `0` for `CITADEL_TRANSFER_PARALLELISM`, `CITADEL_TRANSFER_CHUNK_SIZE_MB`, `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`, `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS`, `CITADEL_JOB_CANCEL_GRACE_SECS` (the job pod rejects 0 too), a `CITADEL_JOB_EXECUTOR` other than `kubernetes`/`mock`, and a `CITADEL_BARBICAN_API_URL` that is not an `http(s)` URL. Authentication settings are parsed separately by `common::AuthConfig::from_env_prefixed("CITADEL")` in `main.rs` (decision D10) — see [Keycloak Authentication](#keycloak-authentication).
 
 ---
 
@@ -178,7 +178,7 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 ### Job storage (Kubernetes)
 
 Job pods mount two PersistentVolumeClaims at Citadel's own base paths
-(REVIEW.md rev. 2, B5; [architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)):
+([architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)):
 
 | Volume | Claim | Mounted at |
 |--------|-------|------------|
@@ -338,10 +338,10 @@ is not supported.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Path to the shared callback secret file. **Required**: Citadel exits at startup if it is missing, unreadable or blank |
-| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host (B19) |
+| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host |
 | `CITADEL_KUBE_CALLBACK_SECRET` | `citadel-callback-secret` | Kubernetes Secret mounted into job pods at `/etc/citadel/secrets` (key `callback-secret`). Must exist **in `CITADEL_KUBE_NAMESPACE`**, with the same value as Citadel's file |
 
-The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`). If no secret is loaded, which `main` prevents, the worker path is closed (`503`) rather than open (B8). The configured secret is hot-reloaded from this file via the `notify` watcher.
+The secret is read by `citadel-job` and sent as the `X-Callback-Secret` header (the worker sends no `Authorization` header). Server-side validation applies to job-route requests **without** an `Authorization` header; requests with a Bearer JWT must instead carry Citadel `admin` and skip the secret (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path: when a secret is configured, the handler verifies the header with a **constant-time comparison** and rejects missing/mismatching values (`401`). If no secret is loaded, which `main` prevents, the worker path is closed (`503`) rather than open. The configured secret is hot-reloaded from this file via the `notify` watcher.
 
 ```bash
 CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
@@ -355,7 +355,7 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 |----------|---------|-------------|
 | `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
 | `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Max retries for Barbican API calls (transport errors, timeouts, 429, 5xx only; 4xx is never retried) |
-| `CITADEL_BARBICAN_BREAKER_THRESHOLD` | `5` | Consecutive failed Barbican calls (each after its retries) that open the circuit breaker; must be `>= 1`. It used to be the retry count (B25) |
+| `CITADEL_BARBICAN_BREAKER_THRESHOLD` | `5` | Consecutive failed Barbican calls (each after its retries) that open the circuit breaker; must be `>= 1`. It used to be the retry count |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, max 30s) |
 | `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |
 
@@ -412,7 +412,7 @@ Three distinct knobs — two service-side, one passed to the job pod:
 | Variable | Default | Where it runs | Description |
 |----------|---------|---------------|-------------|
 | `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS` | `30` | Citadel service | Cadence of the background job-status poller (`polling/job_status.rs`): K8s job status, timeouts, missed-callback reconciliation. Must be `>= 1` (startup error otherwise) |
-| `CITADEL_JOB_CANCEL_GRACE_SECS` | `60` | Citadel service | How long a `cancelling` job may take to report before the poller marks it `cancelled` and tells Barbican (B11). Kubernetes gives a pod 30 s after SIGTERM; keep this above that plus callback time. Must be `>= 1` |
+| `CITADEL_JOB_CANCEL_GRACE_SECS` | `60` | Citadel service | How long a `cancelling` job may take to report before the poller marks it `cancelled` and tells Barbican. Kubernetes gives a pod 30 s after SIGTERM; keep this above that plus callback time. Must be `>= 1` |
 | `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` | `30` | `citadel-job` (pod env) | Cadence at which the worker POSTs `POST /api/v1/job/progress`, forwarded to Barbican's `publish/progress`/`delete/progress` (P4.1). For a publish, Citadel re-reads the inbox on each report and answers `stop: true` when it is no longer `publishing`; not found or a read error only warns ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)). This is the bail-out latency. Positive integer (job startup error otherwise) |
 
 ```bash

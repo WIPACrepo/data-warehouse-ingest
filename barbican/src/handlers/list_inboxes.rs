@@ -32,7 +32,7 @@ fn default_limit() -> u64 {
 /// Largest page size; larger `limit` values are clamped to it.
 pub const MAX_LIMIT: u64 = 1000;
 
-/// Check and normalise paging parameters (REVIEW.md rev. 2, B22).
+/// Check and normalise paging parameters.
 ///
 /// - `limit = 0` is rejected: MongoDB treats a limit of 0 as "no limit", so
 ///   it used to bypass the [`MAX_LIMIT`] cap and return every inbox.

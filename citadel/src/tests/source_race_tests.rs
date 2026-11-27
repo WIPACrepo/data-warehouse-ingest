@@ -1,5 +1,4 @@
-//! A source swapped between the scan and the copy is never copied
-//! (REVIEW.md rev. 2, B20).
+//! A source swapped between the scan and the copy is never copied.
 
 use std::fs;
 use std::os::unix::fs::symlink;

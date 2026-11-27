@@ -94,7 +94,7 @@ ownership of the whole inbox (architecture decision 23), after which the
 user cannot change it, except through a file descriptor opened for writing
 before the take-over.
 
-**Closed (REVIEW.md rev. 2, B20):** the copy reads only the file the scan
+**Closed:** the copy reads only the file the scan
 approved. The scan records each file's `(device, inode)`; the worker opens
 regular entries with `O_NOFOLLOW` and verifies the opened descriptor with
 `fstat` (`open_verified_source`). A file swapped for a symlink, replaced by

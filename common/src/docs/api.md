@@ -23,7 +23,7 @@ drifted:
   Citadel actually sent `{inbox_id, inbox_path, status}` (create) or
   `{job_id, inbox_id, status, job_type}` (publish/delete). Every successful
   trigger therefore failed to parse, and Barbican marked healthy inboxes
-  `failed` (REVIEW.md rev. 2, **B2**).
+  `failed`.
 - A unit-test stub returned the shape Barbican expected, not the one Citadel
   sent, so the tests passed.
 
@@ -99,7 +99,7 @@ type and re-encodes it, so the JSON format itself is pinned. It also checks:
 
 - missing counters default to `0`;
 - `JobStartedResponse` without `message` still parses;
-- the old, wrong `{job_id, message}` shape is **rejected** (B2 regression).
+- the old, wrong `{job_id, message}` shape is **rejected** (regression test).
 
 ## Changing a Wire Type
 

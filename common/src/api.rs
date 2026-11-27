@@ -3,7 +3,7 @@
 //! **Rule:** every JSON body that crosses the Barbican↔Citadel boundary is
 //! defined here, once, and used by both the sender and the receiver. A shape
 //! mismatch between the two services then fails to compile instead of failing
-//! to parse at runtime (REVIEW.md rev. 2, B2: Barbican expected
+//! to parse at runtime (Barbican expected
 //! `{job_id, message}` from Citadel, which never sent `message`).
 //!
 //! The module needs only `serde`, so it has no feature gate.

@@ -14,7 +14,7 @@ pub trait JobExecutor: Send + Sync {
 }
 
 /// `INBOX_PATH` and (publish only) `WAREHOUSE_PATH` for a job, shared by
-/// every executor so they cannot drift (REVIEW.md rev. 2, B5/B12).
+/// every executor so they cannot drift.
 ///
 /// - `INBOX_PATH` = `{inbox_base_path}/{inbox_id hex}`, where
 ///   `StorageManager::create_inbox` created it.

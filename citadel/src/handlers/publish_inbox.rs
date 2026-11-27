@@ -94,7 +94,7 @@ pub async fn publish_inbox(
         ));
     }
 
-    // The destination is `{protected_base}/{warehouse_path}` (B12). Reject a
+    // The destination is `{protected_base}/{warehouse_path}`. Reject a
     // path that is not a plain warehouse-relative path before creating a job:
     // the job would only fail later, leaving the inbox `failed`.
     common::warehouse::relative_warehouse_path(&inbox.warehouse_path)

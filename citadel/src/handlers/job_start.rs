@@ -18,7 +18,7 @@
 //! steps 1–5 in a spawned task (`run_detached`); dropping the `JoinHandle`
 //! does not cancel the task, so the sequence always finishes.
 //!
-//! # Failure handling at `*/start` (REVIEW.md B7)
+//! # Failure handling at `*/start`
 //!
 //! - **Definite rejection** (`is_definite_rejection`: Barbican answered
 //!   404/409/422, or the request was never sent): the inbox did not move.
@@ -44,7 +44,7 @@ use crate::models::JobDB;
 use common::api::JobStartedResponse;
 
 /// A `queued` job older than this is stuck: the start sequence never
-/// finished (REVIEW.md rev. 2, B11).
+/// finished.
 ///
 /// A healthy sequence takes seconds; its slowest step is Barbican `*/start`
 /// at about 18 s worst case with the default Barbican client settings
@@ -97,8 +97,7 @@ pub(crate) fn is_definite_rejection(e: &AppError) -> bool {
     )
 }
 
-/// Step 5: record that the executor accepted the job (REVIEW.md rev. 2,
-/// B14).
+/// Step 5: record that the executor accepted the job.
 ///
 /// 1. `queued` → `running` + executor id, only if the job is still exactly
 ///    as inserted (`{job_id, version, status: queued}`), bumping `version`.
@@ -286,7 +285,7 @@ async fn start_job_inner(
             );
             rollback_job(&state, &job_id).await;
         } else {
-            // The start may have committed (B7): compensate instead of
+            // The start may have committed: compensate instead of
             // deleting the job.
             error!(
                 "{}_start for inbox {} failed ambiguously; compensating: {}",
@@ -328,7 +327,7 @@ async fn start_job_inner(
     // 5. Record the executor info. The job is already running, so a failure
     // here must NOT compensate (that would mark a live transfer failed). Log
     // it and still report the job as accepted; its callback updates the job
-    // by `job_id`, and the poller cancels it if it stays `queued` (B11).
+    // by `job_id`, and the poller cancels it if it stays `queued`.
     if let Err(e) = record_running(&jobs_coll, &job, &executor_id).await {
         error!(
             "Job {} was submitted but recording its executor info failed: {}",

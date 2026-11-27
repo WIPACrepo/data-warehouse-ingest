@@ -41,7 +41,7 @@ pub async fn create_inbox(
     let owner = owner_from_claims(&state, &claims)?;
 
     // Validate the path and store its one canonical spelling, so `/a//b/`
-    // and `/a/b` collide on the unique index (REVIEW.md rev. 2, B12).
+    // and `/a/b` collide on the unique index.
     let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
         .map_err(AppError::ValidationError)?;
 

@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         error!("Failed to load configuration: {}", e);
         e
     })?;
-    // Shared job storage (B5): PVC names + absolute base paths when the
+    // Shared job storage: PVC names + absolute base paths when the
     // Kubernetes executor is used. Service-only: job pods skip this.
     config.validate_job_storage().map_err(|e| {
         error!("Invalid job storage configuration: {}", e);
@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             e
         })?;
 
-    // Callback-nonce indexes (TTL + unique nonce, B9). Required: without the
+    // Callback-nonce indexes (TTL + unique nonce). Required: without the
     // unique index a replayed nonce could be accepted twice.
     citadel::db::ensure_citadel_indexes(&db_client, &config)
         .await
@@ -125,7 +125,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog_notifier: Arc<dyn CatalogNotifier> = Arc::new(NoOpCatalogNotifier);
     let lta_notifier: Arc<dyn LtaNotifier> = Arc::new(NoOpLtaNotifier);
 
-    // Callback secret: required (B8). Without it job callbacks cannot be
+    // Callback secret: required. Without it job callbacks cannot be
     // authenticated, so refuse to start rather than accept them unchecked.
     let secret = load_required_callback_secret(&config.job_callback_secret_file).map_err(|e| {
         error!("{}", e);

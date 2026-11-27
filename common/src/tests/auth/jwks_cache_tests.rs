@@ -1,5 +1,4 @@
-//! JWKS cache behaviour against a controllable JWKS server (REVIEW.md rev. 2,
-//! B18): refresh on an unknown `kid`, single-flight fetches, timeouts,
+//! JWKS cache behaviour against a controllable JWKS server: refresh on an unknown `kid`, single-flight fetches, timeouts,
 //! failure backoff, and bounded use of stale keys.
 
 #[cfg(all(test, feature = "test-utils"))]
@@ -200,7 +199,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // B23: nbf, ES384, and 401 vs 503 for key problems
+    // Nbf, ES384, and 401 vs 503 for key problems
     // ---------------------------------------------------------------------
 
     fn validator(server: &Server, algorithms: &[&str]) -> (JwtValidator, AuthConfig) {

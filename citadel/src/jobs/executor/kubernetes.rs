@@ -75,7 +75,7 @@ impl KubernetesExecutor {
     ) -> Result<K8sJob> {
         let job_name = format!("citadel-job-{}", job.job_id);
 
-        // Shared storage (B5). `CitadelConfig::validate_job_storage` already
+        // Shared storage. `CitadelConfig::validate_job_storage` already
         // requires these at startup; this guards configs built in code.
         let pvc = |name: &Option<String>, var: &str| {
             name.clone()
@@ -86,7 +86,7 @@ impl KubernetesExecutor {
         };
         let inbox_pvc = pvc(&config.kube_inbox_pvc, "CITADEL_KUBE_INBOX_PVC")?;
         let protected_pvc = pvc(&config.kube_protected_pvc, "CITADEL_KUBE_PROTECTED_PVC")?;
-        // Where job pods reach Citadel (B19; was a hard-coded
+        // Where job pods reach Citadel (was a hard-coded
         // `citadel.citadel.svc` host). Required at startup too.
         let callback_base = pvc(
             &config.kube_callback_base_url,
@@ -174,7 +174,7 @@ impl KubernetesExecutor {
             // decision 13).
         ];
         // INBOX_PATH / WAREHOUSE_PATH are Citadel's own paths; the shared
-        // volumes are mounted at the same paths below (B5/B12).
+        // volumes are mounted at the same paths below.
         for (name, value) in super::job_path_env(config, job)?
             .into_iter()
             .chain(config.inbox_env_vars())
@@ -235,7 +235,7 @@ impl KubernetesExecutor {
             Volume {
                 name: "callback-secret".to_string(),
                 secret: Some(SecretVolumeSource {
-                    // Must exist in the job namespace (B8).
+                    // Must exist in the job namespace.
                     secret_name: Some(config.kube_callback_secret.clone()),
                     ..Default::default()
                 }),
@@ -345,7 +345,7 @@ impl KubernetesExecutor {
             spec: Some(k8s_openapi::api::batch::v1::JobSpec {
                 active_deadline_seconds: Some(config.job_max_duration_secs as i64),
                 ttl_seconds_after_finished: Some(3600),
-                // No automatic retry of a failed run (B16); only pods the
+                // No automatic retry of a failed run; only pods the
                 // cluster stopped are replaced (see `pod_failure_policy`).
                 backoff_limit: Some(0),
                 pod_failure_policy: Some(pod_failure_policy()),
@@ -439,7 +439,7 @@ impl JobExecutor for KubernetesExecutor {
 }
 
 /// Convert Kubernetes job status to Citadel job status
-/// When Kubernetes replaces a failed pod (REVIEW.md rev. 2, B16).
+/// When Kubernetes replaces a failed pod.
 ///
 /// 1. **`Ignore` pods with the `DisruptionTarget` condition**: Kubernetes
 ///    sets it when the cluster stopped the pod (eviction, including node
@@ -589,7 +589,7 @@ fn pod_failure_policy() -> k8s_openapi::api::batch::v1::PodFailurePolicy {
     }
 }
 
-/// Delete options for a cancel (REVIEW.md rev. 2, B11): `Background`
+/// Delete options for a cancel: `Background`
 /// propagation deletes the Job's pods too, so the transfer receives SIGTERM
 /// and stops. With the default (`Orphan` for `batch/v1` Jobs created by
 /// older clients) the pod kept running after its Job was gone.
@@ -756,7 +756,7 @@ mod namespace_tests {
         assert_eq!(k8s_job.metadata.namespace.as_deref(), Some("my-jobs-ns"));
     }
 
-    /// REVIEW #4: the worker owns callback replay-protection values; the job
+    /// The worker owns callback replay-protection values; the job
     /// spec must not pre-provision a (soon stale) timestamp or nonce.
     #[test]
     fn test_job_spec_has_no_callback_timestamp_or_nonce() {
@@ -787,7 +787,7 @@ mod namespace_tests {
     }
 }
 
-/// B5/B12: job pods mount the shared storage at Citadel's own paths and get
+/// Job pods mount the shared storage at Citadel's own paths and get
 /// Citadel's own INBOX_PATH / WAREHOUSE_PATH.
 #[cfg(test)]
 pub(crate) mod storage_tests {
@@ -897,7 +897,7 @@ pub(crate) mod storage_tests {
         assert!(!env.contains_key("WAREHOUSE_PATH"));
     }
 
-    /// B8: the callback-secret volume uses the configured Secret name.
+    /// The callback-secret volume uses the configured Secret name.
     #[test]
     fn test_callback_secret_name_is_configurable() {
         let id = ObjectId::new();
@@ -916,7 +916,7 @@ pub(crate) mod storage_tests {
         assert_eq!(secret.as_deref(), Some("my-callback"));
     }
 
-    /// B11: cancelling deletes the pods too, so the transfer is stopped.
+    /// Cancelling deletes the pods too, so the transfer is stopped.
     #[test]
     fn test_cancel_deletes_pods_in_background() {
         let params = cancel_delete_params();
@@ -926,7 +926,7 @@ pub(crate) mod storage_tests {
         ));
     }
 
-    /// B15: only the Job's final conditions decide the outcome.
+    /// Only the Job's final conditions decide the outcome.
     #[test]
     fn test_k8s_job_state_uses_final_conditions() {
         use k8s_openapi::api::batch::v1::{JobCondition, JobStatus as K8sStatus};
@@ -964,7 +964,7 @@ pub(crate) mod storage_tests {
         assert_eq!(k8s_job_state(&K8sJob::default()), ExecutorJobState::Running);
     }
 
-    /// B16: no retry of failed runs; only cluster-stopped pods are replaced.
+    /// No retry of failed runs; only cluster-stopped pods are replaced.
     #[test]
     fn test_job_spec_reruns_only_disrupted_pods() {
         let id = ObjectId::new();
@@ -991,7 +991,7 @@ pub(crate) mod storage_tests {
         );
     }
 
-    /// B19: the job callback URL comes from CITADEL_KUBE_CALLBACK_BASE_URL.
+    /// The job callback URL comes from CITADEL_KUBE_CALLBACK_BASE_URL.
     #[test]
     fn test_callback_url_uses_configured_base() {
         let id = ObjectId::new();

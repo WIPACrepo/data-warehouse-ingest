@@ -49,7 +49,7 @@
 //! to Barbican.
 //! - **Bail-out**: the response says whether to stop (`stop: true` when
 //!   Citadel confirmed the inbox is no longer `publishing`,
-//!   `citadel::jobs::metadata_poll`, REVIEW.md rev. 2 B4). The transfer is
+//!   `citadel::jobs::metadata_poll`). The transfer is
 //!   then cancelled via a `CancellationToken`.
 //! - The job has **no MongoDB access** (architecture decision 13): Citadel's
 //!   HTTP API is its only coordination channel.
@@ -282,7 +282,7 @@ mod tests {
         }
     }
 
-    /// Regression (REVIEW #4): the callback timestamp must be the send time,
+    /// Regression: the callback timestamp must be the send time,
     /// not the job start time, or callbacks of jobs > 5 min are rejected.
     #[test]
     fn test_callback_request_uses_send_time_and_given_nonce() {
@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(c.progress_update_interval_secs, 30);
     }
 
-    /// REVIEW follow-up #4: malformed/zero numbers are errors, not defaults.
+    /// Malformed/zero numbers are errors, not defaults.
     #[test]
     fn test_job_config_rejects_malformed_or_zero_numbers() {
         for var in [
@@ -382,7 +382,7 @@ mod tests {
         );
     }
 
-    /// B4: the id is parsed once at startup, so a bad id fails loudly.
+    /// The id is parsed once at startup, so a bad id fails loudly.
     #[test]
     fn test_job_config_parses_inbox_id_as_object_id() {
         let vars = job_vars(&[("INBOX_ID", "65a1b2c3d4e5f6a7b8c9d0e1")]);
@@ -396,7 +396,7 @@ mod tests {
         }
     }
 
-    /// B12: WAREHOUSE_PATH is required for publish and optional for delete
+    /// WAREHOUSE_PATH is required for publish and optional for delete
     /// (delete jobs only remove the inbox).
     #[test]
     fn test_job_config_warehouse_path_only_required_for_publish() {
@@ -410,7 +410,7 @@ mod tests {
         assert!(c.warehouse_path.is_none());
     }
 
-    /// B11/B16: a run stopped by SIGTERM reports `interrupted`, unless it
+    /// A run stopped by SIGTERM reports `interrupted`, unless it
     /// finished successfully (then the commit must be recorded).
     #[test]
     fn test_callback_status() {
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(callback_status(false, false), "failed");
     }
 
-    /// B16: deleting is safe to repeat, and works on an inbox an interrupted
+    /// Deleting is safe to repeat, and works on an inbox an interrupted
     /// publish left read-only.
     #[cfg(unix)]
     #[tokio::test]
@@ -439,7 +439,7 @@ mod tests {
         delete_inbox_dir(&inbox).await.unwrap();
     }
 
-    /// B24: progress retries wait 1 s, then 2 s, as documented.
+    /// Progress retries wait 1 s, then 2 s, as documented.
     #[test]
     fn test_progress_retry_delay() {
         assert_eq!(progress_retry_delay(1), Duration::from_secs(1));
@@ -859,7 +859,7 @@ fn build_progress_request(
 }
 
 /// Wait before progress attempt `attempt + 1`: 1 s, then 2 s (it was 2 s /
-/// 4 s, unlike the comment and the docs, B24).
+/// 4 s, unlike the comment and the docs).
 fn progress_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(2_u64.pow(attempt.saturating_sub(1)))
 }
@@ -1013,7 +1013,7 @@ fn bail_out_reason(answer: Option<JobProgressResponse>) -> Option<String> {
     }
 }
 
-/// Callback status for a finished run (REVIEW.md rev. 2, B11, B16).
+/// Callback status for a finished run.
 ///
 /// - success → `completed`, even after SIGTERM: the data was committed and
 ///   must be recorded;
@@ -1247,7 +1247,7 @@ async fn execute_delete(config: &JobConfig) -> TransferResult {
     }
 }
 
-/// Remove the inbox directory, safe to repeat (REVIEW.md rev. 2, B16).
+/// Remove the inbox directory, safe to repeat.
 ///
 /// - Already gone → success: a rerun after the cluster stopped an earlier
 ///   pod must not fail on work that was done.

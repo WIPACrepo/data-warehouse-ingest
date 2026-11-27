@@ -30,7 +30,7 @@ async fn test_health_endpoint() {
 }
 
 /// Barbican's 12 internal `*/{start,progress,complete,failure}` transition
-/// routes require a valid JWT with the `citadel` role or `admin` (B3). An unauthenticated request must get a 401 with a JSON error body
+/// routes require a valid JWT with the `citadel` role or `admin`. An unauthenticated request must get a 401 with a JSON error body
 /// (D7), not a bare status code and certainly not 200.
 #[tokio::test]
 async fn test_internal_action_route_requires_bearer_token() {
@@ -114,7 +114,7 @@ async fn test_internal_action_route_rejects_invalid_bearer_token() {
     );
 }
 
-/// B3: router state whose validator trusts a mock Keycloak, so tests can send
+/// Router state whose validator trusts a mock Keycloak, so tests can send
 /// real signed tokens with chosen roles.
 async fn signed_token_server() -> (axum_test::TestServer, common::test_utils::TestKeycloak) {
     let kc = common::test_utils::start_test_keycloak("test").await;
@@ -139,7 +139,7 @@ async fn internal_status(server: &axum_test::TestServer, token: &str) -> u16 {
         .as_u16()
 }
 
-/// B3: ordinary users (no role, `read`, `write`) are forbidden on the internal
+/// Ordinary users (no role, `read`, `write`) are forbidden on the internal
 /// routes; they could otherwise fabricate inbox state.
 #[tokio::test]
 async fn test_internal_routes_forbid_user_roles() {
@@ -154,7 +154,7 @@ async fn test_internal_routes_forbid_user_roles() {
     }
 }
 
-/// B3: the role on another client (here Citadel's own `admin`) does not count.
+/// The role on another client (here Citadel's own `admin`) does not count.
 #[tokio::test]
 async fn test_internal_routes_ignore_other_clients_roles() {
     let (server, kc) = signed_token_server().await;
@@ -162,7 +162,7 @@ async fn test_internal_routes_ignore_other_clients_roles() {
     assert_eq!(internal_status(&server, &token).await, 403);
 }
 
-/// B3: Citadel's service account (`citadel` role) and `admin` pass the gate.
+/// Citadel's service account (`citadel` role) and `admin` pass the gate.
 #[tokio::test]
 async fn test_internal_routes_admit_citadel_role_and_admin() {
     let (server, kc) = signed_token_server().await;
@@ -176,7 +176,7 @@ async fn test_internal_routes_admit_citadel_role_and_admin() {
     }
 }
 
-/// B3: the `citadel` role is for the internal routes only; it grants nothing
+/// The `citadel` role is for the internal routes only; it grants nothing
 /// on the user API.
 #[tokio::test]
 async fn test_citadel_role_cannot_use_user_api() {
@@ -190,7 +190,7 @@ async fn test_citadel_role_cannot_use_user_api() {
     assert_eq!(status, 403);
 }
 
-/// B10: Citadel's service token with a list `aud` (as Keycloak issues once
+/// Citadel's service token with a list `aud` (as Keycloak issues once
 /// an audience mapper adds `barbican` next to `account`) reaches the
 /// internal routes.
 #[tokio::test]

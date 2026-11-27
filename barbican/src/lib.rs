@@ -189,8 +189,7 @@ pub fn create_app(state: Arc<AppState>) -> Router {
         .with_state(state.clone());
 
     // Internal (Citadel callback) routes: gated on `INTERNAL_ROLE`, which only
-    // Citadel's service account holds; `admin` also passes (REVIEW.md rev. 2,
-    // B3). These routes share the public listener, so the role is the only
+    // Citadel's service account holds; `admin` also passes. These routes share the public listener, so the role is the only
     // thing keeping ordinary users from fabricating inbox state.
     let internal_auth_state = Arc::new(AuthMiddlewareState {
         validator: state.auth_state.validator.clone(),

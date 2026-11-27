@@ -112,7 +112,7 @@ async fn test_persistent_401_is_an_error_without_looping() {
 }
 
 // ---------------------------------------------------------------------------
-// Retry / circuit-breaker classification (REVIEW.md B6)
+// Retry / circuit-breaker classification
 // ---------------------------------------------------------------------------
 
 /// A stub Barbican whose `publish/start` always answers `status` with a
@@ -175,7 +175,7 @@ async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
         (StatusCode::BAD_REQUEST, |e| {
             matches!(e, AppError::BadGateway(_))
         }),
-        // B3: a 403 most likely means the missing Barbican `citadel` role.
+        // A 403 most likely means the missing Barbican `citadel` role.
         (
             StatusCode::FORBIDDEN,
             |e| matches!(e, AppError::BadGateway(m) if m.contains("'citadel'")),
@@ -202,7 +202,7 @@ async fn test_4xx_is_typed_not_retried_and_never_trips_breaker() {
 
 /// 5xx is retried `retry_max` times, then counts toward the breaker; after
 /// `barbican_breaker_threshold` such failures (independent of the retry
-/// count, B25) the breaker is open and calls fail fast without reaching
+/// count) the breaker is open and calls fail fast without reaching
 /// Barbican.
 #[tokio::test]
 async fn test_5xx_is_retried_and_trips_breaker() {

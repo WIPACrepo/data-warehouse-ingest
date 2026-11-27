@@ -1,4 +1,4 @@
-//! Outcome evidence and Barbican sync classification (REVIEW.md rev. 2, B15).
+//! Outcome evidence and Barbican sync classification.
 
 use crate::config::CitadelConfig;
 use crate::error::AppError;

@@ -23,7 +23,7 @@ pub(crate) fn stored_datetime(dt: &chrono::DateTime<chrono::Utc>) -> mongodb::bs
 }
 
 /// The progress sub-document to store, or `400 validation_error` if it
-/// cannot be stored (REVIEW.md rev. 2, B21).
+/// cannot be stored.
 ///
 /// The counters are `u64` but BSON integers are signed 64-bit, so a counter
 /// above `i64::MAX` cannot be encoded. This used to `unwrap()` and panic the
@@ -44,7 +44,7 @@ pub(crate) fn progress_document(progress: &common::InboxProgress) -> Result<Docu
 }
 
 /// The error sub-document to store. Encoding strings and a date cannot fail
-/// in practice; if it did, it is a `500`, not a panic (B21).
+/// in practice; if it did, it is a `500`, not a panic.
 pub(crate) fn error_document(error: &InboxError) -> Result<Document, AppError> {
     mongodb::bson::to_document(error)
         .map_err(|e| AppError::InternalError(format!("failed to encode inbox error: {e}")))
@@ -77,7 +77,7 @@ pub(crate) async fn apply_versioned_update(
     Ok(())
 }
 
-/// Outcome of the `*/start` replay check (D-B1.4, REVIEW.md B7).
+/// Outcome of the `*/start` replay check (D-B1.4).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StartReplay {
     /// The inbox is already in `target` with this `job_id`: the earlier
@@ -92,8 +92,7 @@ pub(crate) enum StartReplay {
 ///
 /// Citadel retries `*/start` after a timeout. Without this check, a retry
 /// whose first attempt had already committed gets a 422, and Citadel would
-/// abandon a job that Barbican already recorded, leaving the inbox stuck
-/// (B7).
+/// abandon a job that Barbican already recorded, leaving the inbox stuck.
 ///
 /// - Inbox in `target` with `current_job_id == job_id` → `AlreadyStarted`.
 /// - Inbox in `target` with a different (or no) `job_id` → `409 Conflict`:

@@ -184,7 +184,7 @@ async fn server_without_secret() -> (TestServer, TestKeycloak) {
     (TestServer::new(crate::create_app(state)).unwrap(), kc)
 }
 
-/// B8: with no secret loaded, the secret path is closed (503), whatever the
+/// With no secret loaded, the secret path is closed (503), whatever the
 /// caller sends. It used to let every request through.
 #[tokio::test]
 async fn test_job_secret_path_rejected_when_no_secret_loaded() {
@@ -207,7 +207,7 @@ async fn test_job_secret_path_rejected_when_no_secret_loaded() {
     }
 }
 
-/// B8: operators can still act on jobs with an admin JWT when no secret is
+/// Operators can still act on jobs with an admin JWT when no secret is
 /// loaded.
 #[tokio::test]
 async fn test_admin_jwt_still_works_without_secret() {

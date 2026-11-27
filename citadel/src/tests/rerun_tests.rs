@@ -1,5 +1,5 @@
 //! A transfer reruns safely after its pod was stopped by the cluster
-//! (REVIEW.md rev. 2, B16): whatever the previous run left is cleaned up or
+//!: whatever the previous run left is cleaned up or
 //! completed, never duplicated or lost.
 
 use std::fs;
@@ -137,7 +137,7 @@ async fn test_stale_marker_without_destination() {
 }
 
 /// A commit that cannot happen (non-empty destination) removes its temp dir
-/// and marker (B20) and leaves the inbox intact.
+/// and marker and leaves the inbox intact.
 #[tokio::test]
 async fn test_failed_commit_cleans_up() {
     let r = Run::new();

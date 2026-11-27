@@ -1,5 +1,5 @@
 //! Integration tests (MongoDB) for the job-status poller's handling of
-//! missed callbacks and Barbican self-heal (REVIEW.md rev. 2, B15).
+//! missed callbacks and Barbican self-heal.
 //!
 //! Run with: `cargo test -p citadel --test poller --features integration-tests`
 
@@ -153,7 +153,7 @@ fn call(method: &str, code: &str) -> (String, String) {
     (method.to_string(), code.to_string())
 }
 
-/// B15: the executor reports success but the callback was missed. The job
+/// The executor reports success but the callback was missed. The job
 /// is completed (counts from the last progress report) and Barbican gets
 /// `publish_complete`; it used to be marked failed.
 #[tokio::test]
@@ -257,7 +257,7 @@ async fn test_running_job_is_untouched() {
     f.drop_db().await;
 }
 
-/// B11 known limit removed: a cancelled job that committed before it was
+/// Known limit removed: a cancelled job that committed before it was
 /// stopped ends `completed`, not `cancelled`.
 #[tokio::test]
 async fn test_unreported_cancel_that_committed_is_completed() {

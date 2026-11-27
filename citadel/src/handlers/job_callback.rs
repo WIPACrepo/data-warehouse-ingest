@@ -76,8 +76,7 @@ fn validate_timestamp(timestamp: DateTime<Utc>) -> bool {
 ///
 /// It used to be "receipt + 300 s". A request stamped up to
 /// `TIMESTAMP_SKEW_SECS` in the future then stayed acceptable for up to 60 s
-/// after its nonce expired, so it could be replayed in that window
-/// (REVIEW.md rev. 2, B9).
+/// after its nonce expired, so it could be replayed in that window.
 pub fn nonce_expiry(timestamp: DateTime<Utc>) -> DateTime<Utc> {
     timestamp + chrono::Duration::seconds(NONCE_TTL_SECS)
 }
@@ -165,7 +164,7 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// - Secret configured + header present: constant-time comparison; mismatch
 ///   is rejected with [`AppError::InvalidCallbackSecret`].
 /// - Secret configured + header missing: rejected.
-/// - No secret loaded: rejected with `503` (REVIEW.md rev. 2, B8). This
+/// - No secret loaded: rejected with `503`. This
 ///   used to let every request through, so anyone who could reach Citadel
 ///   could complete or fail any job. `main` refuses to start without a
 ///   secret; this guards states built in code.
@@ -203,7 +202,7 @@ async fn validate_callback_secret(
     }
 }
 
-/// Record that the cluster stopped `job`'s pod (B16).
+/// Record that the cluster stopped `job`'s pod.
 ///
 /// The job stays as it is (Kubernetes replaces the pod, which continues the
 /// rerun-safe work). After [`MAX_INTERRUPTIONS`] the next interruption ends
@@ -345,7 +344,7 @@ pub async fn job_callback(
         }
     };
 
-    // The pod stopped on SIGTERM without finishing (B16). Unless Citadel
+    // The pod stopped on SIGTERM without finishing. Unless Citadel
     // asked for that (cancel), the cluster stopped it and Kubernetes starts a
     // replacement: not a final result.
     if request.status == "interrupted" && job.status != JobStatus::Cancelling {
@@ -395,7 +394,7 @@ pub async fn job_callback(
             total_bytes: reported_total_bytes,
             barbican_code: None,
         },
-        // Stopped by the cancel Citadel requested (B11).
+        // Stopped by the cancel Citadel requested.
         "interrupted" => failed(
             JobStatus::Cancelled,
             CANCELLED_CODE,
@@ -429,7 +428,7 @@ pub async fn job_callback(
 mod tests {
     use super::*;
 
-    /// B9: a nonce must outlive every moment its timestamp is accepted, even
+    /// A nonce must outlive every moment its timestamp is accepted, even
     /// for a timestamp at the edge of the allowed future skew.
     #[test]
     fn test_nonce_outlives_timestamp_acceptance() {
@@ -445,7 +444,7 @@ mod tests {
         assert!(expiry > old_expiry);
     }
 
-    /// B9: nonce dates serialize as BSON dates, which TTL indexes require.
+    /// Nonce dates serialize as BSON dates, which TTL indexes require.
     #[test]
     fn test_nonce_dates_serialize_as_bson_dates() {
         let doc = mongodb::bson::to_document(&crate::models::CallbackNonceDB::new(

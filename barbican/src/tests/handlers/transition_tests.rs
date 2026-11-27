@@ -169,7 +169,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // `*/start` idempotency (D-B1.4, REVIEW.md B7)
+    // `*/start` idempotency (D-B1.4)
     // -----------------------------------------------------------------------
 
     /// Seed a store with one inbox and **no** `update_one` expectation, so any
@@ -307,7 +307,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Progress counters that BSON cannot hold (REVIEW.md rev. 2, B21)
+    // Progress counters that BSON cannot hold
     // -----------------------------------------------------------------------
 
     /// POST a progress body to `/api/v1/inbox/{id}/{op}/progress`.

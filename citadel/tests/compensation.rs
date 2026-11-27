@@ -4,7 +4,7 @@
 //! - Barbican definitely rejects `*_start` (404/409/422) → the queued job row
 //!   is removed and Barbican's error is passed through;
 //! - `*_start` fails ambiguously (5xx/transport) → the job is kept, marked
-//!   failed, and `*_failure` is called (REVIEW.md B7).
+//!   failed, and `*_failure` is called.
 //!
 //! Run with: `cargo test -p citadel --test compensation --features integration-tests`
 
@@ -129,7 +129,7 @@ async fn test_publish_submit_failure_is_compensated() {
         .expect("job document");
     assert_eq!(job.status, citadel::jobs::types::JobStatus::Failed);
 
-    // B12: the job carries the inbox's warehouse_path as its destination.
+    // The job carries the inbox's warehouse_path as its destination.
     match job.job_type {
         citadel::jobs::types::JobType::PublishInbox { warehouse_path, .. } => {
             assert_eq!(warehouse_path, "/test/warehouse/comp")
@@ -140,7 +140,7 @@ async fn test_publish_submit_failure_is_compensated() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// B12: an inbox whose warehouse_path could leave the warehouse is refused
+/// An inbox whose warehouse_path could leave the warehouse is refused
 /// with 400 before any job row or Barbican call.
 #[tokio::test]
 async fn test_publish_rejects_unsafe_warehouse_path() {
@@ -284,7 +284,7 @@ async fn test_start_definite_rejection_passes_status_through() {
 }
 
 /// An ambiguous `*_start` failure (5xx/transport → `BadGateway`) may have
-/// committed: keep the job, mark it failed, and call `*_failure` (B7).
+/// committed: keep the job, mark it failed, and call `*_failure`.
 #[tokio::test]
 async fn test_start_ambiguous_failure_is_compensated_not_rolled_back() {
     for op in [Op::Publish, Op::Delete] {

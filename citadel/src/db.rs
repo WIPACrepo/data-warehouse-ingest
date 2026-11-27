@@ -62,8 +62,7 @@ pub fn ensure_citadel_indexes_spec() -> IndexModel {
 pub const NONCE_UNIQUE_INDEX: &str = "uniq_nonce";
 
 /// Unique index on `callback_nonces.nonce` (pure helper). Makes nonce
-/// lookups indexed and lets `claim_nonce` reject a live duplicate atomically
-/// (REVIEW.md rev. 2, B9).
+/// lookups indexed and lets `claim_nonce` reject a live duplicate atomically.
 pub fn nonce_unique_index_spec() -> IndexModel {
     IndexModel::builder()
         .keys(mongodb::bson::doc! { "nonce": 1 })
@@ -80,7 +79,7 @@ pub fn nonce_unique_index_spec() -> IndexModel {
 pub const JOB_SYNC_INDEX: &str = "status_barbican_synced_at";
 
 /// Index on `jobs.{status, barbican_synced_at}` (pure helper): the self-heal
-/// step reads only finished jobs Barbican has not accepted yet (B15).
+/// step reads only finished jobs Barbican has not accepted yet.
 pub fn job_sync_index_spec() -> IndexModel {
     IndexModel::builder()
         .keys(mongodb::bson::doc! { "status": 1, "barbican_synced_at": 1 })
@@ -125,7 +124,7 @@ pub enum NonceClaim {
     Reused,
 }
 
-/// Record `nonce` until `expires_at`, atomically (REVIEW.md rev. 2, B9).
+/// Record `nonce` until `expires_at`, atomically.
 ///
 /// One upsert filtered on `{nonce, expires_at <= now}`:
 /// - no document → inserted → `Claimed`;

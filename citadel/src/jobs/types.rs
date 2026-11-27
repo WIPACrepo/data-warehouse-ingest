@@ -14,7 +14,7 @@ pub enum JobType {
         notify_lta: bool,
         /// The inbox's `warehouse_path` when the job was created: the publish
         /// destination is `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`
-        /// (REVIEW.md rev. 2, B12). Empty on job documents written before
+        ///. Empty on job documents written before
         /// this field existed; such jobs are never resubmitted.
         #[serde(default)]
         warehouse_path: String,
@@ -85,7 +85,7 @@ pub struct JobExecutorInfo {
     pub executor_id: Option<String>,
 }
 
-/// What the executor knows about a job (REVIEW.md rev. 2, B15).
+/// What the executor knows about a job.
 ///
 /// `citadel-job` exits 0 only when its transfer/delete succeeded, so
 /// `Succeeded` means the work was committed. `NotFound` means the executor

@@ -209,7 +209,7 @@ impl TestKeycloak {
     }
 
     /// Sign a token whose `aud` is a **list**, as Keycloak issues when a
-    /// token has more than one audience (REVIEW.md rev. 2, B10).
+    /// token has more than one audience.
     pub fn token_with_audiences(
         &self,
         auds: &[&str],
@@ -308,13 +308,13 @@ pub async fn start_test_keycloak(realm: &str) -> TestKeycloak {
 }
 
 /// A variable lookup with only `CI_TESTING=1` set: testing mode, where the
-/// Keycloak URL may be left at its localhost default (B19). For tests that
+/// Keycloak URL may be left at its localhost default. For tests that
 /// build an `AuthConfig` from an otherwise empty environment.
 pub fn testing_mode_lookup(name: &str) -> Option<String> {
     (name == crate::config::TESTING_MODE_VAR).then(|| "1".to_string())
 }
 
-/// `kid` of the P-384 test key (ES384 tests, B23).
+/// `kid` of the P-384 test key (ES384 tests).
 pub const TEST_ES384_KID: &str = "test-es384-key";
 
 /// The process-wide P-384 test key, generated on first use (like the RSA

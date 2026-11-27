@@ -13,14 +13,14 @@ use crate::auth::error::ConfigError;
 use crate::auth::{AuthMiddlewareState, JwksCache, JwtValidator};
 
 /// Keycloak URL used when `{P}_KEYCLOAK_URL` is unset — **testing mode only**
-/// (`CI_TESTING`); in production the variable is required (B19).
+/// (`CI_TESTING`); in production the variable is required.
 pub const DEFAULT_KEYCLOAK_URL: &str = "http://localhost:8080";
 
 /// Token signing algorithms `JwksCache::get_decoding_key` supports.
 pub const SUPPORTED_ALGORITHMS: [&str; 6] = ["RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"];
 
 /// Check that `value` is an absolute `http`/`https` URL with a host; the
-/// error names `var` (B19).
+/// error names `var`.
 pub fn check_http_url(var: &str, value: &str) -> Result<(), ConfigError> {
     if crate::config::is_http_url(value) {
         Ok(())
@@ -59,7 +59,7 @@ pub struct AuthConfig {
     pub jwks_refresh_secs: u64,
     /// How long the last good JWKS may be used while fetching fails
     /// (`{P}_JWKS_MAX_STALE_SECS`, default 86400; must be at least
-    /// `jwks_refresh_secs`). REVIEW.md rev. 2, B18.
+    /// `jwks_refresh_secs`).
     pub jwks_max_stale_secs: u64,
     pub leeway_ms: u64,
 }
@@ -99,7 +99,7 @@ impl AuthConfig {
 
         let testing = crate::config::is_testing_mode(&lookup);
         // Production requires an explicit Keycloak URL; the localhost default
-        // is for testing mode only (B19). An unset URL used to fall back to
+        // is for testing mode only. An unset URL used to fall back to
         // localhost everywhere, which fails at the first token instead of at
         // startup.
         let keycloak_url = match get("KEYCLOAK_URL").filter(|v| !v.trim().is_empty()) {
@@ -165,7 +165,7 @@ impl AuthConfig {
     }
 
     /// Validate; `prefix` is only used to name variables in error messages.
-    /// These rules apply in production and testing mode alike (B19).
+    /// These rules apply in production and testing mode alike.
     pub fn validate_with(&self, prefix: &str) -> Result<(), ConfigError> {
         check_http_url(&format!("{prefix}_KEYCLOAK_URL"), &self.keycloak_url)?;
         for (name, value) in [
@@ -194,7 +194,7 @@ impl AuthConfig {
                     prefix, alg
                 )));
             }
-            // Only algorithms the JWKS cache can build keys for (B19); a typo
+            // Only algorithms the JWKS cache can build keys for; a typo
             // such as `RS265` used to surface only when tokens arrived.
             if !SUPPORTED_ALGORITHMS.contains(&alg.as_str()) {
                 return Err(ConfigError::InvalidValue(format!(

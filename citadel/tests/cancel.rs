@@ -1,4 +1,4 @@
-//! Integration tests (MongoDB) for job cancellation (REVIEW.md rev. 2, B11):
+//! Integration tests (MongoDB) for job cancellation:
 //! - the cancel endpoint records a request (`cancelling`, 202) and asks the
 //!   executor to stop the job; only `running` jobs can be cancelled;
 //! - the job's own callback decides the outcome while it is `cancelling`;
@@ -346,7 +346,7 @@ async fn test_completed_callback_during_cancel_wins() {
     f.drop_db().await;
 }
 
-/// B16: SIGTERM without a cancel request means the cluster stopped the pod
+/// SIGTERM without a cancel request means the cluster stopped the pod
 /// (drain, eviction, preemption). Not final: the job stays `running` for the
 /// replacement pod, and the interruption is recorded.
 #[tokio::test]
@@ -369,7 +369,7 @@ async fn test_interrupted_without_request_keeps_job_running() {
     f.drop_db().await;
 }
 
-/// B16: the fourth interruption (limit 3) ends the job: the executor removes
+/// The fourth interruption (limit 3) ends the job: the executor removes
 /// it (no more replacement pods) and Barbican gets `too_many_interruptions`.
 #[tokio::test]
 async fn test_too_many_interruptions_fail_the_job() {

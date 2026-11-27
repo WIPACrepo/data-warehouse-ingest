@@ -1,5 +1,4 @@
-//! Warehouse path rules shared by Barbican and Citadel (REVIEW.md rev. 2,
-//! B12).
+//! Warehouse path rules shared by Barbican and Citadel.
 //!
 //! An inbox's `warehouse_path` names where its data is published, **inside**
 //! the warehouse: the files land at `{CITADEL_PROTECTED_BASE_PATH}/{path}`,
@@ -17,7 +16,7 @@ use std::path::PathBuf;
 /// Reserved in warehouse path segments: Citadel names its temporary
 /// transfer directories and commit markers `{leaf}.citadel-*` next to a
 /// destination, so a rerun can recognise and clean them up without touching
-/// another inbox's data (REVIEW.md rev. 2, B16). Must match
+/// another inbox's data. Must match
 /// `citadel::storage::transfer::RESERVED_INFIX`.
 pub const RESERVED_INFIX: &str = ".citadel-";
 

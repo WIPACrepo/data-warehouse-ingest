@@ -82,8 +82,7 @@ In words:
 - `Ready → Publishing → Published` (or `Publishing → Failed`).
 - `Ready | Failed → Deleting → Deleted` (or `Deleting → Failed`). This
   includes a `Failed` inbox whose create failed (it has no `inbox_path`);
-  Citadel used to refuse those with 422, leaving them `Failed` for good
-  (REVIEW.md rev. 2, B17).
+  Citadel used to refuse those with 422, leaving them `Failed` for good.
 - `Published` and `Deleted` are terminal for the API. Deleting a `Published`
   inbox is **not** allowed (`delete_start` accepts `Ready|Failed` only). This
   is intentional (decision 2026-11-25); earlier docs wrongly listed
@@ -120,12 +119,12 @@ handlers never write `creating`, `publishing` or `deleting`.
 | `delete/start` | Ready, Failed | Deleting | Citadel handles the delete trigger (from Barbican or a direct client) |
 
 (Barbican used to set `publishing`/`deleting` itself before triggering
-Citadel, so Citadel's `*/start` always failed with 422 — REVIEW.md B1.)
+Citadel, so Citadel's `*/start` always failed with 422.)
 
 #### `*/start` Is Idempotent (D-B1.4)
 
 Citadel may resend `*/start` after a timeout. So that a resend does not fail
-a start that already happened (REVIEW.md B7):
+a start that already happened:
 
 | Inbox before the call | Response |
 |---|---|

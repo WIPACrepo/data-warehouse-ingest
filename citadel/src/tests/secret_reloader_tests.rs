@@ -1,4 +1,4 @@
-//! Startup loading of the job callback secret (REVIEW.md rev. 2, B8).
+//! Startup loading of the job callback secret.
 
 use crate::secret_reloader::load_required_callback_secret;
 

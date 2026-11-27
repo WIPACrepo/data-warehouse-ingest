@@ -253,7 +253,7 @@ mod tests {
         .status()
     }
 
-    /// B12: paths that could leave the warehouse, or name a directory a
+    /// Paths that could leave the warehouse, or name a directory a
     /// second way, are rejected before touching the store.
     #[tokio::test]
     async fn test_create_inbox_rejects_unsafe_warehouse_path() {
@@ -272,7 +272,7 @@ mod tests {
         }
     }
 
-    /// B12: the duplicate check and the stored document both use the
+    /// The duplicate check and the stored document both use the
     /// canonical spelling, so `exp//run1/` and `/exp/run1` collide.
     #[tokio::test]
     async fn test_create_inbox_stores_canonical_warehouse_path() {

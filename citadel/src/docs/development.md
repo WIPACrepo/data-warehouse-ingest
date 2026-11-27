@@ -252,7 +252,7 @@ Related unit suites: `compensate_tests` (compensation against `MockInboxTransiti
 [`citadel/tests/compensation.rs`](../../tests/compensation.rs) checks the start sequence's failure handling against a recording `InboxTransitioner`:
 - an executor submission failure calls `publish_failure` and takes the job out of the in-flight quota;
 - a definite `*_start` rejection (404/409/422) removes the job row and passes the status through;
-- an ambiguous `*_start` failure keeps the job, marks it `failed` and calls `*_failure` (REVIEW.md B7).
+- an ambiguous `*_start` failure keeps the job, marks it `failed` and calls `*_failure`.
 
 It needs MongoDB:
 

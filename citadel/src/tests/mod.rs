@@ -1786,7 +1786,7 @@ mod progress_wiring_tests {
     }
 }
 
-/// Config parsing (REVIEW #1/#3): auth settings live in common, the
+/// Config parsing: auth settings live in common, the
 /// job-status poller interval is its own knob.
 #[cfg(test)]
 mod config_tests {
@@ -1809,7 +1809,7 @@ mod config_tests {
         assert!(parse_job_status_poll_interval("soon").is_err());
     }
 
-    /// B4: the inbox collection is configurable (default `inboxes`, matching
+    /// The inbox collection is configurable (default `inboxes`, matching
     /// Barbican's default); a blank name is rejected.
     #[test]
     fn test_inbox_collection_default_and_parse() {
@@ -1819,7 +1819,7 @@ mod config_tests {
         assert!(parse_inbox_collection("  ").is_err());
     }
 
-    /// B5: the Kubernetes executor needs both PVC names and absolute base
+    /// The Kubernetes executor needs both PVC names and absolute base
     /// paths; the mock executor needs neither.
     #[test]
     fn test_validate_job_storage() {
@@ -1921,7 +1921,7 @@ mod config_tests {
         assert_eq!(slow.barbican_call_budget_secs(), 6 + 20 + 30 + 30 + 30 + 30);
     }
 
-    /// B25: the breaker threshold is its own setting (default 5), no longer
+    /// The breaker threshold is its own setting (default 5), no longer
     /// the retry count (default 2).
     #[test]
     fn test_breaker_threshold_is_independent_of_retries() {
@@ -1930,7 +1930,7 @@ mod config_tests {
         assert_eq!(c.barbican_api_retry_max, 2);
     }
 
-    /// B19: the executor name is checked; anything else used to mean
+    /// The executor name is checked; anything else used to mean
     /// Kubernetes silently.
     #[test]
     fn test_job_executor_parse() {
@@ -1948,7 +1948,7 @@ mod config_tests {
         }
     }
 
-    /// B11: the cancel grace period defaults to 60 s and must be >= 1.
+    /// The cancel grace period defaults to 60 s and must be >= 1.
     #[test]
     fn test_cancel_grace_default_and_parse() {
         assert_eq!(CitadelConfig::default().job_cancel_grace_secs, 60);

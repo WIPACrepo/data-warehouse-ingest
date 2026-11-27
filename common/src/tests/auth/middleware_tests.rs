@@ -306,7 +306,7 @@ mod tests {
         list.iter().map(|r| r.to_string()).collect()
     }
 
-    /// B3: an empty role list fails closed. It used to mean "any valid
+    /// An empty role list fails closed. It used to mean "any valid
     /// token", which opened Barbican's internal routes to every token holder.
     #[test]
     fn test_empty_required_roles_admits_admin_only() {

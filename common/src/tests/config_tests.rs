@@ -10,7 +10,7 @@ fn test_shutdown_signal_function_exists() {
     let _ = crate::config::shutdown_signal;
 }
 
-/// B19: production unless `CI_TESTING` is set to a non-empty value.
+/// Production unless `CI_TESTING` is set to a non-empty value.
 #[test]
 fn test_testing_mode_flag() {
     use crate::config::is_testing_mode;

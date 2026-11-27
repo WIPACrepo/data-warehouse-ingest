@@ -1,5 +1,4 @@
-//! Integration tests (MongoDB) for the job read API and progress storage
-//! (REVIEW.md rev. 2, B24).
+//! Integration tests (MongoDB) for the job read API and progress storage.
 //!
 //! Run with: `cargo test -p citadel --test job_api --features integration-tests`
 

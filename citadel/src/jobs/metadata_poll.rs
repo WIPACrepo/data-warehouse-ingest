@@ -1,4 +1,4 @@
-//! Metadata bail-out check for publish transfers (REVIEW.md rev. 2, B4).
+//! Metadata bail-out check for publish transfers.
 //!
 //! While a publish runs, `citadel-job` reports progress to Citadel every
 //! `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` (`POST /api/v1/job/progress`).

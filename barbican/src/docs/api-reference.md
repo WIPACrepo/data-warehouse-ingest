@@ -197,7 +197,7 @@ Authorization: Bearer <jwt_token>
 `total` is the count matching the same `status` (and owner) filter (`count_documents`);
 `has_more = offset + len(inboxes) < total`. `offset` replaces the previously
 documented `skip` parameter (P1.4). `limit=0` used to remove the 1000 cap and
-a huge `offset` overflowed (REVIEW.md rev. 2, B22).
+a huge `offset` overflowed.
 
 ---
 
@@ -336,7 +336,7 @@ Progress counters (`total_files`, `processed_files`, `total_bytes`,
 `transferred_bytes`, `deleted_bytes`, on all three `*/progress` endpoints) are
 stored as signed 64-bit integers: a value above `9223372036854775807` is
 `400 validation_error` and nothing is stored. Such a body used to crash the
-handler (REVIEW.md rev. 2, B21).
+handler.
 
 Request Body:
 ```json

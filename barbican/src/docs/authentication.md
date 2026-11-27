@@ -84,7 +84,7 @@ Barbican expects JWT tokens with the following structure:
 `aud` may be a single string (as above) or a list, e.g.
 `["barbican", "account"]`, which Keycloak issues when a token has more than one
 audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
-`String`, so every list-`aud` token failed with 401; REVIEW.md rev. 2, B10.)
+`String`, so every list-`aud` token failed with 401.)
 
 **Signature:**
 - Signed with Keycloak's private RSA key
@@ -98,7 +98,7 @@ audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
 | `iss` | Must equal `{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}` | Issuer validation |
 | `aud` | Must contain `BARBICAN_KEYCLOAK_CLIENT_ID` (default `barbican`; needs a Keycloak audience mapper) | Audience validation |
 | `exp` | Must be in future (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms) | Expiration check |
-| `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (B23; was not checked) |
+| `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (was not checked) |
 | `resource_access.barbican.roles` | Must contain required role | Authorization check |
 | `preferred_username` | Required to create an inbox; identifies its owner | Ownership |
 | `uidNumber` / `gidNumber` (names configurable) | Required to create an inbox: integer or numeric string, ≥ `BARBICAN_MIN_UID` | Owner's POSIX ids |
@@ -166,7 +166,7 @@ D7) — never bare status codes.
 JWKS cannot be fetched or parsed, or the key the token names is published in
 a form Barbican cannot use (unsupported key type/curve/algorithm, or an EC
 key whose curve does not match its algorithm). A different token would not
-help, so this is not a 401 (`AuthError::is_server_side`, B23):
+help, so this is not a 401 (`AuthError::is_server_side`):
 ```json
 {
   "error": "service_unavailable",
@@ -279,7 +279,7 @@ write ⊃ {read}
 - `read` can only query inbox metadata
 - `citadel` can only call the internal state-transition endpoints
 
-> **Trust model (REVIEW.md rev. 2, B3)**: the internal routes share the
+> **Trust model**: the internal routes share the
 > public listener, and Keycloak puts `barbican` in `aud` for every user with
 > any Barbican role. They used to accept any valid token (D9), so a `read`
 > user could call `publish/complete`. They now require the `citadel` role,

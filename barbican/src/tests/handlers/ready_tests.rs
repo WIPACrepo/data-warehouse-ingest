@@ -1,4 +1,4 @@
-//! Tests for Barbican's `/ready` probe (REVIEW #6): it must reflect a real
+//! Tests for Barbican's `/ready` probe: it must reflect a real
 //! MongoDB ping, not a static "connected".
 
 #[cfg(test)]

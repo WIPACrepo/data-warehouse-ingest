@@ -81,7 +81,7 @@ impl JwtValidator {
         validation.validate_exp = true;
         // `nbf` ("not before") with the same leeway as `exp`; a token without
         // `nbf` is fine (Keycloak access tokens normally omit it). It was not
-        // checked before, although the docs described leeway for it (B23).
+        // checked before, although the docs described leeway for it.
         validation.validate_nbf = true;
         // jsonwebtoken's leeway is in SECONDS; config is in milliseconds.
         validation.leeway = self.config.leeway_secs();

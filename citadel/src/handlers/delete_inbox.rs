@@ -46,7 +46,7 @@ pub async fn delete_inbox(
         })?
         .ok_or_else(|| AppError::InboxNotFound(inbox_id.clone()))?;
 
-    // No `inbox_path` check (REVIEW.md rev. 2, B17): an inbox whose create
+    // No `inbox_path` check: an inbox whose create
     // failed has none, and refusing it left the inbox `failed` for good.
     // Whether it may be deleted is Barbican's `delete/start` decision
     // (`Ready|Failed`), and the job removes `{inbox_base}/{inbox_id}`

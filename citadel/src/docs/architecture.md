@@ -412,9 +412,9 @@ Update job: Completed / Failed / TimedOut
 
 ### 5. Fail-Fast Barbican Coordination
 
-**Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls the breaker fails calls fast for 30 s, then lets a single test call through (B25). See [Barbican Integration](barbican-integration.md#response-handling).
+**Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls the breaker fails calls fast for 30 s, then lets a single test call through. See [Barbican Integration](barbican-integration.md#response-handling).
 
-**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. Retrying a 4xx used to cost ~30 s and trip the breaker on harmless rejections (REVIEW.md B6), which then dropped terminal transitions and compensation calls.
+**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. Retrying a 4xx used to cost ~30 s and trip the breaker on harmless rejections, which then dropped terminal transitions and compensation calls.
 
 ### 6. Replay-Protected Callback Authentication
 
@@ -454,16 +454,16 @@ Update job: Completed / Failed / TimedOut
 **Decision**:
 - Citadel's `*/start` calls are the only way an inbox enters `creating`, `publishing` or `deleting` (D-B1.1). Barbican's user handlers no longer change state before triggering Citadel; Barbican waits for Citadel's answer to a publish/delete trigger (D-B1.2).
 - The create/publish/delete handlers run their state-changing work in a detached task (`job_start::run_detached`), so a client disconnect cannot stop it between `*/start` and `executor.submit` (D-B1.3).
-- Barbican's `*/start` is idempotent for the same `job_id` (D-B1.4). After a `*/start` failure, Citadel removes the job row only when the failure proves nothing happened (404/409/422, or nothing was sent); otherwise it keeps the job and compensates (REVIEW.md B7).
+- Barbican's `*/start` is idempotent for the same `job_id` (D-B1.4). After a `*/start` failure, Citadel removes the job row only when the failure proves nothing happened (404/409/422, or nothing was sent); otherwise it keeps the job and compensates.
 - Barbican's 404/409/422 from `*/start` are passed through to Citadel's caller (previously they became 502).
 
-**Rationale**: Barbican and Citadel both tried to make the `ready → publishing/deleting` step, so every publish/delete started through Barbican got a 422 at `*/start` (REVIEW.md B1). Deleting the job after an ambiguous failure could leave the inbox `publishing` with a job that no longer exists, with nothing to reconcile it. See [Barbican Integration](barbican-integration.md#compensation).
+**Rationale**: Barbican and Citadel both tried to make the `ready → publishing/deleting` step, so every publish/delete started through Barbican got a 422 at `*/start`. Deleting the job after an ambiguous failure could leave the inbox `publishing` with a job that no longer exists, with nothing to reconcile it. See [Barbican Integration](barbican-integration.md#compensation).
 
 ### 12. Shared Wire Types (D-B1.5)
 
 **Decision**: All Barbican↔Citadel JSON bodies, including Citadel's trigger responses (`JobStartedResponse`, `CreateStartedResponse`) and the `ErrorBody` both services return, are defined once in `common::api`.
 
-**Rationale**: Separate copies drifted: Barbican could not parse any successful Citadel response (REVIEW.md B2). See [common: API wire types](../../../common/src/docs/api.md).
+**Rationale**: Separate copies drifted: Barbican could not parse any successful Citadel response. See [common: API wire types](../../../common/src/docs/api.md).
 
 ### 13. The Metadata Poll Cancels Only on a Confirmed Status Change
 
@@ -471,7 +471,7 @@ Update job: Completed / Failed / TimedOut
 
 **Revision (job pods without database access)**: the poll used to run **in the job pod**, which therefore got Citadel's MongoDB URI, credentials included, as a plain pod environment variable (readable by anyone who can read the Job or Pod objects). With it, a compromised job pod could write `jobs` and `callback_nonces` and settle any job without the callback secret. Now **Citadel** runs the check in `POST /api/v1/job/progress` and answers `{"acknowledged": true, "stop": true, "stop_reason": "..."}`; the job cancels its transfer on `stop`. Job pods hold no database credential, and Citadel's HTTP API is their only coordination channel (D9). The separate `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` is removed: the check runs at the progress cadence (default 30 s instead of 15 s), and a job that cannot reach Citadel keeps transferring, as it did when MongoDB was unreachable. Alternative considered: a dedicated read-only MongoDB user via `secretKeyRef`. Rejected: it still puts a database credential into every pod that processes untrusted content, plus a second user to manage.
 
-**Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds (REVIEW.md rev. 2, B4). The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
+**Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds. The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
 
 **Trade-off**: if the inbox really is gone, the transfer runs to the end and the completion callback then fails at Barbican; the job-status poller and compensation handle that path.
 
@@ -480,8 +480,8 @@ Update job: Completed / Failed / TimedOut
 **Decision**: A publish job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, using the `warehouse_path` stored on the job when it was created (`JobType::PublishInbox.warehouse_path`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`. Kubernetes job pods mount `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` at exactly those base paths, so the paths need no translation. Delete jobs get no `WAREHOUSE_PATH`.
 
 **Rationale**:
-- Job pods used to mount an `emptyDir` at `/data` and get `/data/inboxes/<id>` and `/data/protected/<id>`. The inbox never existed there, and the pod's protected base (forwarded from Citadel) did not match `/data/protected`, so every Kubernetes publish and delete failed (REVIEW.md rev. 2, B5).
-- Both executors also ignored the inbox's `warehouse_path` and wrote to `<protected>/<inbox_id>`, while Barbican, catalog and LTA were told `warehouse_path`, where nothing was (B12). Writing to the documented location makes what they are told true; their payloads are unchanged.
+- Job pods used to mount an `emptyDir` at `/data` and get `/data/inboxes/<id>` and `/data/protected/<id>`. The inbox never existed there, and the pod's protected base (forwarded from Citadel) did not match `/data/protected`, so every Kubernetes publish and delete failed.
+- Both executors also ignored the inbox's `warehouse_path` and wrote to `<protected>/<inbox_id>`, while Barbican, catalog and LTA were told `warehouse_path`, where nothing was. Writing to the documented location makes what they are told true; their payloads are unchanged.
 - Storing the path on the job means the destination cannot change between job creation and submission, and the executors do not need a database read.
 - Paths are checked lexically (`common::warehouse`) at Barbican create and Citadel publish, and for containment by `validate_warehouse_path` in the job, so a bad path fails early with a 400 instead of leaving the inbox `failed`.
 
@@ -491,7 +491,7 @@ Update job: Completed / Failed / TimedOut
 
 **Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. Job pods get the secret from the Kubernetes Secret `CITADEL_KUBE_CALLBACK_SECRET`, which must exist in the job namespace.
 
-**Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions (REVIEW.md rev. 2, B8). Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
+**Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions. Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
 
 **Hot reload** is unchanged: the watcher only ever replaces the secret with a new non-blank value, so a running Citadel never loses it.
 
@@ -499,7 +499,7 @@ Update job: Completed / Failed / TimedOut
 
 **Decision**: `callback_nonces` stores `created_at`/`expires_at` as BSON dates, has a unique index on `nonce` and a TTL index on `expires_at`, both created at startup (failure stops Citadel). A nonce is claimed with one upsert filtered on `{nonce, expires_at <= now}` (`db::claim_nonce`): a duplicate-key error means a live nonce, i.e. a replay. It expires at `timestamp + NONCE_TTL_SECS` (`nonce_expiry`).
 
-**Rationale** (REVIEW.md rev. 2, B9):
+**Rationale**:
 - Dates were RFC 3339 strings, which TTL indexes ignore, so no nonce was ever deleted.
 - With no index on `nonce`, every callback and progress report scanned the whole, growing collection.
 - `find_one` then `insert_one` let two concurrent requests with one nonce both pass.
@@ -511,7 +511,7 @@ Update job: Completed / Failed / TimedOut
 
 **Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `interrupted` (recorded as `cancelled` for a `cancelling` job), or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
 
-**Rationale** (REVIEW.md rev. 2, B11): the old handler marked the job `cancelled` straight away and stopped there:
+**Rationale**: the old handler marked the job `cancelled` straight away and stopped there:
 - Barbican was never told, so the inbox stayed `publishing`/`deleting` for good.
 - The K8s delete orphaned the pod, and the mock never killed its process, so the work kept running.
 - A transfer that then committed had its callback dropped (`cancelled` was terminal).
@@ -527,13 +527,13 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Decision**: every job write is version-checked (`{job_id, version}` + `$inc version`) or guarded by the states it may leave, and none replaces the whole document. The one exception, `push_job_error`, only appends to `errors`. The full list is in [State Machine → Job writes and their guards](state-machine.md#job-writes-and-their-guards-b14).
 
-**Rationale** (REVIEW.md rev. 2, B14): after submit, the start sequence replaced the whole job document keyed by `job_id` alone. A fast job's callback could finish first (`completed`, version 1, with its result); the replace then put it back to `running` at version 0 and dropped the result. `record_running` now promotes only a job still as inserted, and otherwise just fills in a missing executor id. Compensation's `→ failed` had no guard and no version bump, so it could overwrite a final state, or be overwritten by a writer holding the old version.
+**Rationale**: after submit, the start sequence replaced the whole job document keyed by `job_id` alone. A fast job's callback could finish first (`completed`, version 1, with its result); the replace then put it back to `running` at version 0 and dropped the result. `record_running` now promotes only a job still as inserted, and otherwise just fills in a missing executor id. Compensation's `→ failed` had no guard and no version bump, so it could overwrite a final state, or be overwritten by a writer holding the old version.
 
 ### 19. Missed Callbacks Are Settled from Evidence, Through the Callback's Path
 
 **Decision**: the executor reports `ExecutorJobState` (`Running`, `Succeeded`, `Failed`, `NotFound`). For a `running` job that has finished without a callback, the poller records `Completed` for `Succeeded`, `Failed` for `Failed`, and for `NotFound` reads the shared storage (`storage_shows_success`: the publish destination exists, or the deleted inbox is gone). Every terminal outcome, from the callback or the poller, goes through `jobs::finish::finish_job`. Finished jobs get `barbican_synced_at` once Barbican needs nothing more; the self-heal step reads only jobs without it.
 
-**Rationale** (REVIEW.md rev. 2, B15):
+**Rationale**:
 - The poller marked every finished job without a callback `failed`, and the self-heal step then sent `publish_failure` for data that was committed.
 - Kubernetes reported a missing Job (removed 1 h after it finished, or deleted by a cancel) as `Completed`, and the mock executor reported unknown jobs as `Running`, so the executor state could not be trusted.
 - The self-heal step re-read every finished job on every tick, which grows without bound.
@@ -547,7 +547,7 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Decision**: Kubernetes jobs use `backoffLimit: 0` and a `podFailurePolicy`: `Ignore` pods with the `DisruptionTarget` condition (eviction including node drains, preemption, taint eviction, pod GC after node loss), so a replacement pod continues the job; `FailJob` on any non-zero exit of `citadel-job`. On SIGTERM without success the job reports `interrupted`, which is not final: Citadel records an `interrupted` entry and leaves the job `running` (or ends it `cancelled` if it was `cancelling`). The fourth interruption (`MAX_INTERRUPTIONS = 3`) removes the Job and fails it with `too_many_interruptions`. Every run is safe to repeat: the atomic transfer removes stale temp dirs and uses a commit marker (`{leaf}.citadel-commit`) to finish an interrupted cleanup instead of copying again; delete treats a missing inbox as done; taking ownership of the inbox accepts entries already owned by the service account, so it is repeatable too (decision 23). Requires Kubernetes >= 1.26 and `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
-**Rationale** (REVIEW.md rev. 2, B16): with `backoffLimit: 1`, a pod that exited 1 after reporting `failed` was run again, repeating a publish or delete that Barbican already considered failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
+**Rationale**: with `backoffLimit: 1`, a pod that exited 1 after reporting `failed` was run again, repeating a publish or delete that Barbican already considered failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
 
 **Alternatives considered**: Citadel resubmitting a new Job per attempt (more moving parts: attempt numbers on callbacks, one Job name per attempt; the rerun-safety work is the same); retrying every failure (repeats real failures); a commit point stored in MongoDB through the progress endpoint (needs the pod to report and read it; a file next to the destination is atomic with the rename and needs nothing else).
 
@@ -557,13 +557,13 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Decision**: services run in production mode unless `CI_TESTING` is set to a non-empty value (`common::config::is_testing_mode`). Testing mode only allows a missing Keycloak URL (localhost default) and missing/static service tokens; every other check applies in both modes. Startup also rejects: an unparseable Keycloak or peer-service URL, empty realm/client ID, unsupported algorithm names, `0` for transfer and interval settings, an unknown executor name, and (Kubernetes) a missing `CITADEL_KUBE_CALLBACK_BASE_URL`.
 
-**Rationale** (REVIEW.md rev. 2, B19): production checks were opt-in through `PRODUCTION=true` (exact string), so forgetting or mistyping it disabled them silently. The localhost check matched only the exact default URL; requiring the URL in production replaces it without guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel accepted values its job pods reject, so every job failed; the job callback host was hard-coded to `citadel.citadel.svc`.
+**Rationale**: production checks were opt-in through `PRODUCTION=true` (exact string), so forgetting or mistyping it disabled them silently. The localhost check matched only the exact default URL; requiring the URL in production replaces it without guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel accepted values its job pods reject, so every job failed; the job callback host was hard-coded to `citadel.citadel.svc`.
 
 ### 22. Copy Only the File the Scan Approved
 
 **Decision**: the transfer's scan records the `(device, inode)` of every file it approves (for an approved symlink, the resolved target's) and sends it with the path (`CopySource`). The copy worker opens regular entries with `O_NOFOLLOW` and checks the opened descriptor with `fstat`: a regular file with the same `(device, inode)`. Otherwise `SourceChangedDuringTransfer` fails the whole transfer at once (`TransferContext::abort`), with an audit event and a metric.
 
-**Rationale** (REVIEW.md rev. 2, B20): submitters write directly on the filesystem (possibly NFS) and own their files, so they can change an inbox during a transfer; the chmod lock covers only the top-level directory and owners can undo it. Swapping `sub/a.txt` for a symlink to a file outside the inbox after the scan copied that file into the warehouse. Checking the opened descriptor closes the window whatever changed along the path; `O_NOFOLLOW` alone would only cover the last component.
+**Rationale**: submitters write directly on the filesystem (possibly NFS) and own their files, so they can change an inbox during a transfer; the chmod lock covers only the top-level directory and owners can undo it. Swapping `sub/a.txt` for a symlink to a file outside the inbox after the scan copied that file into the warehouse. Checking the opened descriptor closes the window whatever changed along the path; `O_NOFOLLOW` alone would only cover the last component.
 
 **Alternatives considered**: stopping writes at the upload layer, freezing the whole tree (owners can undo it), moving the inbox out of reach (open NFS handles survive a rename), filesystem snapshots (Ceph possible, NFS not, and much more work), mounting only this inbox in the job pod (approved external symlinks may point elsewhere on the mount). All depend on infrastructure or are partial; the descriptor check works regardless of how uploads happen.
 

@@ -182,7 +182,7 @@ mod tests {
         serde_json::from_value(raw)
     }
 
-    /// B10: `aud` may be a single string or a list.
+    /// `aud` may be a single string or a list.
     #[test]
     fn test_aud_string_or_list() {
         assert_eq!(

@@ -70,7 +70,7 @@ async fn create_steps(
 
     // Signal start of creation to Barbican. A definite rejection means the
     // inbox never moved; an ambiguous failure may have committed, so move the
-    // inbox out of `creating` (REVIEW.md B7).
+    // inbox out of `creating`.
     if let Err(e) = state
         .barbican_client
         .create_start(&object_id, &job_id)

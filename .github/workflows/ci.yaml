@@ -10,7 +10,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # Testing mode: services default to production mode; CI_TESTING relaxes
-  # the Keycloak URL default and service-token requirements (REVIEW.md B19).
+  # the Keycloak URL default and service-token requirements.
   CI_TESTING: "1"
 
 jobs:

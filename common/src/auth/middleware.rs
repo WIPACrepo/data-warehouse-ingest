@@ -34,8 +34,7 @@ pub struct AuthMiddlewareState {
 /// Authorization is [`is_authorized`]: the service's `admin` role, or any of
 /// `required_roles`. The check fails closed: an empty `required_roles` list
 /// admits `admin` only. (It used to disable the role gate entirely, which
-/// left Barbican's internal routes open to every token holder; REVIEW.md
-/// rev. 2, B3.)
+/// left Barbican's internal routes open to every token holder.)
 pub async fn auth_middleware(
     State(state): State<Arc<AuthMiddlewareState>>,
     mut request: Request,
@@ -60,7 +59,7 @@ pub async fn auth_middleware(
         Ok(claims) => claims,
         Err(e) => {
             tracing::warn!("JWT validation failed: {}", redact_auth_error(&e));
-            // One mapping for 401 vs 503 (`AuthError::is_server_side`, B23).
+            // One mapping for 401 vs 503 (`AuthError::is_server_side`).
             return Err(if e.is_server_side() {
                 AppError::ServiceUnavailable("JWT verification temporarily unavailable".to_string())
             } else {

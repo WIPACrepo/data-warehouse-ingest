@@ -73,7 +73,7 @@ pub async fn list_jobs(
     let mut filter = doc! {};
 
     if let Some(status) = params.status {
-        // An unknown status used to match nothing silently (B24).
+        // An unknown status used to match nothing silently.
         let status = status.trim().to_lowercase();
         if !JOB_STATUSES.contains(&status.as_str()) {
             return Err(AppError::ValidationError(format!(
@@ -115,7 +115,7 @@ pub async fn list_jobs(
             job_id: job.job_id,
             inbox_id: job.inbox_id.to_string(),
             job_type: job_type_str.to_string(),
-            // `timed_out`, as stored and documented (`{:?}` gave `timedout`, B24).
+            // `timed_out`, as stored and documented (`{:?}` gave `timedout`).
             status: crate::jobs::finish::status_str(&job.status).to_string(),
             created_at: job.created_at,
         });
