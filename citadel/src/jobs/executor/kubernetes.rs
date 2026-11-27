@@ -13,8 +13,8 @@ use crate::models::JobDB;
 use k8s_openapi::api::batch::v1::Job as K8sJob;
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, PodSpec,
-    PodTemplateSpec, ResourceRequirements, Secret, SecretVolumeSource, SecurityContext, Volume,
-    VolumeMount,
+    PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret, SecretVolumeSource,
+    SecurityContext, Volume, VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -341,8 +341,14 @@ impl KubernetesExecutor {
             containers: vec![container],
             restart_policy: Some("Never".to_string()),
             service_account_name: Some("citadel-job".to_string()),
+            // Neither container calls the Kubernetes API: no token to steal.
+            automount_service_account_token: Some(false),
             security_context: Some(PodSecurityContext {
                 run_as_non_root: Some(true),
+                seccomp_profile: Some(SeccompProfile {
+                    type_: "RuntimeDefault".to_string(),
+                    ..Default::default()
+                }),
                 run_as_user: Some(i64::from(config.service_uid)),
                 run_as_group: Some(i64::from(config.service_gid)),
                 // No `fs_group`: the kubelet would recursively chgrp the
@@ -1155,6 +1161,17 @@ pub(crate) mod storage_tests {
             env["CITADEL_CALLBACK_URL"],
             "http://citadel.dw.svc.cluster.local:8081/api/v1/job/callback"
         );
+    }
+
+    /// Job pods get no service-account token and the runtime's default
+    /// seccomp profile.
+    #[test]
+    fn test_pod_hardening() {
+        let id = ObjectId::new();
+        let pod = pod(&storage_config(), publish(id, "/a"), id);
+        assert_eq!(pod.automount_service_account_token, Some(false));
+        let seccomp = pod.security_context.unwrap().seccomp_profile.unwrap();
+        assert_eq!(seccomp.type_, "RuntimeDefault");
     }
 
     #[test]

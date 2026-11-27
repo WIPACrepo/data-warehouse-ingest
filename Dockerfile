@@ -43,3 +43,7 @@ RUN chown root:root /usr/local/cargo/bin/citadel-mkinbox && \
 FROM gcr.io/distroless/cc-debian13:latest@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44
 # Copy everything from the standard cargo bin directory
 COPY --from=builder /usr/local/cargo/bin/ /usr/local/bin/
+# Not root by default: the service account's default uid/gid
+# (CITADEL_SERVICE_UID/GID). Deployments set runAsUser explicitly; only the
+# take-over init container runs as uid 0, and it says so in its spec.
+USER 1000:1000

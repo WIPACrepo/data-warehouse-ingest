@@ -195,6 +195,7 @@ Job pods process untrusted user content, so they get as little as possible:
 |------------|-----------------|-------|
 | MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response (architecture decision 13). Previously the full URI, credentials included, was a plain pod env var |
 | Per-job key | Yes, its own only (per-job Secret `citadel-job-{job_id}-key`, read-only volume) | Signs the job's callback and progress requests; valid for its own job only. Derived from Citadel's master secret, which is never mounted into job pods ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)). Previously one shared secret was mounted into every job pod, so any job could settle any other job |
+| Kubernetes API token | **No** (`automountServiceAccountToken: false`) | Neither container calls the API. Pods also run with seccomp `RuntimeDefault`; the image's default user is `1000:1000`, not root |
 
 ## Inbox Take-Over (DESIGN_GOALS F11)
 
