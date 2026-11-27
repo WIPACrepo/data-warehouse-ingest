@@ -43,6 +43,9 @@ impl CitadelClient {
     ) -> Result<Self, CitadelError> {
         let timeout = Duration::from_secs(config.citadel_api_timeout_secs);
         let client = Client::builder()
+            // Never follow redirects: the configured URL is the only target
+            // (a redirect could downgrade to http or leave the trusted host).
+            .redirect(reqwest::redirect::Policy::none())
             // A connect that hangs counts as a connection failure and is
             // retried; bound it so retries stay within the deadline.
             .connect_timeout(CONNECT_TIMEOUT.min(timeout))

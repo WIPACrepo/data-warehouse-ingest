@@ -157,16 +157,14 @@ impl Config {
                 ),
             ));
         }
-        // A typo used to surface only as failed Citadel calls.
-        if !common::config::is_http_url(&config.citadel_api_url) {
-            return Err(ConfigError::InvalidValue(
-                "BARBICAN_CITADEL_API_URL".to_string(),
-                format!(
-                    "'{}' is not an http(s) URL with a host",
-                    config.citadel_api_url
-                ),
-            ));
-        }
+        // A typo used to surface only as failed Citadel calls; https outside
+        // testing mode (service tokens travel on this connection).
+        common::config::check_service_url(
+            "BARBICAN_CITADEL_API_URL",
+            &config.citadel_api_url,
+            common::config::is_testing_mode(&lookup),
+        )
+        .map_err(|e| ConfigError::InvalidValue("BARBICAN_CITADEL_API_URL".to_string(), e))?;
         Ok(config)
     }
 }

@@ -786,6 +786,26 @@ impl CitadelConfig {
         Ok(())
     }
 
+    /// URLs the Citadel service calls must use `https` outside testing mode
+    /// (`common::config::check_service_url`): `CITADEL_BARBICAN_API_URL`
+    /// (service tokens travel on it) and, with the Kubernetes executor,
+    /// `CITADEL_KUBE_CALLBACK_BASE_URL` (job pods reach Citadel through the
+    /// TLS gateway). Service only: job pods load this config too, without
+    /// these variables.
+    pub fn validate_service_urls(&self, testing_mode: bool) -> Result<(), ConfigError> {
+        let check = |var: &str, url: &str| {
+            common::config::check_service_url(var, url, testing_mode)
+                .map_err(|e| ConfigError::InvalidValue(var.to_string(), e))
+        };
+        check("CITADEL_BARBICAN_API_URL", &self.barbican_api_url)?;
+        if self.job_executor == JobExecutorType::Kubernetes
+            && let Some(url) = &self.kube_callback_base_url
+        {
+            check("CITADEL_KUBE_CALLBACK_BASE_URL", url)?;
+        }
+        Ok(())
+    }
+
     /// Production mode requires a global byte cap
     /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`): without it one inbox could fill
     /// the warehouse filesystem. Testing mode may leave it unset

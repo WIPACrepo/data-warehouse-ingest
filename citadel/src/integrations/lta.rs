@@ -45,11 +45,14 @@ impl HttpLtaNotifier {
         Self {
             config: config.clone(),
             client: reqwest::Client::builder()
+                // Never follow redirects: the configured URL is the only target
+                // (a redirect could downgrade to http or leave the trusted host).
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(
                     config.lta_notify_timeout_secs,
                 ))
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS backend) must initialize"),
             lta_url: lta_url
                 .unwrap_or_else(|| "http://lta:8080/api/v1/archive-request".to_string()),
         }

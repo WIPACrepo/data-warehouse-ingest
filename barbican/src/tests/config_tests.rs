@@ -4,12 +4,36 @@ use std::collections::HashMap;
 
 use crate::config::{Config, ConfigError};
 
+/// Load in testing mode (`CI_TESTING`), where the `http://` default
+/// Citadel URL is accepted; see [`load_production`].
 fn load(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    let mut all = vars.to_vec();
+    all.push((common::config::TESTING_MODE_VAR, "1"));
+    load_production(&all)
+}
+
+/// Load exactly `vars` (production mode unless `CI_TESTING` is among them).
+fn load_production(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
     let map: HashMap<String, String> = vars
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     Config::from_lookup(|n| map.get(n).cloned())
+}
+
+/// Production requires https for the Citadel URL (service tokens travel
+/// on it); the plain-http default only works in testing mode.
+#[test]
+fn test_citadel_api_url_requires_https_in_production() {
+    let err = load_production(&[]).unwrap_err().to_string();
+    assert!(
+        err.contains("BARBICAN_CITADEL_API_URL") && err.contains("https"),
+        "{err}"
+    );
+    let c =
+        load_production(&[("BARBICAN_CITADEL_API_URL", "https://citadel.example.org")]).unwrap();
+    assert_eq!(c.citadel_api_url, "https://citadel.example.org");
+    assert!(load(&[]).is_ok());
 }
 
 #[test]

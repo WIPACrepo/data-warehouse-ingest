@@ -139,13 +139,31 @@ mod tests {
                 "{vars:?}: {err}"
             );
         }
-        // An explicit URL is accepted, localhost included (sidecar, port-forward).
+        // An explicit https URL is accepted.
         let config = AuthConfig::from_lookup(
             "BARBICAN",
-            prod_lookup(&[("BARBICAN_KEYCLOAK_URL", "http://localhost:8080")]),
+            prod_lookup(&[("BARBICAN_KEYCLOAK_URL", "https://kc.example.org/")]),
         )
         .unwrap();
-        assert_eq!(config.keycloak_url, "http://localhost:8080");
+        assert_eq!(config.keycloak_url, "https://kc.example.org");
+    }
+
+    /// Whoever controls the JWKS can forge any token, so production refuses
+    /// plain http for Keycloak, localhost included; testing mode allows it.
+    #[test]
+    fn test_production_requires_https_keycloak() {
+        for url in ["http://kc.example.org", "http://localhost:8080"] {
+            let err =
+                AuthConfig::from_lookup("BARBICAN", prod_lookup(&[("BARBICAN_KEYCLOAK_URL", url)]))
+                    .unwrap_err()
+                    .to_string();
+            assert!(err.contains("https"), "{url}: {err}");
+            assert!(
+                AuthConfig::from_lookup("BARBICAN", lookup(&[("BARBICAN_KEYCLOAK_URL", url)]))
+                    .is_ok(),
+                "testing mode: {url}"
+            );
+        }
     }
 
     /// `PRODUCTION` is no longer read; only `CI_TESTING` changes the mode.

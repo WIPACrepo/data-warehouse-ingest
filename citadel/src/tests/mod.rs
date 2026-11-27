@@ -1810,6 +1810,37 @@ mod config_tests {
         assert!(parse_inbox_collection("  ").is_err());
     }
 
+    /// URLs the service calls need https outside testing mode; the callback
+    /// URL only matters with the Kubernetes executor.
+    #[test]
+    fn test_validate_service_urls() {
+        let https = CitadelConfig {
+            barbican_api_url: "https://barbican.example.org".into(),
+            ..CitadelConfig::default()
+        };
+        assert!(https.validate_service_urls(false).is_ok());
+        // Default http://barbican:8080: testing mode only.
+        assert!(CitadelConfig::default().validate_service_urls(true).is_ok());
+        let err = CitadelConfig::default()
+            .validate_service_urls(false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("CITADEL_BARBICAN_API_URL"), "{err}");
+
+        let k8s = CitadelConfig {
+            job_executor: JobExecutorType::Kubernetes,
+            kube_callback_base_url: Some("http://citadel.dw.svc:8081".into()),
+            ..https.clone()
+        };
+        let err = k8s.validate_service_urls(false).unwrap_err().to_string();
+        assert!(err.contains("CITADEL_KUBE_CALLBACK_BASE_URL"), "{err}");
+        let k8s = CitadelConfig {
+            kube_callback_base_url: Some("https://citadel.example.org".into()),
+            ..k8s
+        };
+        assert!(k8s.validate_service_urls(false).is_ok());
+    }
+
     /// The Kubernetes executor needs the job volumes file and absolute base
     /// paths; the mock executor needs neither.
     #[test]

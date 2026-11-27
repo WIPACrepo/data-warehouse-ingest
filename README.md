@@ -251,7 +251,7 @@ prefix `{P}` = `BARBICAN` or `CITADEL`:
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `{P}_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed |
+| `{P}_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed; `https` required outside testing mode |
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | |
 | `{P}_KEYCLOAK_CLIENT_ID` | `barbican` / `citadel` | Expected `aud`; requires a Keycloak audience mapper |
 | `{P}_ALLOWED_ALGORITHMS` | `RS256` | Any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
@@ -426,6 +426,14 @@ Breaking configuration changes in this release:
   `BARBICAN_REQUIRED_ROLES` / `CITADEL_REQUIRED_ROLES` from deployments:
   setting either is now a startup error. Users who only hold `read` lose
   write access, as documented.
+- **`https` required for service URLs in production.** `{P}_KEYCLOAK_URL`,
+  `BARBICAN_CITADEL_API_URL`, `CITADEL_BARBICAN_API_URL` and (Kubernetes)
+  `CITADEL_KUBE_CALLBACK_BASE_URL` must use `https` unless `CI_TESTING` is
+  set; there is no override, `http://localhost` included. Point them at the
+  services' TLS gateway domains (the `http://citadel:8081` /
+  `http://barbican:8080` defaults now only work in testing mode), and let
+  job pods reach Citadel's gateway in the network policies. HTTP clients no
+  longer follow redirects.
 - **Warehouse paths may not nest with open inboxes.** Creating an inbox is
   refused (`400`) when its `warehouse_path` is above or below the path of
   another inbox that is not yet published or deleted, or above a published

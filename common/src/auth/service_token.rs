@@ -202,9 +202,12 @@ impl ServiceTokenProvider {
         Self {
             source,
             client: reqwest::Client::builder()
+                // Never follow redirects: the configured URL is the only target
+                // (a redirect could downgrade to http or leave the trusted host).
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS backend) must initialize"),
             cache: Mutex::new(None),
             refresh_lock: Mutex::new(()),
         }

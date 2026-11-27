@@ -475,11 +475,14 @@ impl BarbicanClient {
     pub fn new(config: CitadelConfig) -> Self {
         Self {
             client: reqwest::Client::builder()
+                // Never follow redirects: the configured URL is the only target
+                // (a redirect could downgrade to http or leave the trusted host).
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(
                     config.barbican_api_timeout_secs,
                 ))
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS backend) must initialize"),
             config,
             metrics: None,
             breaker_open: std::sync::atomic::AtomicU8::new(0),

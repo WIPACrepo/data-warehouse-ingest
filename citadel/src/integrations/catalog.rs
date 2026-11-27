@@ -44,11 +44,14 @@ impl HttpCatalogNotifier {
         Self {
             config: config.clone(),
             client: reqwest::Client::builder()
+                // Never follow redirects: the configured URL is the only target
+                // (a redirect could downgrade to http or leave the trusted host).
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(
                     config.catalog_notify_timeout_secs,
                 ))
                 .build()
-                .unwrap_or_default(),
+                .expect("HTTP client (TLS backend) must initialize"),
             catalog_url: catalog_url
                 .unwrap_or_else(|| "http://catalog:8080/api/v1/notify".to_string()),
         }

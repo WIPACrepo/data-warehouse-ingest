@@ -276,7 +276,7 @@ Configuration for communication with the Citadel backend service.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BARBICAN_CITADEL_API_URL` | `http://citadel:8081` | Citadel API base URL |
+| `BARBICAN_CITADEL_API_URL` | `http://citadel:8081` (testing mode only) | Citadel API base URL (its TLS gateway domain). **`https` required outside testing mode** (an on-path attacker could otherwise forge tokens via the JWKS, steal client secrets or replay service tokens). Redirects are not followed |
 | `BARBICAN_CITADEL_API_TIMEOUT_SECS` | `30` | **Total** time a trigger may wait for Citadel, retries included (5 s connect timeout per attempt). Keep it above `CITADEL_REQUEST_TIMEOUT_SECS` (25). Running out is 502 "outcome unknown", not retried ([budget](citadel-integration.md)) |
 | `BARBICAN_REQUEST_TIMEOUT_SECS` | `45` | Request timeout for Barbican's routes; must exceed `BARBICAN_CITADEL_API_TIMEOUT_SECS` (startup error otherwise), since publish/delete wait for Citadel |
 | `BARBICAN_CITADEL_API_RETRY_MAX` | `3` | Maximum attempts for a trigger that could not be **delivered** (connection failure). Timeouts are never retried: the trigger is not idempotent |

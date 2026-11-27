@@ -830,6 +830,9 @@ async fn send_callback(config: &JobConfig, status: &str, result: &TransferResult
     );
 
     let client = reqwest::Client::builder()
+        // Never follow redirects: the configured URL is the only target
+        // (a redirect could downgrade to http or leave the trusted host).
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| JobError::CallbackFailed(format!("Failed to build HTTP client: {}", e)))?;
@@ -950,6 +953,9 @@ async fn send_progress(
     let url = format!("{}/api/v1/job/progress", config.citadel_base_url());
 
     let client = match reqwest::Client::builder()
+        // Never follow redirects: the configured URL is the only target
+        // (a redirect could downgrade to http or leave the trusted host).
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
     {

@@ -116,10 +116,13 @@ impl JwksCache {
 
     fn http_client(timeout: Duration) -> reqwest::Client {
         reqwest::Client::builder()
+            // Never follow redirects: the configured URL is the only target
+            // (a redirect could downgrade to http or leave the trusted host).
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT.min(timeout))
             .timeout(timeout)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("HTTP client (TLS backend) must initialize")
     }
 
     /// Fetch the keys once at startup. A failure is logged, not fatal: the

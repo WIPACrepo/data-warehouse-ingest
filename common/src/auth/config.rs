@@ -149,6 +149,9 @@ impl AuthConfig {
         };
 
         config.validate_with(prefix)?;
+        // Whoever controls the JWKS can forge any token: https in production.
+        crate::config::check_service_url(&var("KEYCLOAK_URL"), &config.keycloak_url, testing)
+            .map_err(ConfigError::InvalidValue)?;
         Ok(config)
     }
 

@@ -329,7 +329,7 @@ worker removes inbox directory → callback → delete_complete / delete_failure
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
+| `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` (testing mode only) | Barbican API base URL; `https` required outside testing mode; redirects are not followed |
 | `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Retries per call after the first attempt; also the circuit-breaker trip threshold |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, capped 30s) |
 | `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |

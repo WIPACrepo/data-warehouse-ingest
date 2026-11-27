@@ -384,7 +384,7 @@ is not supported.
 | Variable | Default | Set on | Description |
 |----------|---------|--------|-------------|
 | `CITADEL_JOB_CALLBACK_SECRET_FILE` | `/etc/citadel/secrets/callback-secret` | Citadel service | Path to the **master** secret from which each job's key is derived. **Required**: Citadel exits at startup if it is missing, unreadable or blank. Never leaves Citadel and is not mounted into job pods |
-| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Citadel service | Base URL job pods use to reach Citadel, e.g. `http://citadel.data-warehouse.svc.cluster.local:8081`; the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host |
+| `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Citadel service | Base URL job pods use to reach Citadel, e.g. `https://citadel.example.org` (Citadel's TLS gateway domain; `https` required outside testing mode, so network policies must let job pods reach the gateway); the callback is `{base}/api/v1/job/callback`. Replaces a hard-coded `citadel.citadel.svc` host |
 | `CITADEL_JOB_KEY_FILE` | `/etc/citadel/job-key/job-key` | `citadel-job` (set by the executor) | File holding this job's own key. The Kubernetes executor mounts the per-job Secret `citadel-job-{job_id}-key` here (read-only); the mock executor points it at a `0600` temp file. A missing or empty file fails the job's callbacks |
 
 Each job gets `job_key = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, derived at job start and passed to the executor. `citadel-job` signs every callback and progress report with it and sends `X-Citadel-Signature: v1=<hex>` (no `Authorization` header); see [architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key). Requests with a Bearer JWT must instead carry Citadel `admin` and need no signature (D11, see [Job Route Security](authentication.md#job-route-security)). On the worker path Citadel derives the key of the body's `job_id`, verifies the signature in constant time and rejects a missing/invalid one with `401 invalid_callback_signature`; a valid signature only lets a job act for itself. If no master is loaded, which `main` prevents, the worker path is closed (`503`) and job starts fail. The master is hot-reloaded from this file via the `notify` watcher; changing it invalidates the keys of running jobs, whose results the poller then settles ([architecture decision 19](architecture.md#19-missed-callbacks-are-settled-from-evidence-through-the-callbacks-path)).
@@ -401,7 +401,7 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` | Barbican API base URL |
+| `CITADEL_BARBICAN_API_URL` | `http://barbican:8080` (testing mode only) | Barbican API base URL (its TLS gateway domain). **`https` required outside testing mode** (an on-path attacker could otherwise forge tokens via the JWKS, steal client secrets or replay service tokens). Checked at service startup only (`validate_service_urls`; job pods do not use it). Redirects are not followed |
 | `CITADEL_BARBICAN_API_RETRY_MAX` | `2` | Max retries for Barbican API calls (transport errors, timeouts, 429, 5xx only; 4xx is never retried) |
 | `CITADEL_BARBICAN_BREAKER_THRESHOLD` | `5` | Consecutive failed Barbican calls (each after its retries) that open the circuit breaker; must be `>= 1`. It used to be the retry count |
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, max 30s) |
@@ -593,12 +593,12 @@ CITADEL_KUBE_NAMESPACE=citadel-jobs
 # inbox, protected and link_sources volumes (ConfigMap mounted into the
 # Citadel pod); the link_sources mount paths are the external-symlink roots
 CITADEL_KUBE_JOB_VOLUMES_FILE=/etc/citadel-config/job-volumes.json
-CITADEL_KUBE_CALLBACK_BASE_URL=http://citadel.data-warehouse.svc.cluster.local:8081
+CITADEL_KUBE_CALLBACK_BASE_URL=https://citadel.example.org
 CITADEL_JOB_IMAGE=registry.example.com/citadel:latest
 CITADEL_JOB_MAX_DURATION_SECS=86400
 
 # Barbican
-CITADEL_BARBICAN_API_URL=http://barbican.data-warehouse.svc.cluster.local:8080
+CITADEL_BARBICAN_API_URL=https://barbican.example.org
 CITADEL_BARBICAN_API_RETRY_MAX=2
 CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 CITADEL_BARBICAN_CLIENT_ID=citadel-service   # required in production mode

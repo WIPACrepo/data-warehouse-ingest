@@ -58,6 +58,32 @@ mod tests {
         }
     }
 
+    /// The JWKS client does not follow redirects: a redirect could take
+    /// the fetch to plain http or to another host serving forged keys.
+    #[tokio::test]
+    async fn test_jwks_fetch_does_not_follow_redirects() {
+        let keys = Server::start(test_signing_jwks()).await;
+        let target = keys.url.clone();
+        let app = Router::new().route(
+            "/certs",
+            get(move || {
+                let target = target.clone();
+                async move { axum::response::Redirect::temporary(&target) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/certs", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let cache = JwksCache::new(url, 3600);
+        cache.initialize().await.unwrap(); // logs the failed fetch
+        assert!(
+            cache.get_jwks().await.is_err(),
+            "no keys: the redirect must not be followed"
+        );
+        assert_eq!(keys.hits(), 0, "the redirect target was fetched");
+    }
+
     /// A key set that does not contain the test signing key.
     fn other_keys() -> Value {
         let mut jwks = test_signing_jwks();

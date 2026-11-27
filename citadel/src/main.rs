@@ -45,6 +45,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         error!("Invalid job storage configuration: {}", e);
         e
     })?;
+    // https for the URLs Citadel calls, outside testing mode.
+    config
+        .validate_service_urls(common::config::testing_mode_from_env())
+        .map_err(|e| {
+            error!("Invalid service URL: {}", e);
+            e
+        })?;
     // Global byte cap per publish (decision 26): required in production.
     config
         .validate_byte_cap(common::config::testing_mode_from_env())

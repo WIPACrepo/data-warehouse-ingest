@@ -32,6 +32,27 @@ pub fn is_http_url(value: &str) -> bool {
     })
 }
 
+/// Check a URL a service calls (Keycloak, the other service, the job
+/// callback): an `http`/`https` URL with a host, and **`https`** unless
+/// `testing` (`CI_TESTING`). Over plain HTTP an on-path attacker could serve
+/// their own JWKS (and forge any token), steal client secrets, or replay
+/// service tokens. The message names `var`.
+pub fn check_service_url(var: &str, value: &str, testing: bool) -> Result<(), String> {
+    let Some(url) = reqwest::Url::parse(value.trim()).ok().filter(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
+    }) else {
+        return Err(format!(
+            "{var} must be an http(s) URL with a host, got '{value}'"
+        ));
+    };
+    if url.scheme() != "https" && !testing {
+        return Err(format!(
+            "{var} must use https outside testing mode ({TESTING_MODE_VAR}), got '{value}'"
+        ));
+    }
+    Ok(())
+}
+
 /// Log the mode a service starts in; testing mode is a warning, since its
 /// relaxations must never reach a real deployment.
 pub fn log_run_mode(service: &str) {

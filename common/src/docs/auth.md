@@ -64,7 +64,7 @@ let auth_config = common::AuthConfig::from_lookup("CITADEL", |name| map.get(name
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `{P}_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak **base URL, including any path prefix** — e.g. `https://kc.example.com/auth` for legacy Keycloak (< 17). A trailing `/` is trimmed. |
+| `{P}_KEYCLOAK_URL` | `http://localhost:8080` (testing mode only) | Keycloak **base URL, including any path prefix** — e.g. `https://kc.example.com/auth` for legacy Keycloak (< 17). A trailing `/` is trimmed. Must use **`https`** outside testing mode (`common::config::check_service_url`): whoever serves the JWKS can forge any token. No override. |
 | `{P}_KEYCLOAK_REALM` | `data-warehouse` | Realm name. |
 | `{P}_KEYCLOAK_CLIENT_ID` | lowercased prefix (`barbican` / `citadel`) | Expected `aud` claim. Keycloak only puts the client ID into `aud` when an **audience mapper** is configured for the client. |
 | ~~`{P}_REQUIRED_ROLES`~~ | — | **Removed**; setting it is a startup error. Roles are fixed per route: see [Role Checks](#role-checks). |
