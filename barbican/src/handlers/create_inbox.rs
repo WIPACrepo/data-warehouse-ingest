@@ -24,9 +24,10 @@ pub struct CreateInboxResponse {
 /// Inserts an `Active` inbox and fires the Citadel create trigger
 /// asynchronously, returning `202 Accepted` immediately. `warehouse_path`
 /// must pass `common::warehouse` rules and is stored canonically
-/// (`/a/b`). A duplicate
-/// `warehouse_path` is rejected: the fast in-process check returns 400, and
-/// the unique index on `warehouse_path` turns a concurrent race into a 409.
+/// (`/a/b`). A path that is taken, or nested with another open inbox's path
+/// (or above a published one), is rejected with 400
+/// (`common::warehouse::conflict_filter`); the unique index on
+/// `warehouse_path` turns a concurrent exact duplicate into a 409.
 ///
 /// The caller becomes the inbox's owner: `preferred_username` and the POSIX
 /// uid/gid from the configured token claims (never from the request body).
@@ -45,16 +46,23 @@ pub async fn create_inbox(
     let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
         .map_err(AppError::ValidationError)?;
 
-    // Check for existing inbox with same warehouse_path (fast, friendly 400)
+    // Path rules (`common::warehouse::conflict_filter`): the exact path is
+    // taken forever; an open inbox blocks paths above and below it; a
+    // published one blocks paths above it. One query, friendly 400.
+    //
+    // Not atomic: two concurrent creates of nested paths can both pass.
+    // The unique index still stops exact duplicates (409); for nesting the
+    // worst case is a later publish of the outer path failing at Citadel's
+    // commit (its destination is not empty), which the policy allows.
     let existing = state
         .store
-        .find_one(doc! { "warehouse_path": &warehouse_path })
+        .find_one(common::warehouse::conflict_filter(&warehouse_path))
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?;
 
-    if existing.is_some() {
+    if let Some(existing) = existing {
         return Err(AppError::ValidationError(
-            "An inbox already exists for this warehouse path".to_string(),
+            common::warehouse::conflict_message(&warehouse_path, &existing),
         ));
     }
 

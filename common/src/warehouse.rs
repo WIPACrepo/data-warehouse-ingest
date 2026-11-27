@@ -59,3 +59,87 @@ pub fn canonical_warehouse_path(raw: &str) -> Result<String, String> {
     let rel = relative_warehouse_path(raw)?;
     Ok(format!("/{}", rel.to_string_lossy()))
 }
+
+// ---------------------------------------------------------------------------
+// Nesting rules between inboxes
+// ---------------------------------------------------------------------------
+//
+// Policy (first come, first served; no namespaces):
+//
+// | Other inbox's path is ... | other inbox open | published | deleted |
+// |---------------------------|------------------|-----------|---------|
+// | the same path             | refused          | refused   | refused (paths are never reused) |
+// | an ancestor of the new one| refused          | allowed (the new data lands inside that dataset) | allowed |
+// | a descendant of the new one| refused         | refused (the new publish could never commit: its destination already has content) | allowed |
+//
+// "Open" is every status except `published` and `deleted` (a `failed` inbox
+// still holds its path until it is deleted).
+
+use crate::models::{InboxDB, InboxStatus};
+use mongodb::bson::{Bson, Document, doc};
+
+/// The canonical paths of every ancestor of the canonical path `path`,
+/// outermost first: `"/a/b/c"` → `["/a", "/a/b"]`.
+pub fn ancestor_paths(path: &str) -> Vec<String> {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    (1..segments.len())
+        .map(|n| format!("/{}", segments[..n].join("/")))
+        .collect()
+}
+
+/// An anchored regular expression matching the canonical paths strictly
+/// below the canonical path `path`: `"/a.b"` → `"^/a\.b/"`. Every ASCII
+/// character other than a letter or digit is escaped, so names are matched
+/// literally.
+pub fn descendant_regex(path: &str) -> String {
+    let mut re = String::from("^");
+    for c in path.chars() {
+        if c.is_ascii() && !c.is_ascii_alphanumeric() {
+            re.push('\\');
+        }
+        re.push(c);
+    }
+    re.push('/');
+    re
+}
+
+fn status(s: InboxStatus) -> Bson {
+    mongodb::bson::to_bson(&s).expect("InboxStatus serializes")
+}
+
+/// One MongoDB filter matching every inbox that blocks a new inbox at the
+/// canonical `path` (table above). The exact-path and prefix-regex parts use
+/// the `warehouse_path` index.
+pub fn conflict_filter(path: &str) -> Document {
+    let open = doc! { "$nin": [status(InboxStatus::Published), status(InboxStatus::Deleted)] };
+    doc! {
+        "$or": [
+            { "warehouse_path": path },
+            { "warehouse_path": { "$in": ancestor_paths(path) }, "status": open },
+            {
+                "warehouse_path": { "$regex": descendant_regex(path) },
+                "status": { "$ne": status(InboxStatus::Deleted) },
+            },
+        ]
+    }
+}
+
+/// Why `existing` (found by [`conflict_filter`]) blocks a new inbox at
+/// `path`, as a user-facing message. Another user's path is only named
+/// when it is an ancestor, which the caller's own path already reveals.
+pub fn conflict_message(path: &str, existing: &InboxDB) -> String {
+    if existing.warehouse_path == path {
+        "An inbox already exists for this warehouse path".to_string()
+    } else if path.starts_with(&format!("{}/", existing.warehouse_path)) {
+        format!(
+            "warehouse_path '{path}' is inside '{}', which belongs to an inbox that is \
+             not published yet",
+            existing.warehouse_path
+        )
+    } else {
+        format!(
+            "warehouse_path '{path}' contains the path of another inbox that is still \
+             open or already published"
+        )
+    }
+}

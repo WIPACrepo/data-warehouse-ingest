@@ -135,3 +135,59 @@ async fn test_failed_publish_then_delete() {
 
     h.cleanup().await;
 }
+
+/// Warehouse path nesting (`common::warehouse` policy), through Barbican's
+/// API: a path inside an open inbox's path is refused; once that inbox is
+/// published, a path inside it is allowed, but its parent is refused (it
+/// could never commit) and its own path stays taken.
+#[tokio::test]
+async fn test_warehouse_path_nesting() {
+    let h = Harness::start(Options::default()).await;
+    let id = h.create_ready_inbox("nest").await;
+    let path = h.inbox(&id).await["warehouse_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let create = |p: String| {
+        let h = &h;
+        async move {
+            h.barbican(
+                Method::POST,
+                "/api/v1/inbox",
+                Some(serde_json::json!({ "name": "n", "size": 1, "warehouse_path": p })),
+            )
+            .await
+        }
+    };
+
+    let (status, body) = create(format!("{path}/child")).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "inside an open inbox: {body}"
+    );
+
+    let (_, body) = h
+        .barbican(Method::POST, &format!("/api/v1/inbox/{id}/publish"), None)
+        .await;
+    h.complete_job(body["job_id"].as_str().unwrap(), true).await;
+    h.wait_for_status(&id, "published").await;
+
+    let (status, body) = create(format!("{path}/child")).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "inside a published dataset: {body}"
+    );
+    let parent = path.rsplit_once('/').unwrap().0.to_string();
+    let (status, body) = create(parent).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "above a published dataset: {body}"
+    );
+    let (status, body) = create(path.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "same path: {body}");
+
+    h.cleanup().await;
+}

@@ -279,7 +279,7 @@ mod tests {
         let mut mock_store = MockInboxStore::new();
         mock_store
             .expect_find_one()
-            .withf(|filter| filter.get_str("warehouse_path") == Ok("/exp/run1"))
+            .withf(|filter| *filter == common::warehouse::conflict_filter("/exp/run1"))
             .times(1)
             .returning(|_| Ok(None));
         mock_store

@@ -63,3 +63,60 @@ fn test_rejects_reserved_infix() {
     }
     assert!(relative_warehouse_path("/exp/citadel-run").is_ok());
 }
+
+mod nesting {
+    use crate::warehouse::{ancestor_paths, conflict_filter, conflict_message, descendant_regex};
+
+    #[test]
+    fn ancestors_outermost_first() {
+        assert_eq!(ancestor_paths("/a/b/c"), vec!["/a", "/a/b"]);
+        assert!(ancestor_paths("/a").is_empty());
+    }
+
+    /// Names are matched literally: regex metacharacters are escaped, and
+    /// only paths strictly below match (not `/a/bc` for `/a/b`).
+    #[test]
+    fn descendant_regex_is_literal_and_strict() {
+        assert_eq!(descendant_regex("/a.b"), r"^\/a\.b/");
+        let pattern = descendant_regex("/a.b(1)");
+        let re = regex_lite(&pattern);
+        assert!(re("/a.b(1)/x"));
+        assert!(!re("/aXb(1)/x"));
+        assert!(!re("/a.b(1)"));
+        assert!(!re("/a.b(1)x/y"));
+    }
+
+    /// Minimal matcher for the escaped, anchored prefix regexes produced
+    /// above (`^` + escaped literal): unescape and compare prefixes.
+    fn regex_lite(re: &str) -> impl Fn(&str) -> bool + use<> {
+        let mut literal = String::new();
+        let mut chars = re.trim_start_matches('^').chars();
+        while let Some(c) = chars.next() {
+            literal.push(if c == '\\' { chars.next().unwrap() } else { c });
+        }
+        move |s: &str| s.starts_with(&literal)
+    }
+
+    #[test]
+    fn filter_has_the_three_rules() {
+        let f = conflict_filter("/a/b");
+        let or = f.get_array("$or").unwrap();
+        assert_eq!(or.len(), 3);
+        assert_eq!(
+            or[0].as_document().unwrap().get_str("warehouse_path"),
+            Ok("/a/b")
+        );
+    }
+
+    #[test]
+    fn messages_name_only_ancestors() {
+        let mut other = crate::test_utils::create_test_inbox("x", 0);
+        other.warehouse_path = "/a/b".into();
+        assert!(conflict_message("/a/b", &other).contains("already exists"));
+        other.warehouse_path = "/a".into();
+        assert!(conflict_message("/a/b", &other).contains("inside '/a'"));
+        other.warehouse_path = "/a/b/secret".into();
+        let msg = conflict_message("/a/b", &other);
+        assert!(!msg.contains("secret"), "{msg}");
+    }
+}

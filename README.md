@@ -426,6 +426,11 @@ Breaking configuration changes in this release:
   `BARBICAN_REQUIRED_ROLES` / `CITADEL_REQUIRED_ROLES` from deployments:
   setting either is now a startup error. Users who only hold `read` lose
   write access, as documented.
+- **Warehouse paths may not nest with open inboxes.** Creating an inbox is
+  refused (`400`) when its `warehouse_path` is above or below the path of
+  another inbox that is not yet published or deleted, or above a published
+  one. Paths under a published dataset are allowed (by any user); a path
+  that was ever used stays taken. See Barbican architecture decision 14.
 - **Job pods no longer talk to MongoDB.** `citadel-job` used to receive
   Citadel's `CITADEL_MONGODB_URI` (with credentials) in its plain pod
   environment for the publish bail-out poll. Citadel now makes that decision

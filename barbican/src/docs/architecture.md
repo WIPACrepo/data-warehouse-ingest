@@ -446,6 +446,42 @@ architecture, "Inbox ownership on the storage").
 
 ---
 
+### 14. Warehouse Path Nesting
+
+**Decision**: paths are first come, first served (no namespaces). At create,
+`common::warehouse::conflict_filter` refuses a `warehouse_path` when another
+inbox
+
+- has the **same** path, in any status (a path is never reused; the unique
+  index also enforces this);
+- is **open** (any status but `published`/`deleted`; `failed` still holds its
+  path) and its path is **above or below** the new one;
+- is **published** and its path is **below** the new one (the new publish
+  could never commit: Citadel refuses a non-empty destination).
+
+A path **below a published** dataset is allowed: adding sub-directories to a
+published tree later (e.g. new runs) is intended, by any user. A path below
+or above a **deleted** inbox is allowed.
+
+**Rationale**: before, only the exact string was unique. Two open inboxes
+could be nested, so whichever published second either failed at commit or
+(if it was the inner one) wrote into the other's tree while that inbox was
+still open; a user could also block a dataset's publish by claiming a path
+inside it first. Allowing nesting under published data is an explicit
+product choice; namespaces (per group from a token claim, or admin-managed
+prefixes) were considered and not adopted.
+
+**Implementation**: one `find_one` with `$or` of an exact match, `$in` over
+the ancestors, and an anchored prefix regex with every ASCII
+non-alphanumeric character escaped (all use the `warehouse_path` index).
+
+**Not atomic**: two concurrent creates of nested paths can both pass the
+check (a unique index cannot express prefixes). The consequences stay inside
+the policy: if the outer one publishes second it fails at commit (non-empty
+destination), and if the inner one publishes second its data lands under a
+published dataset, which is allowed. Exact duplicates still get `409` from
+the unique index.
+
 ## Scalability Considerations
 
 ### Horizontal Scaling

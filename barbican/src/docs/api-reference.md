@@ -113,10 +113,20 @@ A token without them gets `403 forbidden`; the body cannot set an owner.
 ```
 
 The record is inserted in the `active` state and the Citadel `create` trigger
-fires asynchronously (fire-and-forget). A duplicate `warehouse_path` is
-rejected: the fast in-process check returns `400`, and the unique index on
-`warehouse_path` turns a concurrent race (or a soft-deleted duplicate) into a
-`409 Conflict` (P1.5/D3).
+fires asynchronously (fire-and-forget). A `warehouse_path` that conflicts
+with another inbox is rejected with `400 validation_error` (table below); the
+unique index on `warehouse_path` turns a concurrent exact duplicate into a
+`409 Conflict`.
+
+| Another inbox's path is ... | it is open (any status but `published`/`deleted`) | `published` | `deleted` |
+|---|---|---|---|
+| the same path | 400 | 400 | 400 (a path is never reused) |
+| above the new path | 400 | allowed: the new data lands inside that dataset | allowed |
+| below the new path | 400 | 400 (the new publish could never commit) | allowed |
+
+Paths are first come, first served: there are no per-user or per-group
+namespaces. The message names a conflicting path only when it is above the
+requested one. See [architecture decision 14](architecture.md#14-warehouse-path-nesting).
 
 **`warehouse_path`** is where the data is published **inside** the warehouse:
 Citadel writes it to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, and the

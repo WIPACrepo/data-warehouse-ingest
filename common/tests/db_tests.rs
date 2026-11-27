@@ -71,3 +71,67 @@ async fn test_mongo_inbox_store_insert_and_find() {
 
     clear_db(&client).await.expect("clear_db cleanup failed");
 }
+
+/// `warehouse::conflict_filter` against MongoDB: the whole policy table of
+/// `common::warehouse` (exact path forever; open inboxes block ancestors
+/// and descendants; published ones block only paths above them; deleted
+/// ones block nothing but their own path).
+#[tokio::test]
+async fn test_warehouse_conflict_filter_policy() {
+    use common::InboxStatus::{Active, Deleted, Failed, Published};
+    use common::warehouse::conflict_filter;
+
+    // Its own database: other tests here clear every collection of the
+    // shared one while they run.
+    let db_name = format!("conflict_{}", mongodb::bson::oid::ObjectId::new());
+    let client = db_setup(&env_uri(), &db_name).await.unwrap();
+    let coll: Collection<InboxDB> = db_collection(&client, &db_name, "inboxes");
+    for (path, status) in [
+        ("/open", Active),
+        ("/failed", Failed),
+        ("/pub", Published),
+        ("/gone", Deleted),
+        ("/deep/x/open", Active),
+        ("/re.x", Active),
+    ] {
+        let mut inbox = common::test_utils::create_test_inbox_with_status("t", 0, status);
+        inbox.warehouse_path = path.to_string();
+        coll.insert_one(&inbox).await.unwrap();
+    }
+    let blocked = |path: &'static str| {
+        let coll = coll.clone();
+        async move {
+            coll.find_one(conflict_filter(path))
+                .await
+                .unwrap()
+                .map(|i| i.warehouse_path)
+        }
+    };
+
+    // Exact path: taken forever, whatever the status.
+    for path in ["/open", "/pub", "/gone", "/failed"] {
+        assert_eq!(blocked(path).await.as_deref(), Some(path), "{path}");
+    }
+    // Below an open (or failed) inbox: refused.
+    assert_eq!(blocked("/open/a").await.as_deref(), Some("/open"));
+    assert_eq!(blocked("/failed/a/b").await.as_deref(), Some("/failed"));
+    // Below a published or deleted inbox: allowed.
+    assert_eq!(blocked("/pub/a").await, None);
+    assert_eq!(blocked("/gone/a").await, None);
+    // Above an open inbox: refused (also several levels up).
+    assert_eq!(blocked("/deep").await.as_deref(), Some("/deep/x/open"));
+    assert_eq!(blocked("/deep/x").await.as_deref(), Some("/deep/x/open"));
+    // Siblings and look-alikes do not conflict; `.` is literal.
+    assert_eq!(blocked("/openx").await, None);
+    assert_eq!(blocked("/deep/y").await, None);
+    assert_eq!(blocked("/reXx/a").await, None);
+    assert_eq!(blocked("/re.x/a").await.as_deref(), Some("/re.x"));
+
+    // Above a published inbox: refused (could never commit).
+    let mut inbox = common::test_utils::create_test_inbox_with_status("t", 0, Published);
+    inbox.warehouse_path = "/top/pubchild".to_string();
+    coll.insert_one(&inbox).await.unwrap();
+    assert_eq!(blocked("/top").await.as_deref(), Some("/top/pubchild"));
+
+    client.database(&db_name).drop().await.ok();
+}

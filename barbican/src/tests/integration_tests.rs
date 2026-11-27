@@ -71,7 +71,9 @@ async fn test_full_inbox_lifecycle() {
     // First find_one to check for duplicates (returns None)
     mock_store
         .expect_find_one()
-        .with(predicate::eq(doc! { "warehouse_path": "/test/lifecycle" }))
+        .with(predicate::eq(common::warehouse::conflict_filter(
+            "/test/lifecycle",
+        )))
         .times(1)
         .returning(move |_| Ok(None));
 
