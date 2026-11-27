@@ -29,6 +29,16 @@ use crate::error::{AppError, Result};
 use crate::jobs::types::JobType;
 use crate::middleware::job_auth::JobCaller;
 
+/// Phases `citadel-job` reports (`storage::progress`); empty means
+/// `in_progress`.
+pub const PHASES: [&str; 5] = [
+    "initializing",
+    "transferring",
+    "committed",
+    "failed",
+    "in_progress",
+];
+
 /// Progress report from a job executor.
 #[derive(Debug, Deserialize)]
 pub struct JobProgressRequest {
@@ -115,6 +125,28 @@ pub async fn job_progress(
         .await
         .map_err(|e| AppError::DatabaseError(format!("Failed to find job: {}", e)))?
         .ok_or_else(|| AppError::JobNotFound(request.job_id.clone()))?;
+
+    // A free-form phase went to Barbican and into the inbox as is.
+    if !request.phase.is_empty() && !PHASES.contains(&request.phase.as_str()) {
+        return Err(AppError::ValidationError(format!(
+            "unknown phase (expected one of: {})",
+            PHASES.join(", ")
+        )));
+    }
+    // A finished job's inbox has moved on: nothing to store or forward, and
+    // a pod still running for it should stop.
+    if matches!(
+        job.status,
+        crate::models::JobStatus::Completed
+            | crate::models::JobStatus::Cancelled
+            | crate::models::JobStatus::Failed
+            | crate::models::JobStatus::TimedOut
+    ) {
+        return Ok((
+            StatusCode::OK,
+            Json(JobProgressResponse::stop("the job has already finished")),
+        ));
+    }
 
     record_progress(&jobs_coll, &request).await;
 

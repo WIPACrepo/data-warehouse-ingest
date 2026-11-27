@@ -196,10 +196,11 @@ async fn test_progress_response_carries_bail_out() {
 #[tokio::test]
 async fn test_progress_is_stored_while_running_only() {
     let (client, config) = fresh_db("citadel_jobapi").await;
+    let barbican = Arc::new(RecordingTransitioner::default());
     let state = support::app_state(
         &config,
         &client,
-        Arc::new(RecordingTransitioner::default()),
+        barbican.clone(),
         Arc::new(MockExecutor::new(config.clone())),
     );
     let coll = citadel::db::jobs_collection(&client, &config);
@@ -209,7 +210,31 @@ async fn test_progress_is_stored_while_running_only() {
     coll.insert_one(&finished).await.unwrap();
 
     report(&state, &running.job_id, 4).await;
-    report(&state, &finished.job_id, 4).await;
+    // A finished job: nothing stored or forwarded, and its pod is told to
+    // stop.
+    assert!(report(&state, &finished.job_id, 4).await.stop);
+    let forwarded = barbican
+        .calls()
+        .iter()
+        .filter(|(m, _)| m.ends_with("_progress"))
+        .count();
+    assert_eq!(forwarded, 1, "only the running job's progress is forwarded");
+
+    // Only the phases citadel-job reports are accepted.
+    let request: JobProgressRequest = serde_json::from_value(serde_json::json!({
+        "job_id": running.job_id, "phase": "\u{1b}[31mpwned",
+    }))
+    .unwrap();
+    let err = job_progress(
+        State(state.clone()),
+        Extension(JobCaller::Admin {
+            subject: "tester".into(),
+        }),
+        Json(request),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, AppError::ValidationError(_)), "{err:?}");
 
     let stored = coll
         .find_one(doc! { "job_id": &running.job_id })

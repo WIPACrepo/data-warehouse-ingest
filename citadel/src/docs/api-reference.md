@@ -458,7 +458,7 @@ Field semantics: `transferred_bytes` is **bytes processed** by the job's operati
 { "acknowledged": true, "stop": true, "stop_reason": "inbox status changed to Failed during publish" }
 ```
 
-For a publish job, Citadel re-reads the inbox and sets `stop: true` only when it is confirmed to be no longer `publishing` ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)); `citadel-job` then cancels its transfer. A missing inbox or a read error does not stop the job. Delete jobs always get `stop: false`. This replaces the job pod's own MongoDB poll, so job pods hold no database credential. `stop` defaults to `false` when absent.
+For a publish job, Citadel re-reads the inbox and sets `stop: true` only when it is confirmed to be no longer `publishing` ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)); `citadel-job` then cancels its transfer. A missing inbox or a read error does not stop the job. Delete jobs always get `stop: false`. A report for a job that has already finished is neither stored nor forwarded and is answered `stop: true`. `phase` must be one of `initializing`, `transferring`, `committed`, `failed`, `in_progress` (empty means `in_progress`); anything else is `400 validation_error`. This replaces the job pod's own MongoDB poll, so job pods hold no database credential. `stop` defaults to `false` when absent.
 
 ---
 
