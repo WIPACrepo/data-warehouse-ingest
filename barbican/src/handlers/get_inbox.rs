@@ -1,21 +1,24 @@
-use axum::extract::{Path, State};
-use mongodb::bson::{doc, oid::ObjectId};
+use axum::{
+    Extension,
+    extract::{Path, State},
+};
+use mongodb::bson::oid::ObjectId;
 use std::sync::Arc;
 
-use common::{AppError, AppJson, InboxDB, InboxStore};
+use crate::AppState;
+use crate::handlers::ownership::load_owned_inbox;
+use common::{AppError, AppJson, Claims, InboxDB};
 
-/// Handler to get an inbox by ID
+/// Handler to get an inbox by ID.
+///
+/// Only the owner and `admin` see an inbox; anyone else gets `404`, as for
+/// an id that does not exist (see `handlers::ownership`).
 pub async fn get_inbox(
-    State(store): State<Arc<dyn InboxStore>>,
+    State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<ObjectId>,
 ) -> Result<AppJson<InboxDB>, AppError> {
-    let result = store
-        .find_one(doc! { "_id": id })
+    load_owned_inbox(&state, &claims, &id)
         .await
-        .map_err(|e| AppError::DatabaseError(e.to_string()))?;
-
-    match result {
-        Some(inbox) => Ok(AppJson::new(inbox)),
-        None => Err(AppError::InboxNotFound("Invalid inbox id".to_string())),
-    }
+        .map(AppJson::new)
 }

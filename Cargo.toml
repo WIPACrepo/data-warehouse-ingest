@@ -3,6 +3,7 @@ members = [
     "citadel",
     "barbican",
     "common",
+    "e2e",
 ]
 resolver = "3"
 
@@ -12,14 +13,64 @@ axum = { version = "0.8.8", features = ["macros"] }
 axum-prometheus = "0.10.0"
 axum-test = "18.7.0"
 chrono = { version = "0.4", features = ["serde"] }
+common = { path = "common" }
+# Service crates, referenced only by the test-only `e2e` crate (D-B1.6).
+barbican = { path = "barbican" }
+citadel = { path = "citadel" }
+futures = "0.3"
+futures-util = "0.3"
+base64 = "0.22"
+# Same bson 2.x that mongodb uses; `chrono-0_4` enables serde helpers that
+# store chrono dates as BSON dates (needed for TTL indexes).
+bson = { version = "2.15", features = ["chrono-0_4"] }
+hex = "0.4"
+# Per-job callback keys and request signatures (citadel `jobs::job_key`).
+hmac = "0.12"
+jsonwebtoken = "9.3"
+jwks = "0.4"
+k8s-openapi = { version = "0.21", features = ["v1_28"] }
+kube = { version = "0.88", features = ["runtime", "client"] }
+maplit = "1.0"
 mockall = "0.13"
 mongodb = "3.5.1"
+nix = { version = "0.29", features = ["dir", "fs", "signal", "user"] }
+notify = "5.0"
+once_cell = "1.21"
+prometheus = "0.13"
+rand = "0.9"
+reqwest = { version = "0.12", features = ["json"] }
+rsa = "0.9"
+# Test-only (common `test-utils`): run-time P-384 test key for ES384 tests.
+p384 = { version = "0.13", features = ["pkcs8"] }
 serde = "1.0.228"
 serde-aux = "4.7.0"
 serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.0"
+thiserror = "2.0"
 tokio = { version = "1.49.0", features = ["full"] }
+unicode-normalization = "0.1"
+tokio-util = { version = "0.7", features = ["full"] }
 tower = "0.5"
+tower-governor = { package = "tower_governor", version = "0.5" }
 tower-http = { version = "0.6.8", features = ["cors", "metrics", "catch-panic", "timeout", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-common = { path = "common" }
+uuid = { version = "1.0", features = ["v4", "serde"] }
+
+# Test-key generation (`common::test_utils`) uses these crates. Unoptimized,
+# a 2048-bit RSA key took several seconds, over 10 s under parallel load,
+# which made token requests to the mock Keycloak time out intermittently.
+# Optimizing just these crates in debug/test builds keeps generation fast;
+# release builds are optimized anyway.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.p384]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+

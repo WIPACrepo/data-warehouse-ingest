@@ -1,29 +1,41 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
+    http::StatusCode,
 };
-use mongodb::bson::{doc, oid::ObjectId};
+use mongodb::bson::oid::ObjectId;
+use serde::Serialize;
 use std::sync::Arc;
 
-use common::{AppError, AppJson, InboxDB, InboxStatus, InboxStore};
-use serde::{Deserialize, Serialize};
+use crate::AppState;
+use crate::handlers::ownership::load_owned_inbox;
+use crate::handlers::trigger::{TriggerOp, trigger_job};
+use common::{AppError, Claims, InboxStatus};
 
-/// Request body for publish operation (currently empty, reserved for future use)
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct PublishRequest {}
+/// Response body for inbox publish (202 Accepted)
+#[derive(Debug, Serialize)]
+pub struct PublishInboxResponse {
+    pub inbox_id: String,
+    /// Citadel's job id for the transfer (matches the inbox's
+    /// `current_job_id`).
+    pub job_id: String,
+    pub status: String,
+    pub message: String,
+}
 
-/// Handler to publish an inbox to the data warehouse
+/// Handler to publish an inbox
+///
+/// Takes no request body. Runs read-only fast checks, then triggers Citadel
+/// synchronously (D-B1.2, see `handlers/trigger.rs`). Citadel moves the inbox
+/// `Ready → Publishing` through `publish/start`; Barbican does not write the
+/// inbox here. Returns `202 Accepted` once the transfer job is submitted.
 pub async fn publish_inbox(
-    State(store): State<Arc<dyn InboxStore>>,
+    State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Path(id): Path<ObjectId>,
-    Json(_input): Json<PublishRequest>,
-) -> Result<AppJson<InboxDB>, AppError> {
-    // Find the inbox first
-    let mut inbox = store
-        .find_one(doc! { "_id": id })
-        .await
-        .map_err(|e| AppError::DatabaseError(e.to_string()))?
-        .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
+) -> Result<(StatusCode, Json<PublishInboxResponse>), AppError> {
+    // Owner or admin only; anyone else gets 404 (ownership.rs).
+    let inbox = load_owned_inbox(&state, &claims, &id).await?;
 
     // Check if inbox is already publishing
     if matches!(inbox.status, InboxStatus::Publishing) {
@@ -32,11 +44,20 @@ pub async fn publish_inbox(
         ));
     }
 
-    // Check if inbox is deleted
-    if matches!(inbox.status, InboxStatus::Deleted) {
-        return Err(AppError::InboxNotFound(
-            "Inbox has been deleted".to_string(),
-        ));
+    // Check if inbox is in a terminal state
+    if matches!(inbox.status, InboxStatus::Published | InboxStatus::Deleted) {
+        return Err(AppError::InvalidStateTransition(format!(
+            "Cannot publish inbox in state {:?}",
+            inbox.status
+        )));
+    }
+
+    // Must be Ready to publish
+    if !matches!(inbox.status, InboxStatus::Ready) {
+        return Err(AppError::InvalidStateTransition(format!(
+            "Cannot publish inbox in state {:?}; must be Ready",
+            inbox.status
+        )));
     }
 
     // Validate publish parameters (warehouse_path must exist)
@@ -46,26 +67,17 @@ pub async fn publish_inbox(
         ));
     }
 
-    // Update status to Publishing
-    inbox.status = InboxStatus::Publishing;
-    inbox.updated_at = chrono::Utc::now();
+    // Citadel performs the Ready -> Publishing transition (D-B1.1); the checks
+    // above only avoid a round trip for requests that cannot succeed.
+    let started = trigger_job(&state, TriggerOp::Publish, &id).await?;
 
-    // Update in database
-    let update = doc! {
-        "$set": {
-            "status": "publishing",
-            "updated_at": mongodb::bson::DateTime::now(),
-        }
-    };
-
-    store
-        .update_one(doc! { "_id": id }, update)
-        .await
-        .map_err(|e| AppError::DatabaseError(e.to_string()))?;
-
-    // Return immediately with updated inbox
-    // Note: In a full implementation, this would trigger an async job
-    // that updates status to "published" or "failed" when complete
-
-    Ok(AppJson::new(inbox))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(PublishInboxResponse {
+            inbox_id: id.to_hex(),
+            job_id: started.job_id,
+            status: "publishing".to_string(),
+            message: "Inbox publish started".to_string(),
+        }),
+    ))
 }

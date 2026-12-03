@@ -12,6 +12,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::handlers::delete_inbox;
+    use crate::test_utils::create_test_state;
     use common::test_utils::create_test_inbox_with_id;
     use common::{InboxStatus, MockInboxStore};
 
@@ -21,7 +22,7 @@ mod tests {
 
         let inbox_id = ObjectId::new();
         let mut inbox = create_test_inbox_with_id(inbox_id, "test-inbox", 100);
-        inbox.status = InboxStatus::Active;
+        inbox.status = InboxStatus::Ready;
 
         mock_store
             .expect_find_one()
@@ -29,29 +30,45 @@ mod tests {
             .times(1)
             .returning(move |_| Ok(Some(inbox.clone())));
 
-        mock_store
-            .expect_update_one()
-            .with(predicate::always(), predicate::always())
-            .times(1)
-            .returning(|_, _| Ok(mongodb::results::UpdateResult::default()));
+        // No update_one expectation: Barbican must not write the inbox; Citadel
+        // moves it through `delete/start` (D-B1.1).
+        let citadel = crate::test_utils::citadel_stub::start_stub_citadel(
+            StatusCode::ACCEPTED,
+            crate::test_utils::citadel_stub::job_started_body("delete", "job-42"),
+        )
+        .await;
 
         let store = Arc::new(mock_store);
+        let state = crate::test_utils::citadel_stub::create_test_state_with_citadel(
+            store.clone(),
+            &citadel.url,
+        );
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(&format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                    .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["job_id"], "job-42", "Citadel's job id is returned");
+        assert_eq!(
+            citadel.requests(),
+            vec![format!("delete {}", inbox_id.to_hex())]
+        );
     }
 
     #[tokio::test]
@@ -67,15 +84,17 @@ mod tests {
             .returning(move |_| Ok(None));
 
         let store = Arc::new(mock_store);
+        let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(&format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                    .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -100,15 +119,17 @@ mod tests {
             .returning(move |_| Ok(Some(inbox.clone())));
 
         let store = Arc::new(mock_store);
+        let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(&format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                    .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -132,29 +153,26 @@ mod tests {
             .times(1)
             .returning(move |_| Ok(Some(inbox.clone())));
 
-        mock_store
-            .expect_update_one()
-            .with(predicate::always(), predicate::always())
-            .times(1)
-            .returning(|_, _| Ok(mongodb::results::UpdateResult::default()));
-
         let store = Arc::new(mock_store);
+        let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(&format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                    .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        // Deleted inbox is not in Ready or Failed state, so returns CONFLICT
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -171,15 +189,17 @@ mod tests {
             .returning(move |_| Err(db_error.clone()));
 
         let store = Arc::new(mock_store);
+        let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(
                 Request::builder()
                     .method("DELETE")
-                    .uri(&format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                    .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -193,9 +213,11 @@ mod tests {
     async fn test_delete_inbox_invalid_id() {
         let mock_store = MockInboxStore::new();
         let store = Arc::new(mock_store);
+        let state = create_test_state(store.clone());
         let app = Router::new()
             .route("/api/v1/inbox/{id}", delete(delete_inbox))
-            .with_state(store);
+            .with_state(state)
+            .layer(axum::Extension(crate::test_utils::owner_claims()));
 
         let response = app
             .oneshot(

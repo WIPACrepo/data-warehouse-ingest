@@ -1,0 +1,25 @@
+[package]
+name = "e2e"
+version = "0.0.0"
+edition = "2024"
+# Test-only crate: cross-service tests for Barbican + Citadel (D-B1.6).
+# Neither service depends on the other; only this crate sees both.
+publish = false
+
+[features]
+default = []
+# Same gate as the other crates: these tests need a local MongoDB.
+integration-tests = []
+
+# Dev-only: the crate's library is an empty placeholder (Cargo needs a target).
+[dev-dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+barbican = { workspace = true }
+citadel = { workspace = true }
+common = { workspace = true, features = ["test-utils"] }
+mongodb = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
