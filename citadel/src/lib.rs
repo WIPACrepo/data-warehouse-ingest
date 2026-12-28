@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod metrics;
 pub mod middleware;
 pub mod models;
+pub mod polling;
 pub mod secret_reloader;
 pub mod storage;
 
@@ -59,12 +60,16 @@ pub struct AppState {
 /// Build the Citadel HTTP router (without the logging layer, which `main`
 /// adds via `common::router_logging_layer`).
 ///
-/// Two route groups, each with its own authentication:
+/// Three route groups, each with its own authentication:
 /// - **Public**: `/health`, `/ready` — no auth.
 /// - **User**: Bearer JWT (`common::auth_middleware`) with the roles set per
 ///   group: `read`/`write` for `GET /api/v1/job/{id}` and `/api/v1/jobs`;
 ///   `write` for `/api/v1/inbox/{id}/{create,publish,delete}`; `admin` only
 ///   for cancel (`common::auth::roles`; `admin` always passes).
+/// - **Job** (`/api/v1/job/callback`, `/api/v1/job/progress`): either a Bearer
+///   JWT with Citadel `admin`, or — with no `Authorization` header — the
+///   `citadel-job`'s per-job signature + timestamp + nonce (D9, decision 25),
+///   checked in the handlers. See [`middleware::job_auth`].
 pub fn create_app(app_state: AppState) -> Router {
     // Every user route group names the roles it accepts
     // (`common::auth::roles`; `admin` always passes). Handlers do not check
@@ -101,9 +106,17 @@ pub fn create_app(app_state: AppState) -> Router {
         .layer(auth(roles::ADMINS));
     let user_routes = read_routes.merge(write_routes).merge(admin_routes);
 
+    let job_routes = Router::new()
+        .route("/job/callback", post(handlers::job_callback::job_callback))
+        .route("/job/progress", post(handlers::job_progress::job_progress))
+        .layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            middleware::job_auth::job_caller_auth,
+        ));
+
     Router::new()
         .route("/health", get(handlers::health::health))
         .route("/ready", get(handlers::ready::ready_with_client))
-        .nest("/api/v1", user_routes)
+        .nest("/api/v1", user_routes.merge(job_routes))
         .with_state(app_state)
 }

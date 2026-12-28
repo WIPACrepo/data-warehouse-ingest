@@ -13,7 +13,11 @@ mod external_roots_tests;
 #[cfg(test)]
 mod finish_tests;
 #[cfg(test)]
+mod job_auth_tests;
+#[cfg(test)]
 mod job_start_tests;
+#[cfg(test)]
+mod metadata_poll_tests;
 #[cfg(all(test, unix))]
 mod mkinbox_tests;
 #[cfg(all(test, unix))]

@@ -18,6 +18,7 @@ use citadel::integrations::catalog::{CatalogNotifier, NoOpCatalogNotifier};
 use citadel::integrations::lta::{LtaNotifier, NoOpLtaNotifier};
 use citadel::jobs::executor::{JobExecutor, KubernetesExecutor, MockExecutor};
 use citadel::metrics::CitadelMetrics;
+use citadel::polling::job_status::JobStatusPoller;
 use citadel::secret_reloader::{load_required_callback_secret, start_secret_watcher};
 use citadel::storage::manager::StorageManager;
 use citadel::{AppState, AuthConfig, build_auth_state};
@@ -200,6 +201,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         error!("Failed to start metrics server: {}", e);
     }
+
+    // Start background job status poller
+    let poller = JobStatusPoller::new(app_state.clone());
+    tokio::spawn(async move {
+        if let Err(e) = poller.run().await {
+            error!("Job status poller error: {}", e);
+        }
+    });
+    info!("Background job status poller started");
 
     // Start callback secret file watcher
     let watcher_store = app_state.callback_secret.clone();
