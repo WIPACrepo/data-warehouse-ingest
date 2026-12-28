@@ -557,8 +557,6 @@ See [AGENTS.md](AGENTS.md) for development conventions.
 
 ## Additional Resources
 
-- [Barbican Design Plan](barbican/src/docs/01-design-plan.md)
-- [Barbican Completion Report](barbican/src/docs/02-completion-report.md)
 - [Barbican State Machine](barbican/src/docs/state-machine.md)
 - [Citadel State Machine](citadel/src/docs/state-machine.md)
 - [Citadel Recursive Transfer](citadel/src/docs/recursive-transfer.md)
