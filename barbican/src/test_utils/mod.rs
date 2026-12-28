@@ -1,6 +1,9 @@
 pub use common::test_utils::*;
 
 #[cfg(test)]
+pub mod citadel_stub;
+
+#[cfg(test)]
 pub use common::MockInboxStore;
 
 use crate::{AppState, Config};
@@ -17,6 +20,7 @@ pub fn create_test_state(store: Arc<MockInboxStore>) -> Arc<AppState> {
 
     Arc::new(AppState {
         store,
+        citadel_client: None,
         config,
         auth_state,
         metrics,

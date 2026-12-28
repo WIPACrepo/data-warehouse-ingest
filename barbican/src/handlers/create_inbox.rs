@@ -21,7 +21,8 @@ pub struct CreateInboxResponse {
 
 /// Handler to create a new inbox
 ///
-/// Inserts an `Active` inbox and returns `202 Accepted`. `warehouse_path`
+/// Inserts an `Active` inbox and fires the Citadel create trigger
+/// asynchronously, returning `202 Accepted` immediately. `warehouse_path`
 /// must pass `common::warehouse` rules and is stored canonically
 /// (`/a/b`). A path that is taken, or nested with another open inbox's path
 /// (or above a published one), is rejected with 400
@@ -115,6 +116,39 @@ pub async fn create_inbox(
     })?;
 
     let inserted_id = result.inserted_id.as_object_id();
+
+    // Trigger Citadel create operation (fire-and-forget). On failure, apply
+    // the in-Barbican fallback (D2) so the inbox never stays `Active`/stuck.
+    if let Some(ref citadel) = state.citadel_client {
+        let warehouse_path = inbox.warehouse_path.clone();
+        let destination = inbox.destination.clone();
+        let citadel_clone = citadel.clone();
+        let store = state.store.clone();
+        let id = inserted_id;
+        let id_str = id.map(|v| v.to_hex()).unwrap_or_default();
+        tokio::spawn(async move {
+            match citadel_clone
+                .trigger_create(&id_str, &destination, &warehouse_path)
+                .await
+            {
+                Ok(resp) => tracing::info!("Citadel created inbox at {}", resp.inbox_path),
+                Err(e) => {
+                    tracing::error!("Failed to trigger Citadel create: {}", e);
+                    if let Some(id) = id
+                        && let Err(ferr) = crate::handlers::transition::apply_trigger_failure(
+                            &store,
+                            &id,
+                            "citadel_trigger_failed",
+                            &format!("Citadel create trigger failed: {}", e),
+                        )
+                        .await
+                    {
+                        tracing::warn!("Failed to apply create-trigger failure fallback: {}", ferr);
+                    }
+                }
+            }
+        });
+    }
 
     Ok((
         StatusCode::ACCEPTED,

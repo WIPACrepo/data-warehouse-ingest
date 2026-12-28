@@ -3,10 +3,42 @@
 //! Barbican is a long-running HTTP service that provides a secure API for managing
 //! inbox metadata and coordinating data ingestion operations with the Citadel backend.
 //!
+//! # Documentation
+//!
+//! For comprehensive documentation, see the [`docs`] module:
+//!
+//! - [`docs::architecture`](crate::docs) - System architecture and design
+//! - [`docs::api-reference`](crate::docs) - Complete API documentation
+//! - [`docs::state-machine`](crate::docs) - Inbox lifecycle
+//! - [`docs::authentication`](crate::docs) - JWT auth and RBAC
+//! - [`docs::citadel-integration`](crate::docs) - Backend coordination
+//! - [`docs::configuration`](crate::docs) - Environment variables
+//! - [`docs::development`](crate::docs) - Development guide
+//!
+//! # Architecture
+//!
+//! ```text
+//! +-------------+      JWT      +-------------+
+//! |  External   | ------------> |  Barbican   |
+//! |  Clients    |               |  (Frontend) |
+//! +-------------+               +------+------+
+//!                                   |       ^
+//!            JWT, Citadel `write` role  |       |  JWT, Barbican `citadel` role
+//!            (create/publish/delete)    v       |  (*/start, progress, complete, failure)
+//!                               +-------------+
+//!                               |  Citadel    |
+//!                               |  (Backend)  |
+//!                               +------+------+
+//! ```
+//!
 //! # Key Features
 //!
 //! - **Inbox Metadata Management**: CRUD operations for inbox records in MongoDB
+//! - **State Machine Orchestration**: Manages inbox lifecycle through well-defined states
 //! - **JWT Authentication**: Keycloak-based authentication with role authorization
+//! - **Automatic Citadel Triggers**: Coordinates backend operations transparently
+//! - **Progress Tracking**: Real-time updates during long-running operations
+//! - **Optimistic Locking**: Prevents concurrent modification conflicts
 //!
 //! # API Endpoints
 //!
@@ -15,6 +47,14 @@
 //! - `POST /api/v1/inbox` - Create inbox metadata
 //! - `GET /api/v1/inbox/{id}` - Get inbox details
 //! - `GET /api/v1/inbox` - List all inboxes
+//! - `DELETE /api/v1/inbox/{id}` - Request inbox deletion
+//! - `POST /api/v1/inbox/{id}/publish` - Publish inbox to warehouse
+//!
+//! ## Internal (Citadel Callbacks)
+//!
+//! - `/api/v1/inbox/{id}/create/{start,progress,complete,failure}`
+//! - `/api/v1/inbox/{id}/publish/{start,progress,complete,failure}`
+//! - `/api/v1/inbox/{id}/delete/{start,progress,complete,failure}`
 //!
 //! # Configuration
 //!
@@ -38,12 +78,18 @@
 //!         .await
 //!         .expect("Failed to connect to MongoDB");
 //!
-//!     serve(client, config, auth_config).await;
+//!     let citadel_token =
+//!         barbican::ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)
+//!             .expect("Invalid Citadel service-token configuration");
+//!
+//!     serve(client, config, auth_config, citadel_token).await;
 //! }
 //! ```
 
+pub mod clients;
 pub mod config;
 pub mod db;
+pub mod docs;
 pub mod handlers;
 pub mod metrics;
 pub mod middleware;
@@ -57,13 +103,14 @@ pub mod tests;
 pub use common::{
     AuthConfig, AuthError, AuthMiddlewareState, Claims, ClaimsExtractor, ConfigError, CreateInbox,
     InboxDB, InboxStatus, InboxStore, Jwk, Jwks, JwksCache, JwtValidator, MongoInboxStore,
-    auth_middleware,
+    ServiceTokenProvider, ServiceTokenSource, auth_middleware,
 };
 pub use config::Config;
 
+use crate::clients::CitadelClient;
 use axum::{
     Router,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use common::auth::roles;
 use common::{db_collection, log_app_errors};
@@ -74,6 +121,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn InboxStore>,
+    pub citadel_client: Option<CitadelClient>,
     pub config: Config,
     pub auth_state: Arc<AuthMiddlewareState>,
     pub metrics: Arc<metrics::BarbicanMetrics>,
@@ -90,7 +138,23 @@ impl AppState {
         store: Arc<dyn InboxStore>,
         config: Config,
         auth_state: Arc<AuthMiddlewareState>,
+        citadel_token: Option<Arc<common::ServiceTokenProvider>>,
     ) -> Self {
+        // Without a client, create stays `active` and publish/delete return
+        // 503 (handlers/trigger.rs), so make a construction failure loud.
+        // Failing startup instead is a separate decision (HANDOFF.md).
+        let citadel_client = match CitadelClient::new(&config, citadel_token) {
+            Ok(client) => Some(client),
+            Err(e) => {
+                tracing::error!(
+                    "Citadel client could not be created; publish/delete will return 503 \
+                     until Barbican is restarted with a working configuration: {}",
+                    e
+                );
+                None
+            }
+        };
+
         let metrics = Arc::new(
             metrics::BarbicanMetrics::new().expect("Failed to initialize Barbican metrics"),
         );
@@ -98,12 +162,20 @@ impl AppState {
 
         Self {
             store,
+            citadel_client,
             config,
             auth_state,
             metrics,
         }
     }
 }
+
+/// Barbican client role required on the internal
+/// `*/{start,progress,complete,failure}` routes, in addition to `admin`.
+///
+/// Grant it only to Citadel's service account. It is deliberately not
+/// configurable (like `admin`), and it does not grant access to the user API.
+pub const INTERNAL_ROLE: &str = "citadel";
 
 /// Create the application router with the given state
 pub fn create_app(state: Arc<AppState>) -> Router {
@@ -126,8 +198,69 @@ pub fn create_app(state: Arc<AppState>) -> Router {
     // User API, changes: `write` only.
     let write_routes = Router::new()
         .route("/api/v1/inbox", post(handlers::create_inbox))
+        .route("/api/v1/inbox/{id}", delete(handlers::delete_inbox))
+        .route("/api/v1/inbox/{id}/publish", post(handlers::publish_inbox))
         .with_state(state.clone())
         .layer(auth(roles::WRITERS));
+
+    let internal_routes = Router::new()
+        // Create operation
+        .route(
+            "/api/v1/inbox/{id}/create/start",
+            post(handlers::create_start),
+        )
+        .route(
+            "/api/v1/inbox/{id}/create/progress",
+            post(handlers::create_progress),
+        )
+        .route(
+            "/api/v1/inbox/{id}/create/complete",
+            post(handlers::create_complete),
+        )
+        .route(
+            "/api/v1/inbox/{id}/create/failure",
+            post(handlers::create_failure),
+        )
+        // Publish operation
+        .route(
+            "/api/v1/inbox/{id}/publish/start",
+            post(handlers::publish_start),
+        )
+        .route(
+            "/api/v1/inbox/{id}/publish/progress",
+            post(handlers::publish_progress),
+        )
+        .route(
+            "/api/v1/inbox/{id}/publish/complete",
+            post(handlers::publish_complete),
+        )
+        .route(
+            "/api/v1/inbox/{id}/publish/failure",
+            post(handlers::publish_failure),
+        )
+        // Delete operation
+        .route(
+            "/api/v1/inbox/{id}/delete/start",
+            post(handlers::delete_start),
+        )
+        .route(
+            "/api/v1/inbox/{id}/delete/progress",
+            post(handlers::delete_progress),
+        )
+        .route(
+            "/api/v1/inbox/{id}/delete/complete",
+            post(handlers::delete_complete),
+        )
+        .route(
+            "/api/v1/inbox/{id}/delete/failure",
+            post(handlers::delete_failure),
+        )
+        .with_state(state.clone())
+        // Internal (Citadel callback) routes: only `INTERNAL_ROLE`, which
+        // only Citadel's service account holds. These routes share the
+        // public listener, so the role is the only thing keeping ordinary
+        // users from fabricating inbox state.
+        .layer(auth(&[INTERNAL_ROLE]));
 
     // Public routes (no auth required)
     let public_routes = Router::new()
@@ -136,7 +269,10 @@ pub fn create_app(state: Arc<AppState>) -> Router {
         .with_state(state.clone());
 
     // Combine routes
-    let router = public_routes.merge(read_routes).merge(write_routes);
+    let router = public_routes
+        .merge(read_routes)
+        .merge(write_routes)
+        .merge(internal_routes);
 
     // Record per-request metrics (endpoint template + method + status). Applied
     // after auth so the counter only sees requests that reached routing.
@@ -160,8 +296,15 @@ pub fn create_app(state: Arc<AppState>) -> Router {
 /// Serve the application on the given address
 ///
 /// `auth_config` is loaded by the caller with
-/// `AuthConfig::from_env_prefixed("BARBICAN")` (decision D10).
-pub async fn serve(client: mongodb::Client, config: Config, auth_config: AuthConfig) {
+/// `AuthConfig::from_env_prefixed("BARBICAN")` (decision D10);
+/// `citadel_token` with
+/// `ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)`.
+pub async fn serve(
+    client: mongodb::Client,
+    config: Config,
+    auth_config: AuthConfig,
+    citadel_token: Option<common::ServiceTokenSource>,
+) {
     let listener = tokio::net::TcpListener::bind(&config.bind_address)
         .await
         .unwrap();
@@ -181,7 +324,9 @@ pub async fn serve(client: mongodb::Client, config: Config, auth_config: AuthCon
     let store = Arc::new(MongoInboxStore::new(collection));
 
     let auth_state = common::build_auth_state(&auth_config, "barbican");
-    let state = Arc::new(AppState::new(store, config, auth_state));
+    let citadel_token =
+        citadel_token.map(|source| Arc::new(common::ServiceTokenProvider::new(source)));
+    let state = Arc::new(AppState::new(store, config, auth_state, citadel_token));
     let app = create_app(state.clone());
 
     // Serve Barbican's own prometheus registry on the metrics port (P4.3).

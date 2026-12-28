@@ -15,7 +15,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::handlers::list_inboxes::owner_filter;
-    use crate::handlers::{create_inbox, get_inbox, list_inboxes};
+    use crate::handlers::{create_inbox, delete_inbox, get_inbox, list_inboxes, publish_inbox};
     use crate::test_utils::{
         TEST_OWNER_ID, TEST_OWNER_USERNAME, admin_claims, create_test_state, other_user_claims,
         owner_claims, user_claims,
@@ -27,7 +27,8 @@ mod tests {
     fn app(store: MockInboxStore, claims: Claims) -> Router {
         Router::new()
             .route("/api/v1/inbox", post(create_inbox).get(list_inboxes))
-            .route("/api/v1/inbox/{id}", get(get_inbox))
+            .route("/api/v1/inbox/{id}", get(get_inbox).delete(delete_inbox))
+            .route("/api/v1/inbox/{id}/publish", post(publish_inbox))
             .with_state(create_test_state(Arc::new(store)))
             .layer(axum::Extension(claims))
     }
@@ -93,6 +94,34 @@ mod tests {
 
         let (status, _) = send(app(store_with_inbox(id), admin_claims()), "GET", &uri, None).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Another user's publish/delete is a 404 before any state check or
+    /// Citadel call.
+    #[tokio::test]
+    async fn publish_and_delete_by_another_user_are_not_found() {
+        let id = ObjectId::new();
+        for (method, uri) in [
+            ("POST", format!("/api/v1/inbox/{}/publish", id.to_hex())),
+            ("DELETE", format!("/api/v1/inbox/{}", id.to_hex())),
+        ] {
+            let (status, body) = send(
+                app(store_with_inbox(id), other_user_claims()),
+                method,
+                &uri,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(body["error"], "inbox_not_found");
+
+            // Owner and admin pass the check; with no Citadel client in the
+            // test state the trigger then answers 503.
+            for claims in [owner_claims(), admin_claims()] {
+                let (status, _) = send(app(store_with_inbox(id), claims), method, &uri, None).await;
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{method} {uri}");
+            }
+        }
     }
 
     /// The owner is the caller (username + POSIX ids from the token); an
