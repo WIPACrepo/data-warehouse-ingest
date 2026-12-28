@@ -4,14 +4,19 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
+unicode-normalization = { workspace = true }
+uuid = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 axum-prometheus = { workspace = true }
 chrono = { workspace = true }
-mockall = { workspace = true }
+futures-util = { workspace = true }
+mockall = { workspace = true, optional = true }
 mongodb = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
@@ -19,4 +24,16 @@ tracing-subscriber = { workspace = true }
 
 [features]
 default = []
-integration-tests = []
+# Integration tests use the test_utils builders, so they imply test-utils.
+integration-tests = ["test-utils"]
+test-utils = ["dep:mockall"]
+
+[dev-dependencies]
+# For `cfg(test)` automock of InboxStore in common's own unit tests.
+mockall = { workspace = true }
+tower = { workspace = true }
+
+[package.metadata.cargo-machete]
+# mockall is used only under the `test-utils` feature (MockInboxStore);
+# cargo-machete cannot see feature-gated usage.
+ignored = ["mockall"]

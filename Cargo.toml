@@ -12,14 +12,19 @@ axum = { version = "0.8.8", features = ["macros"] }
 axum-prometheus = "0.10.0"
 axum-test = "18.7.0"
 chrono = { version = "0.4", features = ["serde"] }
+common = { path = "common" }
+futures-util = "0.3"
 mockall = "0.13"
 mongodb = "3.5.1"
+reqwest = { version = "0.12", features = ["json"] }
 serde = "1.0.228"
 serde-aux = "4.7.0"
 serde_json = "1.0"
+thiserror = "2.0"
 tokio = { version = "1.49.0", features = ["full"] }
+unicode-normalization = "0.1"
 tower = "0.5"
 tower-http = { version = "0.6.8", features = ["cors", "metrics", "catch-panic", "timeout", "trace"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-common = { path = "common" }
+uuid = { version = "1.0", features = ["v4", "serde"] }
