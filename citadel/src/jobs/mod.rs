@@ -10,5 +10,6 @@
 //! processor module.
 
 pub mod executor;
+pub mod finish;
 pub mod job_key;
 pub mod types;

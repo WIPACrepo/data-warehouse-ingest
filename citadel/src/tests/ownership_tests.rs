@@ -402,3 +402,17 @@ fn inbox_env_vars_carry_ownership() {
     assert_eq!(vars["CITADEL_INBOX_OWNERSHIP"], "off");
     assert_eq!(vars[common::config::TESTING_MODE_VAR], "1");
 }
+
+/// Take-ownership codes become the inbox's failure code at Barbican.
+#[test]
+fn ownership_codes_are_forwarded_to_barbican() {
+    use crate::jobs::finish::forwarded_failure_code;
+    for code in crate::storage::ownership::OWNERSHIP_FAILURE_CODES {
+        assert_eq!(forwarded_failure_code(code), Some(code));
+    }
+    assert_eq!(
+        forwarded_failure_code("too_many_interruptions"),
+        Some("too_many_interruptions")
+    );
+    assert_eq!(forwarded_failure_code("job_execution_failed"), None);
+}
