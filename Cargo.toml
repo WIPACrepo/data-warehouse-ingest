@@ -16,7 +16,11 @@ common = { path = "common" }
 futures = "0.3"
 futures-util = "0.3"
 base64 = "0.22"
+# Same bson 2.x that mongodb uses; `chrono-0_4` enables serde helpers that
+# store chrono dates as BSON dates (needed for TTL indexes).
+bson = { version = "2.15", features = ["chrono-0_4"] }
 jsonwebtoken = "9.3"
+k8s-openapi = { version = "0.21", features = ["v1_28"] }
 mockall = "0.13"
 mongodb = "3.5.1"
 nix = { version = "0.29", features = ["dir", "fs", "signal", "user"] }

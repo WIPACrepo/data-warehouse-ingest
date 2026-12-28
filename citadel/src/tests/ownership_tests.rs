@@ -9,6 +9,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+use crate::config::{InboxOwnership, parse_inbox_ownership, parse_service_id};
 use crate::storage::ownership::{
     FOREIGN_OWNER_CODE, HARD_LINK_CODE, INVALID_FILE_NAME_CODE, NOT_A_DIRECTORY_CODE,
     OWNERSHIP_FAILED_CODE, OwnershipMode, OwnershipReport, OwnershipSpec, OwnershipSummary,
@@ -350,4 +351,54 @@ fn mode_for_job_type() {
         Some(OwnershipMode::Delete)
     );
     assert_eq!(OwnershipMode::for_job_type("other"), None);
+}
+
+/// `off` only in testing mode; ids are non-zero numbers.
+#[test]
+fn ownership_settings_parse() {
+    assert_eq!(
+        parse_inbox_ownership("enforce", false).unwrap(),
+        InboxOwnership::Enforce
+    );
+    assert_eq!(
+        parse_inbox_ownership(" OFF ", true).unwrap(),
+        InboxOwnership::Off
+    );
+    let err = parse_inbox_ownership("off", false).unwrap_err().to_string();
+    assert!(
+        err.contains("CITADEL_INBOX_OWNERSHIP") && err.contains("testing"),
+        "{err}"
+    );
+    assert!(parse_inbox_ownership("maybe", true).is_err());
+
+    assert_eq!(
+        parse_service_id("CITADEL_SERVICE_UID", "1000").unwrap(),
+        1000
+    );
+    for bad in ["0", "-1", "x", ""] {
+        assert!(
+            parse_service_id("CITADEL_SERVICE_UID", bad).is_err(),
+            "{bad:?}"
+        );
+    }
+}
+
+/// Jobs get the ownership settings; with `off` they also get testing mode,
+/// or their own config load would reject `off`.
+#[test]
+fn inbox_env_vars_carry_ownership() {
+    let mut config = crate::config::CitadelConfig::default();
+    let vars: std::collections::HashMap<_, _> = config.inbox_env_vars().into_iter().collect();
+    assert_eq!(vars["CITADEL_INBOX_OWNERSHIP"], "enforce");
+    assert_eq!(vars["CITADEL_SERVICE_UID"], "1000");
+    assert_eq!(vars["CITADEL_SERVICE_GID"], "1000");
+    // The accepted owner ids reach the take-over step.
+    assert_eq!(vars["CITADEL_OWNER_MIN_ID"], "1000");
+    assert_eq!(vars["CITADEL_OWNER_MAX_ID"], "65533");
+    assert!(!vars.contains_key(common::config::TESTING_MODE_VAR));
+
+    config.inbox_ownership = InboxOwnership::Off;
+    let vars: std::collections::HashMap<_, _> = config.inbox_env_vars().into_iter().collect();
+    assert_eq!(vars["CITADEL_INBOX_OWNERSHIP"], "off");
+    assert_eq!(vars[common::config::TESTING_MODE_VAR], "1");
 }
