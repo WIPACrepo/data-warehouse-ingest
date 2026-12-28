@@ -10,6 +10,18 @@
 //! handling, and a set of infrastructure utilities (config/logging, database
 //! helpers, metrics, and HTTP middleware) so the services never drift apart.
 //!
+//! # Documentation
+//!
+//! For comprehensive documentation, see the [`docs`] module, which links to the
+//! markdown files in `src/docs`:
+//!
+//! - [`README.md`](docs/README.md) - Main index with quick start and overview
+//! - [`overview.md`](docs/overview.md) - How `common` fits into the architecture
+//! - [`models.md`](docs/models.md) - Shared data model (inboxes, statuses, progress)
+//! - [`auth.md`](docs/auth.md) - JWT/Keycloak auth: prefixed env config, validation, middleware
+//! - [`infrastructure.md`](docs/infrastructure.md) - Shared utilities (config, db, error, metrics, middleware)
+//! - [`testing.md`](docs/testing.md) - Test utilities and conventions
+//!
 //! # Key Exports
 //!
 //! - **Wire types**: [`api`] — every Barbican↔Citadel JSON body
@@ -22,8 +34,11 @@
 
 pub mod adapters;
 pub mod api;
+#[cfg(feature = "auth")]
+pub mod auth;
 pub mod config;
 pub mod db;
+pub mod docs;
 pub mod error;
 pub mod ids;
 pub mod metrics;
@@ -35,9 +50,17 @@ pub mod traits;
 pub mod warehouse;
 
 pub use adapters::MongoInboxStore;
+#[cfg(feature = "auth")]
+pub use auth::{
+    AuthConfig, AuthError, AuthMiddlewareState, Claims, ClaimsExtractor, ConfigError,
+    IdentityError, Jwk, Jwks, JwksCache, JwtValidator, SecretString, ServiceTokenProvider,
+    ServiceTokenSource, auth_middleware, build_auth_state, is_authorized,
+};
 pub use config::{logging_setup, shutdown_signal};
 pub use db::{db_collection, db_database, db_setup, db_setup_with_shutdown};
 pub use error::{AppError, AppJson, log_app_errors};
+#[cfg(feature = "auth")]
+pub use metrics::init_auth_metrics;
 pub use metrics::{
     endpoint_label, method_label, metrics_app, start_metrics_server,
     start_metrics_server_with_router,
