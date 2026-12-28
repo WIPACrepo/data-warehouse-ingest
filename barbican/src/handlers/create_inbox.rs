@@ -1,47 +1,95 @@
-use axum::extract::{Json, State};
+use axum::{
+    Extension,
+    extract::{Json, State},
+    http::StatusCode,
+};
+use mongodb::bson::doc;
+use serde::Serialize;
 use std::sync::Arc;
 
-use common::{AppError, AppJson, CreateInbox, InboxDB, InboxOwner, InboxStatus, InboxStore};
+use crate::AppState;
+use crate::handlers::ownership::owner_from_claims;
+use common::{AppError, AppJson, Claims, CreateInbox, InboxStatus};
+
+/// Response body for inbox creation (202 Accepted)
+#[derive(Debug, Serialize)]
+pub struct CreateInboxResponse {
+    pub inbox_id: String,
+    pub status: String,
+    pub message: String,
+}
 
 /// Handler to create a new inbox
+///
+/// Inserts an `Active` inbox and returns `202 Accepted`. `warehouse_path`
+/// must pass `common::warehouse` rules and is stored canonically
+/// (`/a/b`). A path that is taken, or nested with another open inbox's path
+/// (or above a published one), is rejected with 400
+/// (`common::warehouse::conflict_filter`); the unique index on
+/// `warehouse_path` turns a concurrent exact duplicate into a 409.
+///
+/// The caller becomes the inbox's owner: `preferred_username` and the POSIX
+/// uid/gid from the configured token claims (never from the request body).
+/// A token without them gets `403` (see `handlers::ownership`).
 pub async fn create_inbox(
-    State(store): State<Arc<dyn InboxStore>>,
+    State(state): State<Arc<AppState>>,
+    Extension(claims): Extension<Claims>,
     Json(input): Json<CreateInbox>,
-) -> Result<AppJson<InboxDB>, AppError> {
-    // Validate input
-    if input.warehouse_path.is_empty() {
-        return Err(AppError::ValidationError(
-            "warehouse_path is required".to_string(),
-        ));
+) -> Result<(StatusCode, AppJson<CreateInboxResponse>), AppError> {
+    // Identity first: a caller who cannot own an inbox learns that before
+    // anything about warehouse paths.
+    let owner = owner_from_claims(&state, &claims)?;
+
+    // Validate the path and store its one canonical spelling, so `/a//b/`
+    // and `/a/b` collide on the unique index.
+    let warehouse_path = common::warehouse::canonical_warehouse_path(&input.warehouse_path)
+        .map_err(AppError::ValidationError)?;
+
+    // The destination is stored resolved, so a later change of the default
+    // never moves existing inboxes.
+    let destination = input
+        .destination
+        .map(|d| d.trim().to_string())
+        .unwrap_or_else(|| state.config.default_destination.clone());
+    if !state.config.destinations.contains(&destination) {
+        return Err(AppError::ValidationError(format!(
+            "unknown destination '{destination}' (expected one of: {})",
+            state.config.destinations.join(", ")
+        )));
     }
 
-    // Check for existing inbox with same warehouse_path
-    let existing = store
-        .find_one(mongodb::bson::doc! { "warehouse_path": &input.warehouse_path })
+    // Path rules (`common::warehouse::conflict_filter`): the exact path is
+    // taken forever; an open inbox blocks paths above and below it; a
+    // published one blocks paths above it. One query, friendly 400.
+    //
+    // Not atomic: two concurrent creates of nested paths can both pass.
+    // The unique index still stops exact duplicates (409); for nesting the
+    // worst case is a later publish of the outer path failing at Citadel's
+    // commit (its destination is not empty), which the policy allows.
+    let existing = state
+        .store
+        .find_one(common::warehouse::conflict_filter(
+            &destination,
+            &warehouse_path,
+        ))
         .await
         .map_err(|e| AppError::DatabaseError(e.to_string()))?;
 
-    if existing.is_some() {
+    if let Some(existing) = existing {
         return Err(AppError::ValidationError(
-            "An inbox already exists for this warehouse path".to_string(),
+            common::warehouse::conflict_message(&warehouse_path, &existing),
         ));
     }
 
     let now = chrono::Utc::now();
-    let inbox = InboxDB {
+    let inbox = common::InboxDB {
         id: None,
         name: input.name,
         size: input.size,
         status: InboxStatus::Active,
-        // Placeholders until this service has destinations and authentication:
-        // the owner will come from the caller's token.
-        destination: "warehouse".to_string(),
-        warehouse_path: input.warehouse_path,
-        owner: InboxOwner {
-            username: "unknown".to_string(),
-            uid: 65534,
-            gid: 65534,
-        },
+        destination,
+        warehouse_path,
+        owner,
         inbox_path: None,
         lifetime: input.lifetime,
         archive_enabled: input.archive_enabled,
@@ -54,14 +102,26 @@ pub async fn create_inbox(
         updated_at: now,
     };
 
-    let result = store
-        .insert_one(inbox.clone())
-        .await
-        .map_err(|e| AppError::DatabaseError(e.to_string()))?;
+    let result = state.store.insert_one(inbox.clone()).await.map_err(|e| {
+        use mongodb::error::ErrorKind;
+        use mongodb::error::WriteFailure;
+        let is_duplicate = matches!(&*e.kind, ErrorKind::Write(WriteFailure::WriteError(w))
+                if w.code == 11000);
+        if is_duplicate {
+            AppError::Conflict("An inbox already exists for this warehouse path".to_string())
+        } else {
+            AppError::DatabaseError(e.to_string())
+        }
+    })?;
 
-    // Return the created inbox with its new ID
-    let mut created_inbox = inbox;
-    created_inbox.id = result.inserted_id.as_object_id();
+    let inserted_id = result.inserted_id.as_object_id();
 
-    Ok(AppJson::new(created_inbox))
+    Ok((
+        StatusCode::ACCEPTED,
+        AppJson::new(CreateInboxResponse {
+            inbox_id: inserted_id.map(|id| id.to_hex()).unwrap_or_default(),
+            status: "active".to_string(),
+            message: "Inbox creation initiated".to_string(),
+        }),
+    ))
 }
