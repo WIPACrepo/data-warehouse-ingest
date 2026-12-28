@@ -2,6 +2,8 @@
 
 pub mod test_utils;
 
+#[cfg(test)]
+mod barbican_client_tests;
 #[cfg(all(test, unix))]
 mod byte_budget_tests;
 #[cfg(all(test, unix))]
@@ -12,6 +14,8 @@ mod mkinbox_tests;
 mod ownership_tests;
 #[cfg(all(test, unix))]
 mod rerun_tests;
+#[cfg(test)]
+mod secret_reloader_tests;
 #[cfg(all(test, unix))]
 mod source_race_tests;
 

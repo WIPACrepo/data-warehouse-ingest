@@ -6,9 +6,11 @@
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod integrations;
 pub mod jobs;
 pub mod metrics;
 pub mod models;
+pub mod secret_reloader;
 pub mod storage;
 
 #[cfg(test)]
