@@ -27,7 +27,7 @@ All JWT handling lives in `common/src/auth/` behind the `auth` Cargo feature (wh
 | `config.rs` | `AuthConfig` (parse + validate), `build_auth_state` |
 | `jwks_cache.rs` | `JwksCache` — fetches and caches the realm's signing keys |
 | `jwt_validator.rs` | `JwtValidator` — signature, `exp`, `iss`, `aud` and algorithm checks |
-| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`); `aud` is a `Vec<String>` that accepts a JSON string or list |
+| `claims.rs` | `Claims` — `resource_access` client-role helpers (`has_role`, `is_admin`); `aud` is a `Vec<String>` that accepts a JSON string or list; `exp` and `iat` accept integers or floats and drop the fractional part (RFC 7519 allows both, and some issuers send floats) |
 | `middleware.rs` | `AuthMiddlewareState`, `auth_middleware`, `ClaimsExtractor` |
 | `service_token.rs` | `SecretString`, `ServiceTokenSource`, `ServiceTokenProvider` — outgoing service-to-service Bearer tokens (see [below](#service-to-service-tokens)) |
 | `metrics.rs` | Auth Prometheus metrics (`AUTH_REGISTRY`, `init_auth_metrics`, ...); re-exported as `common::metrics::*` |

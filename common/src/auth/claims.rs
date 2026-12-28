@@ -14,7 +14,11 @@ pub struct Claims {
     /// expected client ID is among them.
     #[serde(deserialize_with = "one_or_many")]
     pub aud: Vec<String>,
+    /// Expiry and issue time, in whole seconds since the epoch. Some issuers
+    /// send a fractional part, which is dropped.
+    #[serde(deserialize_with = "whole_seconds")]
     pub exp: usize,
+    #[serde(deserialize_with = "whole_seconds")]
     pub iat: usize,
     pub resource_access: Option<HashMap<String, ResourceAccess>>,
     /// The user's login name. Identifies an inbox's owner (Barbican) and
@@ -61,6 +65,27 @@ where
         OneOrMany::One(aud) => vec![aud],
         OneOrMany::Many(auds) => auds,
     })
+}
+
+/// Deserialize a JWT time (`NumericDate`, RFC 7519), which may be an integer
+/// or a float, as whole seconds. The fractional part is dropped.
+pub(super) fn whole_seconds<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seconds {
+        Int(usize),
+        Float(f64),
+    }
+    match Seconds::deserialize(deserializer)? {
+        Seconds::Int(secs) => Ok(secs),
+        Seconds::Float(secs) if (0.0..usize::MAX as f64).contains(&secs) => Ok(secs as usize),
+        Seconds::Float(secs) => Err(serde::de::Error::custom(format!(
+            "time out of range: {secs}"
+        ))),
+    }
 }
 
 /// Resource access information from JWT claims

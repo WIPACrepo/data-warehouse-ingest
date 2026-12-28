@@ -183,6 +183,24 @@ mod provider_tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A fractional `exp` is read, so an expired token is re-read from the
+    /// file at once instead of being kept for the fallback interval.
+    #[tokio::test]
+    async fn test_static_file_with_fractional_exp() {
+        let dir = tempdir();
+        let path = dir.join("token");
+        let mut expired = test_claims("iss", "aud", "svc", &[], -600);
+        expired["exp"] = serde_json::json!(expired["exp"].as_f64().unwrap() + 0.25);
+        std::fs::write(&path, sign_test_jwt(&expired)).unwrap();
+        let p = ServiceTokenProvider::new(ServiceTokenSource::StaticFile(path.clone()));
+        p.bearer().await.unwrap();
+
+        let fresh = sign_test_jwt(&test_claims("iss", "aud", "svc", &[], 300));
+        std::fs::write(&path, &fresh).unwrap();
+        assert_eq!(p.bearer().await.unwrap(), fresh);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     fn tempdir() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("svc-token-{}", uuid_like()));
         std::fs::create_dir_all(&dir).unwrap();

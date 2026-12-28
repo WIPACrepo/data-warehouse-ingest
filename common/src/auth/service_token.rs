@@ -24,6 +24,7 @@ use serde::Deserialize;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::auth::claims::whole_seconds;
 use crate::auth::config::AuthConfig;
 use crate::auth::error::{AuthError, ConfigError};
 
@@ -362,7 +363,8 @@ fn refresh_at(lifetime: Duration) -> Instant {
 fn unverified_expiry(token: &str) -> Option<Duration> {
     #[derive(Deserialize)]
     struct Exp {
-        exp: Option<i64>,
+        #[serde(deserialize_with = "whole_seconds")]
+        exp: usize,
     }
     let mut validation = jsonwebtoken::Validation::default();
     validation.insecure_disable_signature_validation();
@@ -375,6 +377,6 @@ fn unverified_expiry(token: &str) -> Option<Duration> {
         &validation,
     )
     .ok()?;
-    let remaining = data.claims.exp? - chrono::Utc::now().timestamp();
+    let remaining = i64::try_from(data.claims.exp).ok()? - chrono::Utc::now().timestamp();
     Some(Duration::from_secs(remaining.max(0) as u64))
 }

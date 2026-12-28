@@ -56,4 +56,27 @@ mod tests {
             "{err:?}"
         );
     }
+
+    /// Some issuers send `exp` and `iat` as floats. Such a token validates,
+    /// and is still rejected once expired.
+    #[tokio::test]
+    async fn test_fractional_times() {
+        use crate::auth::AuthError;
+        use crate::test_utils::{sign_test_jwt, test_claims};
+
+        let kc = start_test_keycloak("test").await;
+        let config = kc.auth_config("citadel");
+        let state = build_auth_state(&config, "citadel");
+        let token = |ttl_secs: i64| {
+            let mut c = test_claims(&config.issuer(), "citadel", "citadel", &["read"], ttl_secs);
+            for name in ["exp", "iat"] {
+                c[name] = serde_json::json!(c[name].as_f64().unwrap() + 0.25);
+            }
+            sign_test_jwt(&c)
+        };
+
+        assert!(state.validator.validate(&token(300)).await.is_ok());
+        let err = state.validator.validate(&token(-600)).await.unwrap_err();
+        assert!(matches!(err, AuthError::TokenExpired), "{err:?}");
+    }
 }

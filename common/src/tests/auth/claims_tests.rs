@@ -140,6 +140,25 @@ mod tests {
         );
     }
 
+    /// `exp` and `iat` may have a fractional part, which is dropped.
+    #[test]
+    fn test_fractional_times_are_truncated() {
+        let parse = |exp: &str, iat: &str| {
+            serde_json::from_str::<Claims>(&format!(
+                r#"{{"sub":"s","iss":"i","aud":"a","exp":{exp},"iat":{iat}}}"#
+            ))
+        };
+        let claims = parse("1790000300.987", "1790000000.0").unwrap();
+        assert_eq!((claims.exp, claims.iat), (1790000300, 1790000000));
+        let claims = parse("1790000300", "1.79e9").unwrap();
+        assert_eq!((claims.exp, claims.iat), (1790000300, 1790000000));
+
+        for bad in ["-1", "-1.5", "1e300", "\"1790000300\"", "null"] {
+            assert!(parse(bad, "0").is_err(), "exp {bad}");
+            assert!(parse("1", bad).is_err(), "iat {bad}");
+        }
+    }
+
     /// `aud` is still required, and must be strings.
     #[test]
     fn test_aud_missing_or_wrong_type_rejected() {
