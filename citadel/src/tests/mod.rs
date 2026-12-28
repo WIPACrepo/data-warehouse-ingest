@@ -1,9 +1,75 @@
 //! Citadel unit and integration tests
 
+pub mod test_utils;
+
 #[cfg(all(test, unix))]
 mod mkinbox_tests;
 #[cfg(all(test, unix))]
 mod ownership_tests;
+
+/// Test the job builders
+#[cfg(test)]
+mod builder_tests {
+    use super::test_utils::builders::{
+        JobBuilder, default_test_job, failed_job, queued_delete_job, queued_publish_job,
+        running_publish_job,
+    };
+    use crate::jobs::types::{JobStatus, JobType};
+
+    #[test]
+    fn test_default_test_job() {
+        let job = default_test_job();
+        assert_eq!(job.job_id, "test-job-001");
+        assert_eq!(job.status, JobStatus::Queued);
+        assert!(matches!(job.job_type, JobType::PublishInbox { .. }));
+        assert_eq!(job.executor.executor_type, "mock");
+    }
+
+    #[test]
+    fn test_queued_publish_job() {
+        let job = queued_publish_job();
+        assert_eq!(job.status, JobStatus::Queued);
+        assert!(matches!(job.job_type, JobType::PublishInbox { .. }));
+    }
+
+    #[test]
+    fn test_running_publish_job() {
+        let job = running_publish_job();
+        assert_eq!(job.status, JobStatus::Running);
+        assert!(job.executor.executor_id.is_some());
+    }
+
+    #[test]
+    fn test_queued_delete_job() {
+        let job = queued_delete_job();
+        assert_eq!(job.status, JobStatus::Queued);
+        assert!(matches!(job.job_type, JobType::DeleteInbox { .. }));
+    }
+
+    #[test]
+    fn test_failed_job() {
+        let job = failed_job();
+        assert_eq!(job.status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn test_custom_job_builder() {
+        let job = JobBuilder::default()
+            .job_id("custom-123")
+            .status(JobStatus::Completed)
+            .executor_type("kubernetes")
+            .executor_id(Some("citadel-job-custom-123".to_string()))
+            .build();
+
+        assert_eq!(job.job_id, "custom-123");
+        assert_eq!(job.status, JobStatus::Completed);
+        assert_eq!(job.executor.executor_type, "kubernetes");
+        assert_eq!(
+            job.executor.executor_id,
+            Some("citadel-job-custom-123".to_string())
+        );
+    }
+}
 
 /// Config parsing: auth settings live in common, the
 /// job-status poller interval is its own knob.
@@ -101,6 +167,71 @@ mod config_tests {
         ] {
             assert!(with(&bad).validate_destinations().is_err(), "{bad:?}");
         }
+    }
+
+    /// The Kubernetes executor needs the job volumes file and absolute base
+    /// paths; the mock executor needs neither.
+    #[test]
+    fn test_validate_job_storage() {
+        let ready = CitadelConfig {
+            job_executor: JobExecutorType::Kubernetes,
+            inbox_base_path: "/srv/inboxes".into(),
+            protected_base_path: "/srv/warehouse".into(),
+            kube_job_volumes: Some(
+                crate::jobs::executor::job_volumes::parse(
+                    crate::jobs::executor::kubernetes::storage_tests::TEST_VOLUMES,
+                )
+                .unwrap(),
+            ),
+            kube_callback_base_url: Some("http://citadel.dw.svc:8081".into()),
+            ..CitadelConfig::default()
+        };
+        assert!(ready.validate_job_storage().is_ok());
+
+        let mut non_atomic = ready.clone();
+        non_atomic.inbox.atomic_transfer = false;
+        let cases: [(&str, CitadelConfig); 5] = [
+            (
+                "CITADEL_KUBE_CALLBACK_BASE_URL",
+                CitadelConfig {
+                    kube_callback_base_url: None,
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_KUBE_CALLBACK_BASE_URL",
+                CitadelConfig {
+                    kube_callback_base_url: Some("citadel:8081".into()),
+                    ..ready.clone()
+                },
+            ),
+            ("CITADEL_INBOX_ATOMIC_TRANSFER", non_atomic),
+            (
+                "CITADEL_KUBE_JOB_VOLUMES_FILE",
+                CitadelConfig {
+                    kube_job_volumes: None,
+                    ..ready.clone()
+                },
+            ),
+            (
+                "CITADEL_INBOX_BASE_PATH",
+                CitadelConfig {
+                    inbox_base_path: "./data/inboxes".into(),
+                    ..ready.clone()
+                },
+            ),
+        ];
+        for (var, config) in cases {
+            let err = config.validate_job_storage().unwrap_err();
+            assert!(err.to_string().contains(var), "{var}: {err}");
+        }
+
+        // The defaults (relative paths, no PVCs) are fine for the mock executor.
+        let mock = CitadelConfig {
+            job_executor: JobExecutorType::Mock,
+            ..CitadelConfig::default()
+        };
+        assert!(mock.validate_job_storage().is_ok());
     }
 
     /// Request timeout vs. the Barbican call budget: defaults are

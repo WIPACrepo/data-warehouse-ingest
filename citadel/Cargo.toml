@@ -14,16 +14,19 @@ name = "citadel-mkinbox"
 path = "src/mkinbox_main.rs"
 
 [dependencies]
+async-trait = { workspace = true }
 bson = { workspace = true }
 chrono = { workspace = true }
 common = { workspace = true }
 k8s-openapi = { workspace = true }
+kube = { workspace = true }
 mongodb = { workspace = true }
 nix = { workspace = true }
 prometheus = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
