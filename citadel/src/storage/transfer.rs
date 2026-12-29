@@ -40,6 +40,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::config::{CitadelConfig, InboxConfig};
 use crate::metrics::CitadelMetrics;
+use crate::storage::checksum::compute_checksum;
 use crate::storage::progress::ProgressTracker;
 
 /// File transfer error types
@@ -433,32 +434,6 @@ impl TransferCounters {
     fn add_bytes(&self, bytes: u64) {
         self.byte_count.fetch_add(bytes, Ordering::SeqCst);
     }
-}
-
-/// Compute SHA-512 checksum of a file in chunks
-pub async fn compute_checksum(path: &Path, chunk_size: usize) -> Result<String> {
-    let mut file = File::open(path).await.map_err(|e| {
-        TransferError::StorageError(format!("Failed to open file {:?}: {}", path, e))
-    })?;
-
-    let mut hasher = Sha512::new();
-    let mut buffer = vec![0u8; chunk_size];
-
-    loop {
-        let bytes_read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|e| TransferError::StorageError(format!("Failed to read file: {}", e)))?;
-
-        if bytes_read == 0 {
-            break;
-        }
-
-        hasher.update(&buffer[..bytes_read]);
-    }
-
-    let checksum = hasher.finalize();
-    Ok(hex::encode(checksum))
 }
 
 #[cfg(unix)]
