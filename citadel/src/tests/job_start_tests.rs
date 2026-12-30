@@ -32,7 +32,7 @@ fn test_ambiguous_failures() {
 }
 
 /// The detached task finishes even when the caller's future is dropped
-/// (client disconnect, D-B1.3).
+/// (client disconnect, DD-6).
 #[tokio::test]
 async fn test_run_detached_survives_caller_drop() {
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();

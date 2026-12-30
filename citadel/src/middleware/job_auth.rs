@@ -9,7 +9,7 @@
 //! 2. **No `Authorization` header** — the `citadel-job` worker. The request
 //!    must carry an [`X-Citadel-Signature`](crate::jobs::job_key::SIGNATURE_HEADER)
 //!    made with the key of the job named in the body's `job_id`
-//!    ([`crate::jobs::job_key`], architecture decision 25). This middleware
+//!    ([`crate::jobs::job_key`], DESIGN_GOALS DD-33). This middleware
 //!    checks it over the exact body bytes; the handler then requires a fresh
 //!    `timestamp` and an unused `nonce` (both inside the signed body). A job
 //!    can only act for itself: it holds no other job's key, and Citadel's

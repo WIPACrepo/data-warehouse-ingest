@@ -28,12 +28,12 @@ pub enum JobType {
         /// was created; `None` when it declared `0` (not declared). The
         /// publish may write at most this plus
         /// `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, and never more
-        /// than `CITADEL_INBOX_MAX_TOTAL_BYTES` (architecture decision 26).
+        /// than `CITADEL_INBOX_MAX_TOTAL_BYTES` (DESIGN_GOALS DD-21).
         #[serde(default)]
         declared_size: Option<u64>,
         /// The inbox's destination (`InboxDB.destination`) when the job was
         /// created: the publish lands in `{destination path}/{warehouse_path}`
-        /// (architecture decision 28).
+        /// (DESIGN_GOALS DD-23).
         destination: String,
     },
     DeleteInbox {
@@ -102,8 +102,7 @@ pub struct JobExecutorInfo {
 /// `Succeeded` means the work was committed. `NotFound` means the executor
 /// has no record (Kubernetes removed the finished Job after its TTL, a
 /// cancel deleted it, or the mock executor restarted): the outcome must then
-/// come from other evidence. It used to be reported as `Completed` (K8s) or
-/// `Running` (mock).
+/// come from other evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutorJobState {
     Running,

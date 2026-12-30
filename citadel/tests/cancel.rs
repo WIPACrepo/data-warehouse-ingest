@@ -285,7 +285,7 @@ async fn test_cancel_rejections() {
 }
 
 /// The executor fails to stop the job: 502, and the job stays `cancelling`
-/// so the poller retries (it used to be stuck in `cancelling` for good).
+/// so the poller retries.
 #[tokio::test]
 async fn test_cancel_executor_failure_leaves_request_for_poller() {
     let f = Fixture::new(JobStatus::Running, true).await;
@@ -510,8 +510,8 @@ async fn test_cancel_stale_queued_job() {
     f.drop_db().await;
 }
 
-/// The poller cancels a stuck `queued` job by itself (it used to wait for
-/// the 24 h timeout), then finishes it after the grace period.
+/// The poller cancels a stuck `queued` job by itself (without
+/// waiting for the 24 h timeout), then finishes it after the grace period.
 #[tokio::test]
 async fn test_poller_cancels_stale_queued_job() {
     use citadel::handlers::job_start::STALE_QUEUED_AFTER_SECS;

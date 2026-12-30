@@ -71,7 +71,7 @@
 //! #[tokio::main]
 //! async fn main() {
 //!     let config = Config::from_env().expect("Failed to load configuration");
-//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_KEYCLOAK_REALM, ... (D10)
+//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_KEYCLOAK_REALM, ... (DD-28)
 //!     let auth_config = AuthConfig::from_env_prefixed("BARBICAN")
 //!         .expect("Failed to load auth configuration");
 //!     let client = Client::with_uri_str(&config.mongodb_uri)
@@ -142,7 +142,7 @@ impl AppState {
     ) -> Self {
         // Without a client, create stays `active` and publish/delete return
         // 503 (handlers/trigger.rs), so make a construction failure loud.
-        // Failing startup instead is a separate decision.
+        // Barbican still starts (DESIGN_GOALS DD-5).
         let citadel_client = match CitadelClient::new(&config, citadel_token) {
             Ok(client) => Some(client),
             Err(e) => {
@@ -296,7 +296,7 @@ pub fn create_app(state: Arc<AppState>) -> Router {
 /// Serve the application on the given address
 ///
 /// `auth_config` is loaded by the caller with
-/// `AuthConfig::from_env_prefixed("BARBICAN")` (decision D10);
+/// `AuthConfig::from_env_prefixed("BARBICAN")` (DD-28);
 /// `citadel_token` with
 /// `ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)`.
 pub async fn serve(
@@ -316,7 +316,7 @@ pub async fn serve(
         &config.mongodb_inbox_collection,
     );
 
-    // Ensure the unique warehouse_path index (P1.5, decision D3) so that
+    // Ensure the unique warehouse_path index so that
     // concurrent duplicate-path creates are rejected with a 409, not just the
     // fast in-process check. Idempotent; failures are logged, not fatal.
     crate::db::ensure_inbox_indexes(&collection).await;
@@ -329,10 +329,9 @@ pub async fn serve(
     let state = Arc::new(AppState::new(store, config, auth_state, citadel_token));
     let app = create_app(state.clone());
 
-    // Serve Barbican's own prometheus registry on the metrics port (P4.3).
-    // Citadel's metrics server renders its registry the same way; Barbican
-    // previously used the plain start_metrics_server (default registry), which
-    // did not include barbican_inboxes_total / barbican_api_requests_total.
+    // Serve Barbican's own prometheus registry on the metrics port.
+    // The plain start_metrics_server renders the default registry, which does
+    // not include barbican_inboxes_total / barbican_api_requests_total.
     let metrics_router = metrics::metrics_router(state.metrics.clone());
     if let Err(e) =
         common::start_metrics_server_with_router(state.config.prometheus_port, metrics_router).await

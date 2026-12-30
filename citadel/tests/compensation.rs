@@ -246,7 +246,7 @@ impl Op {
 }
 
 /// Barbican 422/404 on `*_start` is passed through unchanged (so Barbican's
-/// own caller can see it, D-B1.2), and the job row is removed.
+/// own caller can see it, DD-5), and the job row is removed.
 #[tokio::test]
 async fn test_start_definite_rejection_passes_status_through() {
     let rejections: [fn() -> AppError; 2] = [

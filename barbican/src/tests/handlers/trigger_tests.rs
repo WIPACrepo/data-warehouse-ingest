@@ -1,4 +1,4 @@
-//! Synchronous publish/delete trigger (D-B1.2): Barbican returns Citadel's
+//! Synchronous publish/delete trigger (DD-5): Barbican returns Citadel's
 //! outcome and never writes the inbox itself.
 //!
 //! Every test seeds a mock store with a `Ready` inbox and **no** `update_one`

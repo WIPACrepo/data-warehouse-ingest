@@ -58,10 +58,8 @@ async fn test_record_running_promotes_queued_job() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// A fast job's callback finished it before step 5. The old
-/// whole-document `replace_one` put it back to `running` at version 0 and
-/// dropped its result; now the callback's write is kept and only the
-/// executor id is filled in.
+/// A fast job's callback finished it before step 5: the callback's write is
+/// kept and only the executor id is filled in.
 #[tokio::test]
 async fn test_record_running_keeps_a_finished_callback() {
     let (client, config) = fresh_db("citadel_writes").await;

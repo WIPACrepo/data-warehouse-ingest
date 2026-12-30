@@ -1,4 +1,4 @@
-//! External symlinks only into allowed roots (architecture decision 27).
+//! External symlinks only into allowed roots (DESIGN_GOALS DD-22).
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -64,7 +64,7 @@ async fn only_targets_under_a_root_are_published() {
 /// the inbox base (other users' inboxes) still cannot publish it, and
 /// Citadel's in-progress entries (`.citadel-*`, another publish's
 /// half-written data) are refused under any root. A published dataset in a
-/// destination listed as a link source is readable (decision 28).
+/// destination listed as a link source is readable (DD-23).
 #[tokio::test]
 async fn forbidden_areas_win_over_roots() {
     let fixture = TestFixture::new();
@@ -149,7 +149,7 @@ fn roots_may_not_overlap_citadel_areas() {
         c.validate_external_roots()
     };
     assert!(with("/data/user").is_ok());
-    // A destination may be a link source (decision 28).
+    // A destination may be a link source (DD-23).
     assert!(with("/data/warehouse/sub").is_ok());
     assert!(
         with("/data/inboxes-archive").is_ok(),

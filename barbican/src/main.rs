@@ -22,7 +22,7 @@ async fn main() {
         }
     };
     // Auth settings come from BARBICAN_KEYCLOAK_*, BARBICAN_ALLOWED_ALGORITHMS, ...
-    // (decision D10). Fail fast, before connecting to MongoDB.
+    // (DD-28). Fail fast, before connecting to MongoDB.
     let auth_config = match AuthConfig::from_env_prefixed("BARBICAN") {
         Ok(c) => c,
         Err(e) => {

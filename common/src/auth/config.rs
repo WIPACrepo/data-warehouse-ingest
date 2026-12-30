@@ -3,7 +3,7 @@
 //! Parsing lives here so every service validates JWTs identically, but each
 //! service owns its own environment-variable namespace: the service passes a
 //! prefix (e.g. `"BARBICAN"`) and this module reads `{PREFIX}_KEYCLOAK_URL`,
-//! `{PREFIX}_KEYCLOAK_REALM`, etc. See `common/src/docs/auth.md` (decision D10).
+//! `{PREFIX}_KEYCLOAK_REALM`, etc. See `common/src/docs/auth.md` (DD-28).
 
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -94,9 +94,8 @@ impl AuthConfig {
 
         let testing = crate::config::is_testing_mode(&lookup);
         // Production requires an explicit Keycloak URL; the localhost default
-        // is for testing mode only. An unset URL used to fall back to
-        // localhost everywhere, which fails at the first token instead of at
-        // startup.
+        // is for testing mode only. A silent fallback in
+        // production would fail at the first token instead of at startup.
         let keycloak_url = match get("KEYCLOAK_URL").filter(|v| !v.trim().is_empty()) {
             Some(url) => url,
             None if testing => DEFAULT_KEYCLOAK_URL.to_string(),
@@ -191,7 +190,7 @@ impl AuthConfig {
                 )));
             }
             // Only algorithms the JWKS cache can build keys for; a typo
-            // such as `RS265` used to surface only when tokens arrived.
+            // such as `RS265` fails at startup, not when tokens arrive.
             if !SUPPORTED_ALGORITHMS.contains(&alg.as_str()) {
                 return Err(ConfigError::InvalidValue(format!(
                     "{}_ALLOWED_ALGORITHMS: unknown algorithm '{}' (supported: {})",
@@ -250,8 +249,6 @@ impl AuthConfig {
 
     /// Clock-skew leeway in whole seconds, as `jsonwebtoken::Validation::leeway`
     /// expects. Rounded up so a non-zero millisecond setting never becomes 0.
-    /// (Previously `leeway_ms` was passed through unconverted, so the 5000 ms
-    /// default allowed 5000 s ≈ 83 min of expiry slack.)
     pub fn leeway_secs(&self) -> u64 {
         self.leeway_ms.div_ceil(1000)
     }
@@ -262,8 +259,7 @@ impl AuthConfig {
     }
 }
 
-/// Build the shared auth middleware state (JWKS cache → validator → state)
-/// that every service previously assembled by hand.
+/// Build the shared auth middleware state (JWKS cache → validator → state).
 ///
 /// The returned state admits `admin` only. Routers derive one per route
 /// group with [`AuthMiddlewareState::requiring`] and a role set from

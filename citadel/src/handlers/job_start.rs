@@ -4,13 +4,13 @@
 //! their own handlers, then call `start_job`, which:
 //!
 //! 1. inserts the `JobDB` row,
-//! 2. enforces the per-type queue limit (D8) → `429`,
+//! 2. enforces the per-type queue limit → `429`,
 //! 3. calls Barbican `*/start` (`Ready → Publishing`, `Ready|Failed →
-//!    Deleting`; Citadel owns this edge, D-B1.1),
+//!    Deleting`; Citadel owns this edge, DD-4),
 //! 4. submits the job to the executor,
 //! 5. records the executor id.
 //!
-//! # Disconnect safety (D-B1.3)
+//! # Disconnect safety (DD-6)
 //!
 //! When a client disconnects, hyper drops the handler future, which cancels
 //! it at its current `.await`. Stopping between steps 3 and 4 would leave the
@@ -119,8 +119,8 @@ pub(crate) fn is_definite_rejection(e: &AppError) -> bool {
 ///    executor id is filled in, and only if still unset, which cannot undo
 ///    anyone's write.
 ///
-/// This replaced a whole-document `replace_one` keyed by `job_id` alone,
-/// which could put a `completed` job back to `running` and drop its result.
+/// An unguarded write could put a `completed` job back to `running` and drop
+/// its result.
 pub async fn record_running(
     jobs_coll: &mongodb::Collection<JobDB>,
     job: &JobDB,
@@ -257,7 +257,7 @@ async fn start_job_inner(
         AppError::DatabaseError(format!("Failed to create job: {}", e))
     })?;
 
-    // 2. Queue limit, BEFORE any state change or submission (D8). The count
+    // 2. Queue limit, BEFORE any state change or submission. The count
     // includes the row just inserted.
     let limit = op.queue_limit(&state);
     let in_flight = match count_in_flight_jobs(&state, op.type_tag()).await {
@@ -284,7 +284,7 @@ async fn start_job_inner(
     }
 
     // 3. Barbican `*/start`: the only place the inbox enters
-    // Publishing/Deleting (D-B1.1).
+    // Publishing/Deleting (DD-4).
     let start_result = match op {
         JobOp::Publish { .. } => {
             state
@@ -327,8 +327,8 @@ async fn start_job_inner(
         return Err(e);
     }
 
-    // 4. Submit to the executor with the job's own callback key (architecture
-    // decision 25). The job is not running if this fails, so it is safe to
+    // 4. Submit to the executor with the job's own callback key
+    // (DESIGN_GOALS DD-33). The job is not running if this fails, so it is safe to
     // compensate: inbox → failed via Barbican, job → failed.
     let submitted = match job_key(&state, &job.job_id).await {
         Ok(key) => state.executor.submit(&job, &key).await,

@@ -23,6 +23,7 @@ See [Symlink Limitations](symlink-limitations.md) for edge cases and
 - [Checksum Verification](#checksum-verification)
 - [Cleanup Behavior](#cleanup-behavior)
 - [Resource Limits](#resource-limits)
+  - [Byte Budget](#byte-budget)
 - [Pre-Transfer Integrity Scan](#pre-transfer-integrity-scan)
 - [Configuration Examples](#configuration-examples)
 - [Test Examples](#test-examples)
@@ -64,7 +65,7 @@ Validate warehouse path            // must stay inside CITADEL_PROTECTED_BASE_PA
   │
   ▼
 (already done by the init container: inbox taken over by the service
- account, dirs 0700 / files 0600 — storage::ownership, architecture decision 23)
+ account, dirs 0700 / files 0600 — storage::ownership)
   │
   ▼
 Resolve inbox root                 // canonical path + (dev, ino) identity
@@ -93,11 +94,9 @@ All copies done, no fatal errors?
              delete sources + remove inbox, return TransferResult
 ```
 
-**Implementation note**: the producer (tree walk) is driven **inline**
-in the transfer task via a `tokio::select!` loop rather than a spawned
-task, because the `Collector` borrows stack-local state (tracking sets,
-audit buffer). The bounded channel still provides backpressure: the
-producer blocks when `parallelism * 2` items are buffered.
+The producer (tree walk) runs **inline** in the transfer task, in a
+`tokio::select!` loop, not in a spawned task. The bounded channel provides
+backpressure: the producer blocks when `parallelism * 2` items are buffered.
 
 ---
 
@@ -202,7 +201,7 @@ loop:
         return (canonical, meta, depth)
 ```
 
-Why manual walking instead of `canonicalize()` alone:
+What the manual walk provides:
 
 - `read_link()` inspects each hop **without following it**, so the walker
   can apply validation (forbidden characters, traversal) and depth bounds
@@ -241,8 +240,8 @@ An external symlink is allowed only if its canonical target is under an
 `/etc/citadel` and `/run/citadel`), and no component of its path contains
 `.citadel-` (another publish's temporary directory or commit marker, or this
 job's own output) (`ExternalPolicy`, used by the integrity scan and the
-collector; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
-[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+collector; [DD-22](../../../DESIGN_GOALS.md#dd-22-external-symlinks-only-into-allowed-roots),
+[DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 Destinations, the job's own included, are readable only when a root covers
 them. Roots are the `link_sources` paths
 of `CITADEL_KUBE_JOB_VOLUMES_FILE` (Kubernetes) or
@@ -289,8 +288,7 @@ Copy workers are spawned per file pair and bounded by a
 1. Open the source (following symlinks, as intended).
 2. Stream in `chunk_size_mb` chunks **directly to the final target**
    (truncate + write + flush), computing SHA-512 over the stream. There is
-   deliberately no per-file temp name — two workers can never collide on one
-   (D10).
+   no per-file temp name.
 3. Re-read the target file from disk and compare checksums
    (verifies the on-disk state, not just the in-memory digest); on mismatch
    the partial target is removed before the error is returned.
@@ -374,7 +372,7 @@ half-transfer. In non-atomic mode (`atomic_transfer = false`), files go
 straight to the warehouse and rollback on failure removes exactly the files
 recorded in the manifest.
 
-> **Per-file writes (D10)**: both modes write each file **directly to its
+> **Per-file writes**: both modes write each file **directly to its
 > final path** (truncate + write + flush) — there is no per-file temp name and
 > no per-file rename, so two `{source,target}` pairs can never race on a
 > shared temp name. A checksum mismatch removes the partial file before the
@@ -382,8 +380,8 @@ recorded in the manifest.
 > the temp transfer directory (step 2 above) and is committed by the
 > directory rename; a failed run either removes the temp tree (atomic) or
 > rolls back the manifest (non-atomic), so a partial file is never committed
-> to the published warehouse. The accepted residual risk is a transient
-> partial file at its final path inside the in-flight temp/warehouse tree.
+> to the published warehouse. A partial file can exist at its
+> final name only inside the in-flight temp/warehouse tree.
 
 ---
 
@@ -414,9 +412,8 @@ collected_errors.is_empty()`. That is:
 - A transfer **succeeds** only when the tree was fully walked **without any
   error**. A threshold above 1 only lets the run continue to collect more
   diagnostics (e.g. every broken symlink with `max_errors_before_fail = 5`);
-  the transfer still fails with all of them and commits nothing. It used to
-  commit the rest, so a dataset could be published silently missing files
-  while catalog and LTA were told it was complete.
+  the transfer still fails with all of them and commits nothing, so
+  a dataset is never published with files silently missing.
 - A transfer **fails** on any collected error, when the threshold is
   reached, or when the producer
   aborts structurally (symlink loop, recursion/depth/count limits, closed
@@ -451,7 +448,7 @@ target file and fails the worker (counted toward the threshold).
 |---------|-----------|-------|
 | Success (atomic) | temp dir renamed into place | deleted entirely (`remove_dir_all`) |
 | Success (non-atomic) | files committed in place | deleted entirely |
-| Failure (atomic) | temp dir deleted — **no partial data** | **untouched** (lock restored on drop) |
+| Failure (atomic) | temp dir deleted — **no partial data** | **untouched** |
 | Failure (non-atomic) | manifest files removed — no partial data | **untouched** |
 
 Source deletion is scoped: `cleanup_source` only removes paths *inside* the
@@ -459,10 +456,7 @@ canonical inbox (external symlink sources are explicitly skipped), then
 removes the inbox directory wholesale. On any failure, sources are never
 touched.
 
-Cleanup runs **after** the commit, so it never fails the transfer (it used
-to: an inbox path that could no longer be resolved turned a published
-transfer into a failed job, whose inbox could then be deleted, leaving the
-published data orphaned). An inbox that is already gone counts as cleaned
+Cleanup runs **after** the commit and never fails the transfer. An inbox that is already gone counts as cleaned
 up. If entries cannot be removed (permissions, files still being written),
 the result has `partial_cleanup_completed = false` and an
 `InboxCleanupIncomplete` entry in `errors`, the metric
@@ -486,7 +480,28 @@ removed by an operator.
 | `max_symlink_references` | 10 | `MaxSymlinkReferencesExceeded` per link (threshold-gated) — symlink-farm defense: the same resolved inode referenced through more than N links |
 | `max_errors_before_fail` | 1 | — (threshold for the above) |
 | disk space (statvfs, +10% buffer) | — | `InsufficientDiskSpace` (pre-transfer, structural) |
-| byte budget (`max_total_bytes`, declared size + tolerance) | cap required in production | `ByteLimitExceeded` — after the scan, and per chunk in the copy loop on bytes actually written (aborts the transfer; [decision 26](architecture.md#26-a-byte-budget-per-publish)) |
+| byte budget (`max_total_bytes`, declared size + tolerance) | cap required in production | `ByteLimitExceeded` — after the scan, and per chunk in the copy loop on bytes actually written (aborts the transfer; [DD-21](../../../DESIGN_GOALS.md#dd-21-a-byte-budget-per-publish)) |
+
+---
+
+### Byte Budget
+
+One publish may write at most the smaller of (`storage::transfer::ByteBudget`):
+
+- the global cap `CITADEL_INBOX_MAX_TOTAL_BYTES`;
+- the inbox's declared size (`InboxDB.size`, stored on the job and passed as
+  `INBOX_DECLARED_BYTES`) plus `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`.
+  A declared size of `0` means "not declared": only the cap applies.
+
+It is checked after the integrity scan against the scan's total (nothing has
+been copied yet), and in the copy loop, per chunk, against the bytes all
+workers have written (`TransferCounters::reserve_bytes`). Exceeding it aborts
+the transfer; nothing is committed. The inbox's failure code is
+`max_total_bytes_exceeded` (cap) or `declared_size_exceeded` (declared size).
+
+The disk-space check uses the scan's total, which counts a directory reached
+through several symlinks once, so a copy can still run out of space. Choose a
+cap well below the warehouse's free space.
 
 ---
 
@@ -506,9 +521,8 @@ the whole tree runs before any data is copied:
   several symlinks is counted once but copied each time, so the copy loop
   enforces the byte budget again on the bytes it writes.
 
-It trades a second O(tree) pass for: (a) early failure before allocating the
-temp tree, (b) a trustworthy size estimate for the space check, and (c) a
-security checkpoint whose timestamp bounds the TOCTOU window.
+The reasons for the scan and the other transfer choices are in
+[DD-18](../../../DESIGN_GOALS.md#dd-18-copy-verify-commit-then-delete), [DD-19](../../../DESIGN_GOALS.md#dd-19-recursive-transfer-that-treats-inboxes-as-untrusted) and [DD-20](../../../DESIGN_GOALS.md#dd-20-copy-only-the-file-the-scan-approved).
 
 ---
 
@@ -569,7 +583,7 @@ std::os::unix::fs::symlink(inbox.join("link_a"), inbox.join("link_b")).unwrap();
 
 Notes when writing transfer tests:
 
-- `transfer_files` no longer locks the inbox (the job takes ownership of
+- `transfer_files` does not lock the inbox (the job takes ownership of
   it first, see `storage::ownership`); tests that change the inbox during a
   transfer test the source checks, not a lock.
 - Do not pre-create the warehouse dir for atomic tests (or keep it empty);

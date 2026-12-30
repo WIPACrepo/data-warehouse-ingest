@@ -1,8 +1,8 @@
 //! Tests for AuthConfig
 //!
 //! All loading tests use `AuthConfig::from_lookup` with an in-memory map so
-//! they never mutate the process environment (which raced under parallel
-//! test execution with the old `from_env`).
+//! they never mutate the process environment, which would race
+//! under parallel test execution.
 
 #[cfg(test)]
 mod tests {
@@ -125,7 +125,7 @@ mod tests {
     }
 
     /// Production is the default; there the Keycloak URL is required
-    /// (the localhost default used to apply everywhere).
+    /// (the localhost default is for testing mode only).
     #[test]
     fn test_production_requires_keycloak_url() {
         for vars in [
@@ -166,7 +166,7 @@ mod tests {
         }
     }
 
-    /// `PRODUCTION` is no longer read; only `CI_TESTING` changes the mode.
+    /// `PRODUCTION` is not read; only `CI_TESTING` changes the mode.
     #[test]
     fn test_production_variable_is_ignored() {
         assert!(AuthConfig::from_lookup("X", prod_lookup(&[("PRODUCTION", "false")])).is_err());

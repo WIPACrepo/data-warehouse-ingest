@@ -10,9 +10,8 @@ FROM rust:1.97.1-trixie@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d79
 WORKDIR /app
 COPY . .
 
-# Set VERSION in the workspace's Cargo.toml files *and* Cargo.lock (an
-# in-repo script instead of installing the unpinned `cargo set-version`
-# tool), so every install below can use --locked.
+# Set VERSION in the workspace's Cargo.toml files *and* Cargo.lock (with an
+# in-repo script, so no unpinned tool is installed), so every install below can use --locked.
 ARG VERSION
 ENV VERSION=$VERSION
 RUN if [ -n "$VERSION" ]; then \
@@ -31,8 +30,8 @@ RUN cargo metadata --no-deps --format-version 1 | \
     echo "BUILDING TARGETS:" && cat .build-objs && \
     cat .build-objs | xargs -I{} cargo install --locked -j 4 --path {}
 
-# citadel-mkinbox is installed setuid root (DESIGN_GOALS F11, Citadel
-# decision 24): the Citadel service runs unprivileged and uses it only to
+# citadel-mkinbox is installed setuid root (DESIGN_GOALS F11,
+# DD-26): the Citadel service runs unprivileged and uses it only to
 # chown a new inbox directory to its user. It reads its settings from the
 # root-owned /etc/citadel/mkinbox.conf, never from its caller. Job pods run
 # with allowPrivilegeEscalation=false, where the setuid bit has no effect.

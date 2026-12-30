@@ -1,33 +1,16 @@
 # API Wire Types (`common::api`)
 
 The JSON bodies exchanged between Barbican and Citadel, defined once and used
-by both services (decision **D-B1.5**).
+by both services ([DD-8](../../../DESIGN_GOALS.md#dd-8-one-definition-of-every-wire-type)).
 
 ## Table of Contents
 
-- [Why This Module Exists](#why-this-module-exists)
 - [The Rule](#the-rule)
 - [Type Reference](#type-reference)
 - [Contract Tests](#contract-tests)
 - [Changing a Wire Type](#changing-a-wire-type)
 
 ---
-
-## Why This Module Exists
-
-Barbican and Citadel are deployed separately and talk over HTTP. Each used to
-define its own copy of every request and response body, and the copies
-drifted:
-
-- Barbican expected Citadel's trigger response to be `{job_id, message}`.
-  Citadel actually sent `{inbox_id, inbox_path, status}` (create) or
-  `{job_id, inbox_id, status, job_type}` (publish/delete). Every successful
-  trigger therefore failed to parse, and Barbican marked healthy inboxes
-  `failed`.
-- A unit-test stub returned the shape Barbican expected, not the one Citadel
-  sent, so the tests passed.
-
-With one shared definition, a mismatch like this is a compile error.
 
 ## The Rule
 
@@ -52,8 +35,8 @@ With one shared definition, a mismatch like this is a compile error.
 | `POST /api/v1/inbox/{id}/publish` | `{}` | 202 `JobStartedResponse { job_id, inbox_id, status, job_type, message }` |
 | `POST /api/v1/inbox/{id}/delete` | `{}` | 202 `JobStartedResponse` |
 
-`JobStartedResponse.message` is `#[serde(default)]`, so a Citadel that
-predates the field still parses.
+`JobStartedResponse.message` is `#[serde(default)]`: a response without it
+still parses.
 
 ### Citadel → Barbican (state-transition actions)
 
@@ -75,11 +58,8 @@ Every action returns `200` with the updated `InboxDB`
 Counters on progress and failure requests default to `0` when missing.
 `PublishCompleteRequest.protected_path` is accepted but not used by Barbican.
 
-**Why some types are shared and others are not.** Progress for create and
-publish has exactly the same shape, so one type serves both. The three
-failure types differ in their optional counters, so each keeps its own type;
-merging them into one superset type would make every endpoint accept fields
-that mean nothing to it.
+Create and publish progress share one type; the three failure types are
+separate because their optional counters differ.
 
 ### Both directions: errors
 
@@ -99,7 +79,7 @@ type and re-encodes it, so the JSON format itself is pinned. It also checks:
 
 - missing counters default to `0`;
 - `JobStartedResponse` without `message` still parses;
-- the old, wrong `{job_id, message}` shape is **rejected** (regression test).
+- a `{job_id, message}` body, which lacks required fields, is **rejected**.
 
 ## Changing a Wire Type
 

@@ -92,8 +92,7 @@ mod tests {
     }
 
     /// After key rotation, a token signed with the new key validates at
-    /// once: the unknown `kid` forces a refresh (it used to wait for the
-    /// refresh interval).
+    /// once: the unknown `kid` forces a refresh.
     #[tokio::test]
     async fn test_unknown_kid_refreshes_immediately() {
         let server = Server::start(other_keys()).await;
@@ -330,8 +329,7 @@ mod tests {
         assert!(validator.validate(&claims(None)).await.is_ok());
     }
 
-    /// ES384 (P-384) tokens validate; they always failed before (only P-256
-    /// keys were built).
+    /// ES384 (P-384) tokens validate.
     #[tokio::test]
     async fn test_es384_token_validates() {
         use crate::test_utils::{sign_test_jwt_es384, test_es384_jwk};
@@ -397,7 +395,7 @@ mod tests {
     }
 
     /// Through the middleware: a token whose key Keycloak published in an
-    /// unusable form gets 503 (it used to get 401).
+    /// unusable form gets 503.
     #[tokio::test]
     async fn test_middleware_returns_503_for_unusable_key() {
         use crate::auth::middleware::{AuthMiddlewareState, auth_middleware};

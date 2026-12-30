@@ -72,7 +72,7 @@ pub async fn list_jobs(
     let mut filter = doc! {};
 
     if let Some(status) = params.status {
-        // An unknown status used to match nothing silently.
+        // An unknown status would silently match nothing.
         let status = status.trim().to_lowercase();
         if !JOB_STATUSES.contains(&status.as_str()) {
             return Err(AppError::ValidationError(format!(
@@ -84,7 +84,7 @@ pub async fn list_jobs(
     }
 
     if let Some(inbox_id) = params.inbox_id {
-        // An unparsable id used to be ignored, listing every job.
+        // An unparsable id is an error: ignoring it would list every job.
         let object_id = mongodb::bson::oid::ObjectId::parse_str(&inbox_id)
             .map_err(|_| AppError::ValidationError(format!("invalid inbox_id '{inbox_id}'")))?;
         filter.insert("inbox_id", object_id);

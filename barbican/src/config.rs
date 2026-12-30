@@ -13,7 +13,7 @@ pub struct Config {
     pub mongodb_inbox_collection: String,
 
     // Keycloak authentication is *not* parsed here: it is loaded by
-    // `common::AuthConfig::from_env_prefixed("BARBICAN")` (decision D10), which
+    // `common::AuthConfig::from_env_prefixed("BARBICAN")` (DD-28), which
     // reads `BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, etc.
 
     // Citadel Integration. The Bearer token for Citadel is configured via
@@ -103,8 +103,7 @@ impl Config {
     }
 
     /// Defaults overridden by any variables `lookup` returns. Malformed
-    /// numbers are an error naming the variable (they used to fall back to
-    /// the default silently).
+    /// numbers are an error naming the variable.
     pub fn from_lookup<F>(lookup: F) -> Result<Self, ConfigError>
     where
         F: Fn(&str) -> Option<String>,
@@ -211,8 +210,8 @@ impl Config {
                 ),
             ));
         }
-        // A typo used to surface only as failed Citadel calls; https outside
-        // testing mode (service tokens travel on this connection).
+        // Catches typos at startup, and requires https outside testing mode
+        // (service tokens travel on this connection).
         common::config::check_service_url(
             "BARBICAN_CITADEL_API_URL",
             &config.citadel_api_url,

@@ -81,8 +81,7 @@ pub struct InboxDB {
 
 ### Ownership & Writing
 
-- **Barbican** owns all writes to `InboxDB` (creates, state transitions, progress/error updates) via the `InboxStore` abstraction.
-- **Citadel** reads `InboxDB` metadata from the shared collection and requests transitions **through the Barbican API** — it does not mutate `InboxDB` directly.
+Only Barbican writes `InboxDB`; Citadel reads it. See [Service Integration: Ownership](service-integration.md#ownership).
 
 ### Optimistic Locking
 
@@ -120,7 +119,7 @@ pub enum InboxStatus {
 - `Deleting` — Citadel is cleaning up the inbox directory.
 - `Deleted` — cleanup complete.
 
-> The authoritative transition rules live in [Barbican's state machine](../../barbican/src/docs/state-machine.md). `common` defines the *vocabulary*; Barbican enforces the *rules*.
+> The authoritative transition rules live in [Barbican's state machine](../../../barbican/src/docs/state-machine.md). `common` defines the *vocabulary*; Barbican enforces the *rules*.
 
 ### Serialization
 
@@ -146,7 +145,7 @@ pub struct InboxProgress {
 
 | Field | Meaning |
 |-------|---------|
-| `phase` | Current phase name (service-specific, e.g. `"copy"`, `"verify"`, `"delete"`). |
+| `phase` | Current phase name ([list](service-integration.md#progress-reports)). |
 | `total_files` | Total number of files in the operation. |
 | `processed_files` | Files processed so far. |
 | `total_bytes` | Total bytes to transfer. |
@@ -173,7 +172,7 @@ pub struct InboxError {
 
 | Field | Meaning |
 |-------|---------|
-| `code` | Machine-readable error code. |
+| `code` | Machine-readable error code ([list](service-integration.md#failure-codes)). |
 | `message` | Human-readable description. |
 | `job_id` | The Citadel job that failed (links to the job record). |
 | `occurred_at` | When the failure occurred. |
@@ -217,6 +216,6 @@ Refer to `common/src/tests/models_tests.rs` for round-trip serialization tests.
 
 - [README.md](README.md) - Main index
 - [infrastructure.md](infrastructure.md) - The `InboxStore` trait and `MongoInboxStore` that persist these models
-- [barbican/src/docs/state-machine.md](../../barbican/src/docs/state-machine.md) - Authoritative state transitions
-- [citadel/src/docs/state-machine.md](../../citadel/src/docs/state-machine.md) - Citadel's view of shared statuses
-- [barbican/src/docs/api-reference.md](../../barbican/src/docs/api-reference.md) - Request/response bodies
+- [barbican/src/docs/state-machine.md](../../../barbican/src/docs/state-machine.md) - Authoritative state transitions
+- [citadel/src/docs/state-machine.md](../../../citadel/src/docs/state-machine.md) - Citadel's view of shared statuses
+- [barbican/src/docs/api-reference.md](../../../barbican/src/docs/api-reference.md) - Request/response bodies

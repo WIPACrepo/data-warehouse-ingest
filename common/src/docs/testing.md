@@ -17,7 +17,7 @@ This document covers the test utilities in `common` and the testing conventions 
 
 ## Overview
 
-The workspace convention (from the root `AGENTS.md`) is:
+The workspace convention (from the root [`AGENTS.md`](../../../AGENTS.md)) is:
 
 - Each crate gets its own `src/tests/` directory.
 - Test utilities live in `src/tests/test_utils/`.
@@ -43,13 +43,13 @@ pub mod fixtures;
 pub mod helpers;
 ```
 
-`test_utils` and `MockInboxStore` exist only when `common` is compiled for its own unit tests (`cfg(test)`) or with the **`test-utils`** feature. Downstream crates get them by enabling that feature — Barbican, for example, declares `common` a second time as a dev-dependency with `features = ["test-utils"]`, so plain `cargo test -p barbican` sees `common::test_utils` and `common::MockInboxStore` while its production build (normal dependency, `auth` only) does not. `mockall`, `rsa` (with its `getrandom` feature), `p384` and `base64` are optional dependencies enabled only by `test-utils`, which keeps them out of production dependency graphs. (`rand` is no longer a dependency of `common`.)
+`test_utils` and `MockInboxStore` exist only when `common` is compiled for its own unit tests (`cfg(test)`) or with the **`test-utils`** feature. Downstream crates get them by enabling that feature — Barbican, for example, declares `common` a second time as a dev-dependency with `features = ["test-utils"]`, so plain `cargo test -p barbican` sees `common::test_utils` and `common::MockInboxStore` while its production build (normal dependency, `auth` only) does not. `mockall`, `rsa` (with its `getrandom` feature), `p384` and `base64` are optional dependencies enabled only by `test-utils`, which keeps them out of production dependency graphs.
 
 | Feature | Enables |
 |---------|---------|
 | *(none)* | Models, `InboxStore`, errors, DB, logging, HTTP metrics; checked in CI with `cargo check -p common --no-default-features` |
 | `auth` | JWT validation, service tokens, auth metrics (`jsonwebtoken`, `prometheus`, `once_cell`) |
-| `test-utils` | `auth` + `test_utils` module + `MockInboxStore` (`mockall`) + `auth_mock` (`rsa`, `base64`) |
+| `test-utils` | `auth` + `test_utils` module + `MockInboxStore` (`mockall`) + `auth_mock` (`rsa`, `p384`, `base64`) |
 | `integration-tests` | `test-utils` + the MongoDB tests in `common/tests/` |
 
 ### Running `common`'s tests
@@ -80,7 +80,7 @@ A workspace-wide `cargo test` enables `auth`/`test-utils` through the services' 
   - Fields: `base_url`, `realm`, `token_requests` (count of token requests), `token_ttl_secs` (adjustable `expires_in`, default 300), `handle`.
   - Methods: `issuer()`, `auth_config(aud)` (an `AuthConfig` pointed at the mock), `token(aud, service, roles, ttl_secs)`, and `token_with_audiences(&[aud, ...], service, roles, ttl_secs)`, which signs `aud` as a **list** the way Keycloak does for multi-audience tokens.
 
-The older `mock_jwks()` / `generate_test_token()` helpers (a fixed token with a fake signature) remain.
+For tests that never check a signature, `mock_jwks()` / `generate_test_token()` return a fixed token with a fake signature.
 
 ---
 
@@ -234,5 +234,5 @@ cargo test-integration --workspace
 - [models.md](models.md) - Types exercised in tests
 - [infrastructure.md](infrastructure.md) - The `InboxStore` trait and `MongoInboxStore` under test
 - [auth.md](auth.md) - Auth configuration; tests use `AuthConfig::from_lookup`
-- [barbican/src/docs/development.md](../../barbican/src/docs/development.md) - Testing Barbican (which consumes these utilities)
-- [citadel/src/docs/development.md](../../citadel/src/docs/development.md) - Testing Citadel
+- [barbican/src/docs/development.md](../../../barbican/src/docs/development.md) - Testing Barbican (which consumes these utilities)
+- [citadel/src/docs/development.md](../../../citadel/src/docs/development.md) - Testing Citadel

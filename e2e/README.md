@@ -3,19 +3,14 @@
 A **test-only** workspace crate (`publish = false`) that runs Barbican and
 Citadel together and drives them over HTTP, the way production does.
 
-## Why a Separate Crate (D-B1.6)
+## Crate Layout
 
-End-to-end tests need both services in one test binary. Putting them in
-either service (e.g. Citadel taking `barbican` as a dev-dependency) would
-couple the two services' builds. In this crate:
+Only this crate depends on both services, and only as **dev-dependencies**;
+neither service depends on the other, not even for tests. Versions come from
+the workspace `Cargo.toml`. The reasons are in
+[DD-9](../DESIGN_GOALS.md#dd-9-end-to-end-tests-live-in-their-own-crate).
 
-- neither `barbican` nor `citadel` depends on the other, not even for tests;
-- only this crate depends on both, and only as **dev-dependencies**;
-- versions come from the workspace `Cargo.toml` (`barbican = { path =
-  "barbican" }`, `citadel = { path = "citadel" }`).
-
-**Layout exception.** The project convention is that each crate has
-`src/tests/`. This crate has no code to unit-test: `src/lib.rs` is an empty
+This crate has no `src/tests/`, because it has no code to unit-test: `src/lib.rs` is an empty
 placeholder (Cargo needs a target), and all tests are integration tests in
 `tests/`, as the convention requires for tests that need services like
 MongoDB.

@@ -23,7 +23,7 @@ Complete documentation for all Citadel HTTP API endpoints.
 
 ## Overview
 
-Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with the route's role (`read`/`write`/`admin`, see [Role-Based Authorization](#role-based-authorization)); the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** a `citadel-job` request signed with its own job key (D11); `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
+Citadel exposes a small, command-style HTTP API (rather than CRUD) for orchestrating inbox and job operations. User routes under `/api/v1/` require a JWT with the route's role (`read`/`write`/`admin`, see [Role-Based Authorization](#role-based-authorization)); the job routes (`/api/v1/job/callback`, `/api/v1/job/progress`) accept an admin JWT **or** a `citadel-job` request signed with its own job key; `/health` and `/ready` are public. The router is built by `citadel::create_app` ([`lib.rs`](../lib.rs)).
 
 The endpoints map to the following handlers (see [`src/handlers/`](../handlers/)):
 
@@ -66,15 +66,8 @@ Authorization: Bearer <jwt_token>
 
 ### Token Validation
 
-Citadel validates JWT tokens with the following checks (see [`auth/jwt_validator.rs`](../../../common/src/auth/jwt_validator.rs)):
-
-1. **Header algorithm**: must be in `CITADEL_ALLOWED_ALGORITHMS` (default `RS256`); `alg: none` is explicitly rejected
-2. **Key ID**: the `kid` must match an entry in the Keycloak JWKS
-3. **Signature**: verified using the JWKS public key
-4. **Expiration**: must not be expired (leeway used)
-5. **Issuer**: must match the configured Keycloak realm issuer
-6. **Audience**: must match `CITADEL_KEYCLOAK_CLIENT_ID`
-7. **Role gate** (middleware): the token must carry a role the route group accepts (table below; set in `create_app`, not configurable)
+What the token must contain, how it is checked and the error responses are in
+[common: Authentication](../../../common/src/docs/auth.md#access-tokens).
 
 ### Role-Based Authorization
 
@@ -118,12 +111,12 @@ Content-Type: application/json
 
 `destination` (required) is the inbox's destination, already resolved by
 Barbican; it must be one of Citadel's destinations (`CITADEL_DESTINATIONS`
-or the job volumes file, [architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+or the job volumes file, [DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 
 **Behavior:**
 1. Refuses an unknown `destination` with `400 validation_error` (before any read or Barbican call)
 2. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only) and validates the inbox doesn't already have an `inbox_path`
-3. Barbican `create/start` (inbox → `creating`). Steps 3–5 run in a detached task, so a client disconnect cannot stop them part-way (D-B1.3)
+3. Barbican `create/start` (inbox → `creating`). Steps 3–5 run in a detached task, so a client disconnect cannot stop them part-way
 4. Creates `CITADEL_INBOX_BASE_PATH/{inbox_id}/`
 5. Barbican `create/complete`
 6. **Compensation**: if step 4 or 5 fails, or step 3 fails ambiguously (timeout/5xx — it may have committed), Citadel calls Barbican `create/failure` (`storage_error` / `barbican_error`, inbox → `failed`) best-effort and returns the original error. The directory is kept (creation is idempotent, so a retry reuses it). If Barbican definitely rejects step 3 (404/409/422), that error is returned unchanged
@@ -164,11 +157,11 @@ Authorization: Bearer <jwt_token>
 **Behavior:**
 1. Reads inbox metadata from the shared MongoDB (`inboxes` collection, read-only)
 2. Validates the inbox has an `inbox_path` (i.e., it was created), that its `warehouse_path` contains only plain segments (`common::warehouse`) and that its `destination` is one Citadel knows, else `400 invalid_publish_parameters`
-Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client disconnect cannot stop them part-way (D-B1.3).
+Steps 3–6 run in a detached task (`handlers/job_start.rs`), so a client disconnect cannot stop them part-way.
 
 3. Creates a `PublishInbox` job record in MongoDB (status `queued`), storing the inbox's `destination` and `warehouse_path`; the job writes to `{destination path}/{warehouse_path}`
 4. Quota check (in-flight MongoDB count) — `429` if at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT`; the job row is removed
-5. Transitions the inbox `ready → publishing` via Barbican `publish/start` — the only place this happens (D-B1.1)
+5. Transitions the inbox `ready → publishing` via Barbican `publish/start` — the only place this happens
    - Barbican `404`/`409`/`422`: the job row is removed and the same status is returned
    - Ambiguous failure (timeout, 5xx after retries): the start may have committed, so Citadel calls `publish/failure` (`barbican_error`), marks the job `failed`, and returns `502`
 6. Submits the job to the executor; updates the job to `running` with the executor id
@@ -278,9 +271,9 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out` (it used to come out as `timedout`).
+`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out`.
 
-`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report. (Earlier versions never stored it.)
+`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report.
 
 **Errors:**
 - `404` — job not found
@@ -339,7 +332,7 @@ Authorization: Bearer <jwt_token>
 **Path Parameter:**
 - `job_id` — the unique job identifier
 
-A cancel is a **request** ([architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome)).
+A cancel is a **request** ([DD-15](../../../DESIGN_GOALS.md#dd-15-a-cancel-is-a-request-the-job-reports-the-outcome)).
 
 **Behavior:**
 1. Loads the job; `running` jobs can be cancelled, and `queued` jobs once they are older than 300 s (`STALE_QUEUED_AFTER_SECS`: the start sequence never finished)
@@ -375,9 +368,9 @@ Content-Type: application/json
 X-Citadel-Signature: v1=<hex>
 ```
 
-`X-Citadel-Signature` is `v1=` + hex HMAC-SHA256, keyed with the job's own key, over `"v1\n" + METHOD + "\n" + PATH + "\n" + hex(SHA-256(body))`. The job key is `hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, where the master is Citadel's `CITADEL_JOB_CALLBACK_SECRET_FILE`; job pods only ever receive their own key ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)).
+`X-Citadel-Signature` is `v1=` + hex HMAC-SHA256, keyed with the job's own key, over `"v1\n" + METHOD + "\n" + PATH + "\n" + hex(SHA-256(body))`. The job key is `hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, where the master is Citadel's `CITADEL_JOB_CALLBACK_SECRET_FILE`; job pods only ever receive their own key ([DD-33](../../../DESIGN_GOALS.md#dd-33-each-job-signs-with-its-own-key)).
 
-**Authentication** (D11, see [Job Route Security](authentication.md#job-route-security)) — the route is **not** behind the user JWT layer; one of:
+**Authentication** (see [Job Route Security](authentication.md#job-route-security)) — the route is **not** behind the user JWT layer; one of:
 
 - **Admin JWT**: `Authorization: Bearer <jwt>` with Citadel `admin`. `timestamp`, `nonce` and `X-Citadel-Signature` are not required. Invalid/expired/malformed token → `401 auth_error`; valid token without `admin` → `403 forbidden`. A present `Authorization` header is authoritative: there is no fall-through to the signature path.
 - **Worker (no `Authorization` header)**: `X-Citadel-Signature` + `timestamp` + `nonce` (steps 1–3 below). Missing `timestamp`/`nonce` → `401 auth_error`.
@@ -398,7 +391,7 @@ X-Citadel-Signature: v1=<hex>
 }
 ```
 
-`timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards. An unsuccessful run may carry `result.error: {"code": "...", "message": "..."}`, e.g. `{"code": "hard_link", "message": "... has 2 hard links"}` from the take-over step (architecture decision 23).
+`timestamp` and `nonce` are optional in the schema (required only on the worker path). `result.cleanup_complete` (default `true` when absent) is `false` when the data was published but the inbox could not be fully removed afterwards. An unsuccessful run may carry `result.error: {"code": "...", "message": "..."}`, e.g. `{"code": "hard_link", "message": "... has 2 hard links"}` from the take-over step ([DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)).
 
 **Behavior:**
 1. **Signature validation** (worker path only; steps 1–3 are skipped for admin callers): `middleware::job_auth` reads the raw body (at most 64 KiB), takes `job_id` from it, derives that job's key from the master and verifies `X-Citadel-Signature` (constant time) over the method, the path the client used and the exact body bytes; missing/invalid → `401 invalid_callback_signature`. No master loaded → `503 service_unavailable` (Citadel does not start without one). The handler then requires the body's `job_id` to be the signing job (else `403 forbidden`).
@@ -406,10 +399,10 @@ X-Citadel-Signature: v1=<hex>
 3. **Nonce validation**: recorded atomically until `timestamp + 300 s` (`db::claim_nonce`, unique index on `nonce`). A *live* nonce is rejected as replayed (`callback_nonce_reused`), including when two requests race; an *expired-but-present* nonce is accepted with a fresh window. The TTL index on the BSON-date `expires_at` removes old rows
 4. Loads the job; ignores callbacks for already-terminal jobs. A `cancelling` job is **not** terminal: its callback is processed normally, so a job that committed before seeing the cancel still ends `Completed`
 5. On `completed` + `success`: sets `Completed`, records `JobResult` (with `cleanup_complete: false`, also an error entry `inbox_cleanup_incomplete` naming the inbox directory; the job stays `completed`); the **terminal JobDB write is optimistic-locked** (`{job_id, version}` + `$inc version`); then notifies catalog → LTA (only if catalog succeeded), recording failures on the JobDB `errors` array + `citadel_notify_errors_total{target}`
-6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError` with `result.error`'s code and message when present (otherwise `job_execution_failed`). Codes Barbican should show the user (`too_many_interruptions` and the take-over codes `foreign_owner`, `hard_link`, `special_file`, `inbox_not_a_directory`, `ownership_failed`, `ownership_not_taken`) are also sent as the inbox's `*_failure` code instead of `publish_failed`/`delete_failed`
+6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError` with `result.error`'s code and message when present (otherwise `job_execution_failed`). Codes Barbican should show the user (`too_many_interruptions`, the byte-budget codes `max_total_bytes_exceeded` and `declared_size_exceeded`, and the take-over codes `foreign_owner`, `hard_link`, `special_file`, `invalid_file_name`, `inbox_not_a_directory`, `ownership_failed`, `ownership_not_taken`) are also sent as the inbox's `*_failure` code instead of `publish_failed`/`delete_failed`
 7. On `timed_out`: sets `TimedOut`
 8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions`
-9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
+9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback
 
 **Response (200 OK):**
 ```json
@@ -427,7 +420,7 @@ X-Citadel-Signature: v1=<hex>
 
 ### Job Progress Endpoint
 
-Receives periodic progress updates from job workers (`citadel-job`) and forwards them to Barbican's `publish/progress` / `delete/progress` so the inbox `progress` field stays live during long transfers (P4.1/D9).
+Receives periodic progress updates from job workers (`citadel-job`) and forwards them to Barbican's `publish/progress` / `delete/progress` so the inbox `progress` field stays live during long transfers.
 
 ```http
 POST /api/v1/job/progress
@@ -450,7 +443,7 @@ Authenticated exactly like the job callback (admin JWT, or `X-Citadel-Signature`
 }
 ```
 
-Field semantics: `transferred_bytes` is **bytes processed** by the job's operation — bytes copied for a publish job, bytes removed for a delete job (the wire name is kept for worker compatibility). Each send attempt (up to 3, backoff 1 s / 2 s) carries a fresh `timestamp` + `nonce`.
+Field semantics: `transferred_bytes` is **bytes processed** by the job's operation — bytes copied for a publish job, bytes removed for a delete job (one field serves both). Each send attempt (up to 3, backoff 1 s / 2 s) carries a fresh `timestamp` + `nonce`.
 
 **Behavior:** validates the callback credentials, loads the job, stores the counts as the job's `progress` (only while it is still in progress; this write is not version-checked and does not bump `version`, since no other write touches `progress`), and forwards the counts to Barbican for the matching job type: publish → `publish/progress` (`transferred_bytes`); delete → `delete/progress` with `transferred_bytes` sent as **`deleted_bytes`** (plus `total_bytes`, `phase`). Note: `citadel-job`'s `execute_delete` does not currently report progress, so delete jobs only reach Barbican's `delete/start` and terminal transitions in practice. Forwarding is **best-effort** — failures are logged (and metered by the Barbican client) but the handler still returns `200` so a Barbican outage never disturbs the transfer.
 
@@ -464,7 +457,7 @@ Field semantics: `transferred_bytes` is **bytes processed** by the job's operati
 { "acknowledged": true, "stop": true, "stop_reason": "inbox status changed to Failed during publish" }
 ```
 
-For a publish job, Citadel re-reads the inbox and sets `stop: true` only when it is confirmed to be no longer `publishing` ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)); `citadel-job` then cancels its transfer. A missing inbox or a read error does not stop the job. Delete jobs always get `stop: false`. A report for a job that has already finished is neither stored nor forwarded and is answered `stop: true`. `phase` must be one of `initializing`, `transferring`, `committed`, `failed`, `in_progress` (empty means `in_progress`); anything else is `400 validation_error`. This replaces the job pod's own MongoDB poll, so job pods hold no database credential. `stop` defaults to `false` when absent.
+For a publish job, Citadel re-reads the inbox and sets `stop: true` only when it is confirmed to be no longer `publishing` ([DD-13](../../../DESIGN_GOALS.md#dd-13-citadel-is-a-jobs-only-coordination-channel)); `citadel-job` then cancels its transfer. A missing inbox or a read error does not stop the job. Delete jobs always get `stop: false`. A report for a job that has already finished is neither stored nor forwarded and is answered `stop: true`. `phase` must be one of `initializing`, `transferring`, `committed`, `failed`, `in_progress` (empty means `in_progress`); anything else is `400 validation_error`. `stop` defaults to `false` when absent.
 
 ---
 
@@ -588,7 +581,7 @@ Citadel's `AppError` is a re-export of `common::AppError` ([`citadel/src/error.r
 | 503 | `kubernetes_error`, `k8s_api_error`, `service_unavailable` | K8s API down; Barbican circuit breaker open; Barbican service token unavailable; JWKS unavailable |
 | 504 | `job_timeout` | Job exceeded max duration |
 
-> **Security note**: the full error (`?self`) is logged server-side (`error` for 5xx, `warn` for 4xx). The response `message` is the variant's detail string (fixed strings for the three callback errors), so call sites must not put internal paths or driver errors into user-facing variants. Note that `From<mongodb::error::Error>` maps the raw driver message into `database_error`'s `message`.
+> **Security note**: 4xx messages are returned as written, so call sites must not put internal paths into them. Every 5xx carries a generic message and a log reference instead ([common: Error Handling](../../../common/src/docs/infrastructure.md#error-handling)).
 
 ---
 

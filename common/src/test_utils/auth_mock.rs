@@ -39,7 +39,7 @@ pub fn mock_jwks() -> serde_json::Value {
 
 /// Create a mock Keycloak server for testing.
 ///
-/// Serves realm `test` at the layout `AuthConfig` expects (D10: no hard-coded
+/// Serves realm `test` at the layout `AuthConfig` expects (no hard-coded
 /// `/auth/` segment), so the returned base URL can be used directly as
 /// `keycloak_url`.
 pub async fn create_mock_keycloak_server() -> (String, tokio::task::JoinHandle<()>) {

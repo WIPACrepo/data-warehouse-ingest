@@ -5,7 +5,7 @@
 
 use crate::config::CitadelConfig;
 use crate::error::{AppError, Result};
-// Request bodies are the shared wire types in `common::api` (D-B1.5), so
+// Request bodies are the shared wire types in `common::api` (DD-8), so
 // Citadel sends exactly what Barbican's handlers decode.
 use common::api::{
     CreateCompleteRequest, CreateFailureRequest, DeleteCompleteRequest, DeleteFailureRequest,
@@ -113,7 +113,7 @@ pub struct BarbicanClient {
     client: reqwest::Client,
     /// Optional metrics handle (set via [`BarbicanClient::with_metrics`]).
     metrics: Option<Arc<crate::metrics::CitadelMetrics>>,
-    /// Circuit-breaker state (P4.4): `0 = closed`, `1 = open`. After the
+    /// Circuit-breaker state: `0 = closed`, `1 = open`. After the
     /// cooldown an open breaker is half-open: a single test call is let
     /// through (`probe_in_flight`), the rest still fail fast.
     breaker_open: std::sync::atomic::AtomicU8,
@@ -433,7 +433,7 @@ impl PostError {
 /// Map a non-2xx Barbican status to a typed error and a retry class.
 ///
 /// Typed errors let Citadel's handlers pass 404/409/422 through to their own
-/// caller (D-B1.2) instead of turning every refusal into a 502.
+/// caller (DD-5) instead of turning every refusal into a 502.
 pub(crate) fn classify_status(status: reqwest::StatusCode, detail: String) -> PostError {
     use reqwest::StatusCode as S;
     let rejected = |error| PostError {
@@ -523,8 +523,7 @@ impl BarbicanClient {
     /// - closed → yes;
     /// - open, within the cooldown → no;
     /// - open, cooldown over (half-open) → yes for **one** caller, the test
-    ///   call; everyone else still fails fast until it resolves. It used to
-    ///   let every caller through at once.
+    ///   call; everyone else still fails fast until it resolves.
     fn admit(&self) -> Admission {
         use std::sync::atomic::Ordering::SeqCst;
         if self.breaker_open.load(SeqCst) == 0 {
@@ -588,7 +587,7 @@ impl BarbicanClient {
                 .breaker_failures
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
-            // Its own threshold, no longer `barbican_api_retry_max`.
+            // Its own threshold, not `barbican_api_retry_max`.
             if failures >= self.config.barbican_breaker_threshold.max(1) {
                 self.trip_breaker();
             }
@@ -1045,9 +1044,8 @@ impl BarbicanClient {
 mod breaker_tests {
     use super::*;
 
-    /// Regression: the breaker helpers run inside async request handlers.
-    /// With `tokio::sync::Mutex::blocking_lock` they panicked ("Cannot block
-    /// the current thread from within a runtime") on every successful call.
+    /// The breaker helpers run inside async request handlers, so they must
+    /// not block (`tokio::sync::Mutex::blocking_lock` would panic there).
     #[tokio::test]
     async fn test_breaker_helpers_do_not_panic_in_async_context() {
         let client = BarbicanClient::new(CitadelConfig::default());
@@ -1066,7 +1064,7 @@ mod breaker_tests {
     }
 
     /// After the cooldown exactly one caller is admitted as the test
-    /// call; it used to be every caller.
+    /// call.
     #[test]
     fn test_half_open_admits_a_single_test_call() {
         let client = BarbicanClient::new(CitadelConfig::default());

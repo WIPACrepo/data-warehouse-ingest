@@ -1,109 +1,16 @@
 # Development Guide
 
-Guide for building, testing, and extending the Barbican service.
+How to run, test and extend Barbican. Setup, build commands, code style, common
+problems, the container image and the contribution process are the same for
+every crate: see the [Workspace Development Guide](../../../common/src/docs/development.md).
 
 ## Table of Contents
 
-- [Prerequisites](#prerequisites)
-- [Building the Project](#building-the-project)
 - [Running Locally](#running-locally)
 - [Testing](#testing)
-- [Code Style](#code-style)
 - [Adding New Features](#adding-new-features)
 - [Debugging](#debugging)
-- [Common Issues](#common-issues)
 - [Deployment](#deployment)
-
----
-
-## Prerequisites
-
-### Required Tools
-
-- **Rust 1.70+ (2024 edition)
-- **Cargo** (included with Rust)
-- **MongoDB** (for integration tests)
-- **Keycloak** (for authentication testing)
-- **Git** (version control)
-
-### Optional Tools
-
-- **Docker** (containerized development)
-- **kubectl** (Kubernetes development)
-- **cargo-watch** (automatic recompilation)
-- **rust-analyzer** (IDE support)
-
-### Development Environment Setup
-
-```bash
-# Clone the repository
-git clone https://github.com/your/data-warehouse-ingest.git
-cd data-warehouse-ingest
-
-## Install# Install Rust toolchain
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Install cargo-watch for development
-cargo install cargo-watch
-
-# Verify installation
-cargo --version
-rustc --version
-```
-
----
-
-## Building the Project
-
-### Workspace Structure
-
-Barbican is part of a Rust workspace:
-
-```
-data-warehouse-ingest/
-├── Cargo.toml          # Workspace configuration
-├── barbican/           # Barbican crate
-│   ├── Cargo.toml
-│   └── src/
-├── citadel/            # Citadel crate
-│   ├── Cargo.toml
-│   └── src/
-├── common/             # Shared library (incl. `common::api` wire types)
-│   ├── Cargo.toml
-│   └── src/
-└── e2e/                # Test-only crate: Barbican + Citadel end-to-end tests
-    ├── Cargo.toml
-    └── tests/
-```
-
-### Build Commands
-
-```bash
-# Build entire workspace
-cargo build
-
-# Build only barbican
-cargo build --package barbican
-
-# Build in release mode
-cargo build --release --package barbican
-
-# Check for compilation errors (faster than build)
-cargo check --package barbican
-
-# Generate documentation
-cargo doc --package barbican --open
-```
-
-### Build Output
-
-```
-target/
-├── debug/          # Debug builds
-│   └── barbican    # Debug binary
-└── release/        # Release builds
-    └── barbican    # Optimized binary
-```
 
 ---
 
@@ -147,24 +54,10 @@ cargo run --package barbican
 
 ### Run with Docker
 
-```bash
-# Build Docker image
-docker build -t barbican:dev ./barbican
-
-# Run container
-docker run -p 8080:8080 -p 9091:9091 \
-  --env-file .env \
-  barbican:dev
-```
-
-### Auto-Reload During Development
+Build the [image](../../../common/src/docs/development.md#container-image), then:
 
 ```bash
-# Install cargo-watch
-cargo install cargo-watch
-
-# Run with auto-reload on file changes
-cargo watch -x 'run --package barbican'
+docker run -p 8080:8080 -p 9091:9091 --env-file .env data-warehouse-ingest:dev barbican
 ```
 
 ---
@@ -194,28 +87,12 @@ barbican/src/
 ### Running Tests
 
 ```bash
-# Run all tests
-cargo test --package barbican
-
-# Run only unit tests (fast, no MongoDB required)
-cargo test --package barbican --lib
-
-# Run integration tests (requires MongoDB)
-cargo test --package barbican --features integration-tests
-
-# Cross-service tests: Barbican and Citadel together (requires MongoDB);
-# see e2e/README.md
-cargo test --package e2e --features integration-tests
-
-# Run specific test
-cargo test --package barbican test_create_inbox
-
-# Run tests with output
-cargo test --package barbican -- --nocapture
-
-# Run tests with coverage (requires cargo-tarpaulin)
-cargo tarpaulin --package barbican --out html
+cargo test --package barbican                                # no MongoDB needed
+cargo test --package barbican --features integration-tests   # needs MongoDB
 ```
+
+Other options, and the tests of both services together, are in
+[common: Running Tests](../../../common/src/docs/development.md#running-tests).
 
 ### Test Utilities
 
@@ -277,22 +154,13 @@ it is safe in parallel tests. To test env parsing, call
 
 **Citadel client tests** (`src/tests/citadel_client_tests.rs`): a stub
 Citadel (axum on `127.0.0.1:0`) records the `Authorization` header and can
-reject the first N requests with 401; a mock Keycloak from
-`common::test_utils::start_test_keycloak` issues client-credentials tokens
-signed with an RSA test key generated at runtime (no key is stored in the
-repository). They cover: Bearer token sent, a single 401 triggers one
-refresh and retry, a persistent 401 returns an error.
+reject the first N requests with 401; tokens come from the
+[mock Keycloak](../../../common/src/docs/testing.md#signed-test-tokens-and-mock-keycloak). They
+cover: Bearer token sent, a single 401 triggers one refresh and retry, a
+persistent 401 returns an error.
 
-**Test Fixtures** (`common::test_utils`):
-```rust
-use common::test_utils::create_test_inbox_with_status;
-
-#[test]
-fn test_with_fixture() {
-    let inbox = create_test_inbox_with_status("test-inbox", 100, InboxStatus::Ready);
-    assert_eq!(inbox.status, InboxStatus::Ready);
-}
-```
+**Fixtures and builders** come from `common::test_utils`:
+[common: Testing](../../../common/src/docs/testing.md#builders).
 
 ### Writing Tests
 
@@ -328,76 +196,6 @@ mod tests {
     }
 }
 ```
-
----
-
-## Code Style
-
-### Formatting
-
-```bash
-# Format all code
-cargo fmt
-
-# Check formatting without changes
-cargo fmt -- --check
-```
-
-### Linting
-
-```bash
-# Run clippy linter
-cargo clippy --package barbican -- -D warnings
-
-# Auto-fix linter warnings
-cargo clippy --package barbican --fix
-```
-
-### Style Guidelines
-
-1. **Use `tracing` for logging**:
-   ```rust
-   tracing::info!(inbox_id = %inbox._id, "Inbox created successfully");
-   ```
-
-2. **Handle errors with `thiserror`**:
-   ```rust
-   #[derive(Debug, thiserror::Error)]
-   pub enum AppError {
-       #[error("Inbox not found: {0}")]
-       InboxNotFound(String),
-   }
-   ```
-
-3. **Use async/await consistently**:
-   ```rust
-   pub async fn find_inbox(&self, id: ObjectId) -> Result<Option<InboxDB>> {
-       // ...
-   }
-   ```
-
-4. **Document public APIs**:
-   ```rust
-   /// Creates a new inbox and triggers Citadel for physical creation.
-   ///
-   /// # Arguments
-   /// * `state` - Application state with store and Citadel client
-   /// * `input` - Inbox creation request
-   ///
-   /// # Returns
-   /// * `202 Accepted` on success
-   /// * `400 Bad Request` on validation error
-   pub async fn create_inbox(...) { ... }
-   ```
-
-5. **Write tests for all public functions**:
-   ```rust
-   #[cfg(test)]
-   mod tests {
-       #[test]
-       fn test_my_function() { ...       // ...
-   }
-   ```
 
 ---
 
@@ -456,30 +254,17 @@ pub mod my_feature;
 pub use my_feature::my_feature_handler;
 ```
 
-**Step 3: Add Route** (`src/lib.rs`):
+**Step 3: Add Route** (`create_app` in `src/lib.rs`): add it to the group whose
+roles it needs (`read_routes`, `write_routes` or `internal_routes`). The group's
+auth layer checks the role; handlers do not.
 ```rust
-pub fn create_app(state: Arc<AppState>) -> Router {
-    let api_routes = Router::new()
-        // ... existing routes ...
-        .route("/api/v1/inbox/{id}/my-feature", post(handlers::my_feature_handler))
-        .with_state(state.clone());
-    
-    // ... rest of setup ...
-}
+let write_routes = Router::new()
+    // ... existing routes ...
+    .route("/api/v1/inbox/{id}/my-feature", post(handlers::my_feature_handler))
+    .layer(auth(roles::WRITERS));
 ```
 
-**Step 4: Add Authorization** (`src/middleware/auth.rs`):
-```rust
-fn get_required_role(request: &RequestParts) -> Option<&'static str> {
-    match (request.method(), request.uri().path()) {
-        // ... existing rules ...
-        (&Method::POST, "/api/v1/inbox/{id}/my-feature") => Some("write"),
-        _ => None,
-    }
-}
-```
-
-**Step 5: Write Tests** (`src/tests/handlers/my_feature.rs`):
+**Step 4: Write Tests** (`src/tests/handlers/my_feature.rs`):
 ```rust
 #[tokio::test]
 async fn test_my_feature_handler() {
@@ -492,7 +277,7 @@ async fn test_my_feature_handler() {
 }
 ```
 
-**Step 6: Update Documentation**:
+**Step 5: Update Documentation**:
 - Add to `docs/api-reference.md`
 - Update `docs/architecture.md` if needed
 - Add to `README.md` table of contents
@@ -501,18 +286,8 @@ async fn test_my_feature_handler() {
 
 ## Debugging
 
-### Logging
-
-```bash
-# Set log level
-RUST_LOG=debug cargo run --package barbican
-
-# Filter by module
-RUST_LOG=barbican::handlers=debug,barbican::auth=trace cargo run
-
-# Structured JSON logging
-RUST_LOG=info RUST_LOG_FORMAT=json cargo run
-```
+Log filters, tracing spans and common problems:
+[common: Debugging](../../../common/src/docs/development.md#debugging).
 
 ### Debugging with IDE
 
@@ -541,107 +316,11 @@ RUST_LOG=info RUST_LOG_FORMAT=json cargo run
    }
    ```
 
-### Tracing Requests
-
-Add tracing spans to handlers:
-
-```rust
-use tracing::{info, instrument, warn};
-
-#[instrument(skip(state, input), fields(inbox_id))]
-pub async fn create_inbox(
-    State(state): State<Arc<AppState>>,
-    Json(input): Json<CreateInboxRequest>,
-) -> Result<AppJson<CreateInboxResponse>, AppError> {
-    info!("Creating inbox");
-    
-    // ... handler logic ...
-    
-    if let Some(ref inbox_id) = response.inbox_id {
-        tracing::Span::current().record("inbox_id", inbox_id);
-    }
-    
-    Ok(AppJson::new(response))
-}
-```
-
----
-
-## Common Issues
-
-### JWT Validation Failures
-
-**Problem:** "Invalid token signature"
-
-**Solutions:**
-1. Verify Keycloak is running and accessible
-2. Check `BARBICAN_KEYCLOAK_URL` includes any path prefix your Keycloak needs
-   (e.g. `.../auth` for Keycloak < 17) — JWKS URL is
-   `{BARBICAN_KEYCLOAK_URL}/realms/{realm}/protocol/openid-connect/certs`
-3. Check the token's `iss` equals `{BARBICAN_KEYCLOAK_URL}/realms/{realm}` and
-   its `aud` contains `BARBICAN_KEYCLOAK_CLIENT_ID` (needs an audience mapper)
-4. Verify token hasn't expired (leeway `BARBICAN_TOKEN_LEEWAY_MS`)
-5. Make sure you set the `BARBICAN_`-prefixed names — unprefixed
-   `KEYCLOAK_URL` etc. are no longer read
-
-### MongoDB Connection Errors
-
-**Problem:** "Failed to connect to MongoDB"
-
-**Solutions:**
-1. Check MongoDB is running: `systemctl status mongod`
-2. Verify connection string format
-3. Check network connectivity: `telnet localhost 27017`
-4. Ensure database and collection exist
-
-### Port Already in Use
-
-**Problem:** "Address already in use"
-
-**Solutions:**
-```bash
-# Find process using port
-lsof -i :8080
-
-# Kill process
-kill -9 <PID>
-
-# Or use different port
-BARBICAN_BIND_ADDRESS=127.0.0.1:8081
-```
-
-### Compilation Errors
-
-**Problem:** Various compilation errors
-
-**Solutions:**
-```bash
-# Update dependencies
-cargo update
-
-# Clean and rebuild
-cargo clean
-cargo build --package barbican
-
-# Check Rust version
-rustc --version  # Should be 1.70+
-```
-
 ---
 
 ## Deployment
 
-### Docker Build
-
-The repository [`Dockerfile`](../../../Dockerfile) builds every workspace
-binary (Barbican, Citadel, `citadel-job`, `citadel-mkinbox`) into one image;
-see [Citadel development: Docker](../../../citadel/src/docs/development.md#docker)
-for how it is pinned.
-
-```bash
-docker build -t data-warehouse-ingest:dev .
-docker run -p 8080:8080 data-warehouse-ingest:dev barbican
-```
+The image is described in [common: Container Image](../../../common/src/docs/development.md#container-image).
 
 ### Kubernetes Deployment
 
@@ -704,51 +383,8 @@ curl http://localhost:9091/metrics
 
 ---
 
-## Contributing
-
-### Pull Request Process
-
-1. **Fork the repository**
-2. **Create feature branch**: `git checkout -b feature/my-feature`
-3. **Make changes** with tests
-4. **Run linter**: `cargo clippy --package barbican`
-5. **Format code**: `cargo fmt`
-6. **Run tests**: `cargo test --package barbican`
-7. **Update documentation**
-8. **Submit PR** with clear description
-
-### Commit Message Format
-
-```
-type(scope): subject
-
-body (optional)
-
-footer (optional)
-```
-
-**Types:**
-- `feat`: New feature
-- `fix`: Bug fix
-- `docs`: Documentation changes
-- `style`: Code style changes (formatting, etc.)
-- `refactor`: Code refactoring
-- `test`: Test additions or modifications
-- `chore`: Build process or auxiliary tool changes
-
-**Example:**
-```
-feat(handlers): add inbox archive endpoint
-
-Implemented POST /api/v1/inbox/{id}/archive to allow users to
-archive inboxes without deleting them.
-
-Closes #123
-```
-
----
-
 *See also:*
+- [Workspace Development Guide](../../../common/src/docs/development.md) - Setup, build, style, contributing
 - [Architecture](architecture.md) - System design
 - [API Reference](api-reference.md) - Endpoint documentation
 - [Configuration](configuration.md) - Environment variables

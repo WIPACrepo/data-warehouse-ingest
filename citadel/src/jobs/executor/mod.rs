@@ -31,7 +31,7 @@ pub trait JobExecutor: Send + Sync {
 ///
 /// Also `INBOX_OWNER_UID` (the inbox owner's uid recorded on the job), which
 /// the take-ownership step needs (DESIGN_GOALS F11), and for a publish with a
-/// declared size `INBOX_DECLARED_BYTES` (its byte budget, decision 26).
+/// declared size `INBOX_DECLARED_BYTES` (its byte budget, DD-21).
 pub(crate) fn job_path_env(config: &CitadelConfig, job: &JobDB) -> Result<Vec<(String, String)>> {
     let inbox_path = config.inbox_base_path.join(job.inbox_id.to_hex());
     let mut env = vec![(

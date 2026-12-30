@@ -132,8 +132,8 @@ pub enum NonceClaim {
 /// - a live document → the filter does not match, the upsert's insert hits
 ///   the unique index (duplicate key) → `Reused`.
 ///
-/// Two concurrent claims of one nonce therefore get exactly one `Claimed`.
-/// This replaced a `find_one` + `insert_one` pair that both could pass.
+/// Two concurrent claims of one nonce therefore get exactly one `Claimed`
+/// (with a separate `find_one` and `insert_one` both could pass).
 pub async fn claim_nonce(
     coll: &Collection<CallbackNonceDB>,
     nonce: &str,

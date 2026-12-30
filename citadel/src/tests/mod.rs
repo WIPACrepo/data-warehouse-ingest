@@ -845,7 +845,7 @@ mod recursive_transfer_tests {
             fs::read_to_string(warehouse.join("ext_link")).unwrap(),
             "external content"
         );
-        // REGRESSION: the external source file must survive the transfer.
+        // The external source file must survive the transfer.
         assert!(
             external.path().join("ext_file.txt").exists(),
             "external source file was deleted — data loss"
@@ -1142,7 +1142,7 @@ mod recursive_transfer_tests {
 
     /// A higher threshold only collects more diagnostics: both broken
     /// symlinks are reported, but the transfer still fails and commits
-    /// nothing (it used to publish the rest, silently missing files).
+    /// nothing.
     #[tokio::test]
     async fn test_sub_threshold_errors_are_collected_but_still_fail() {
         let fixture = TestFixture::new();
@@ -1482,7 +1482,7 @@ mod recursive_transfer_tests {
                 "expected InboxIntegrityFailed, got {:?}",
                 errors
             );
-            // Audit trail present (plan §12).
+            // Audit trail present.
             assert!(
                 audit_events.iter().any(|ev| {
                     matches!(
@@ -1612,7 +1612,7 @@ mod recursive_transfer_tests {
         );
     }
 }
-/// Queue rate-limit quota tests (P4.2, D8)
+/// Queue rate-limit quota tests
 #[cfg(test)]
 mod queue_quota_tests {
     use crate::handlers::publish_inbox::quota_exceeded;
@@ -1635,7 +1635,7 @@ mod queue_quota_tests {
     }
 }
 
-/// P4.1: `ProgressTracker` wiring through `transfer_files_with_metrics` —
+/// `ProgressTracker` wiring through `transfer_files_with_metrics` —
 /// an external tracker observes files/bytes/phase as the copy completes;
 /// a pre-cancelled external token aborts the transfer.
 #[cfg(unix)]
@@ -1963,7 +1963,7 @@ mod config_tests {
         assert_eq!(slow.barbican_call_budget_secs(), 6 + 20 + 30 + 30 + 30 + 30);
     }
 
-    /// The breaker threshold is its own setting (default 5), no longer
+    /// The breaker threshold is its own setting (default 5), not
     /// the retry count (default 2).
     #[test]
     fn test_breaker_threshold_is_independent_of_retries() {
@@ -1972,8 +1972,7 @@ mod config_tests {
         assert_eq!(c.barbican_api_retry_max, 2);
     }
 
-    /// The executor name is checked; anything else used to mean
-    /// Kubernetes silently.
+    /// The executor name is checked; anything else is an error.
     #[test]
     fn test_job_executor_parse() {
         assert_eq!(

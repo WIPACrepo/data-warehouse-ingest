@@ -1,11 +1,10 @@
-//! P1.1 optimistic-locking conflict tests for the transition handlers.
+//! Optimistic-locking conflict tests for the transition handlers.
 //!
 //! Every transition handler applies a version-conditional
 //! `update_one({_id, version}, ...)`. When the store reports
 //! `matched_count: 0` the inbox was modified concurrently and the handler must
-//! return `409 Conflict` with `{"error":"conflict", ...}` (previously this
-//! case silently succeeded). One conflict test per operation (create/publish/
-//! delete start) asserting the 409 + JSON body.
+//! return `409 Conflict` with `{"error":"conflict", ...}`. One conflict
+//! test per operation (create/publish/delete start) asserting the 409 + JSON body.
 
 #[cfg(test)]
 mod tests {
@@ -169,7 +168,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // `*/start` idempotency (D-B1.4)
+    // `*/start` idempotency (DD-7)
     // -----------------------------------------------------------------------
 
     /// Seed a store with one inbox and **no** `update_one` expectation, so any
@@ -276,12 +275,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Timestamp encoding in `$set` (found by the e2e tests)
+    // Timestamp encoding in `$set`
     // -----------------------------------------------------------------------
 
     /// A partial update must store `updated_at` in the same BSON type as a
-    /// full insert, or the inbox can no longer be read. The old encoding
-    /// (`bson::DateTime`) reproduces the production failure.
+    /// full insert, or the inbox can no longer be read. Encoding it
+    /// as `bson::DateTime` makes the read fail.
     #[test]
     fn test_stored_datetime_round_trips_through_inboxdb() {
         use crate::handlers::transition::stored_datetime;
@@ -336,8 +335,7 @@ mod tests {
         (status, response_json(response).await)
     }
 
-    /// A counter above `i64::MAX` is a 400 and writes nothing; it used to
-    /// panic the handler (`to_document(..).unwrap()`).
+    /// A counter above `i64::MAX` is a 400 and writes nothing.
     #[tokio::test]
     async fn test_progress_counter_beyond_i64_is_rejected() {
         for (op, in_progress, _) in OPS {

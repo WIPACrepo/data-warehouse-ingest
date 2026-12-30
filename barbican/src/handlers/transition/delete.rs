@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 use common::{AppError, AppJson, InboxDB, InboxProgress, InboxStatus};
-// Request bodies are the shared wire types (D-B1.5).
+// Request bodies are the shared wire types (DD-8).
 use common::api::{
     DeleteCompleteRequest, DeleteFailureRequest, DeleteProgressRequest, StartRequest,
 };
@@ -25,7 +25,7 @@ pub async fn delete_start(
         .ok_or_else(|| AppError::InboxNotFound(id.to_string()))?;
 
     // Same job_id replayed after its first attempt committed: return the
-    // inbox unchanged (D-B1.4).
+    // inbox unchanged (DD-7).
     if check_start_replay(&inbox, InboxStatus::Deleting, &input.job_id)?
         == StartReplay::AlreadyStarted
     {

@@ -273,8 +273,7 @@ impl JwksCache {
             .find(|k| k.kid.as_deref() == Some(kid) && k.use_.as_deref().is_none_or(|u| u == "sig"))
             .ok_or_else(|| AuthError::UnknownKeyId(kid.to_string()))?;
 
-        // Without an `alg`, infer it from the key (it used to default to
-        // RS256 for every key type).
+        // Without an `alg`, infer it from the key type and curve.
         let inferred = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
             ("EC", Some("P-384")) => "ES384",
             ("EC", _) => "ES256",
@@ -313,8 +312,7 @@ impl JwksCache {
                     let crv = jwk.crv.as_ref().ok_or_else(|| {
                         AuthError::InvalidKey("Missing 'crv' in EC JWK".to_string())
                     })?;
-                    // The curve must be the one the algorithm uses (only
-                    // P-256 was accepted, so ES384 keys always failed).
+                    // The curve must be the one the algorithm uses.
                     match (alg, crv.as_str()) {
                         (Algorithm::ES256, "P-256") | (Algorithm::ES384, "P-384") => {
                             DecodingKey::from_ec_components(x, y).map_err(|e| {
@@ -343,9 +341,9 @@ impl JwksCache {
     }
 
     /// Refresh at once if `kid` is not in the cached set (key rotation),
-    /// at most every `UNKNOWN_KID_REFRESH_INTERVAL_SECS`. It used to go
-    /// through `get_jwks`, which returned the cached set while it was fresh,
-    /// so a rotated key was rejected for up to the refresh interval.
+    /// at most every `UNKNOWN_KID_REFRESH_INTERVAL_SECS`. This
+    /// bypasses `get_jwks`, which returns the cached set while it is fresh and
+    /// would reject a rotated key for up to the refresh interval.
     pub async fn refresh_on_unknown_kid(&self, kid: &str) -> Result<(), AuthError> {
         {
             let state = self.state.read().await;

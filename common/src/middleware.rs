@@ -22,11 +22,10 @@ fn panic_response(panic: Box<dyn std::any::Any + Send + 'static>) -> Response {
 /// timeout, and a JSON `500` instead of a dropped connection when a handler
 /// panics.
 ///
-/// `request_timeout` must exceed the longest request a service serves. It
-/// used to be a fixed 10 s, which cut off Barbican's publish/delete (they wait
-/// for Citadel) and Citadel's trigger routes (they wait for Barbican's
-/// `*/start`) while the operation still started; each service now passes its
-/// configured `{P}_REQUEST_TIMEOUT_SECS`.
+/// `request_timeout` must exceed the longest request a service serves:
+/// Barbican's publish/delete wait for Citadel, and Citadel's trigger routes
+/// wait for Barbican's `*/start`. A shorter timeout cuts the caller off while
+/// the operation still starts. Each service passes its configured `{P}_REQUEST_TIMEOUT_SECS`.
 pub fn router_logging_layer<T>(router: Router<T>, request_timeout: Duration) -> Router<T>
 where
     T: std::clone::Clone + std::marker::Send + 'static + std::marker::Sync,
@@ -104,7 +103,7 @@ mod tests {
         assert!(!json["message"].as_str().unwrap().contains("handler bug"));
     }
 
-    /// The request timeout is the one passed in, not a fixed 10 s.
+    /// The request timeout is the one passed in.
     #[tokio::test]
     async fn request_timeout_is_configurable() {
         use tower::ServiceExt;

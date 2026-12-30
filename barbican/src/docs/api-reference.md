@@ -53,22 +53,11 @@ Most endpoints require JWT authentication via the `Authorization` header:
 Authorization: Bearer <jwt_token>
 ```
 
-### Token Validation
+### Tokens and Roles
 
-Barbican validates JWT tokens with the following checks:
-
-1. **Signature**: Verified against Keycloak JWKS
-2. **Expiration**: Token must not be expired (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms)
-3. **Issuer**: Must equal `{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}`
-4. **Audience**: `aud` must contain `BARBICAN_KEYCLOAK_CLIENT_ID` (default `barbican`)
-5. **Roles**: Must contain required role for the endpoint
-
-### JWKS Caching
-
-- JWKS fetched from Keycloak and cached
-- Refresh interval: `BARBICAN_JWKS_REFRESH_SECS` (default and minimum 60 seconds)
-- Immediate refresh on unknown key ID (at most every 10 s)
-- While Keycloak is unreachable, the last good keys are used for up to `BARBICAN_JWKS_MAX_STALE_SECS` (default 24 h); after that, authenticated requests get `503`
+What the token must contain, how it is checked and the error responses are in
+[common: Authentication](../../../common/src/docs/auth.md#access-tokens). The role each endpoint
+needs is in [Authentication](authentication.md#endpoint-authorization).
 
 ---
 
@@ -127,7 +116,8 @@ unique index on `{destination, warehouse_path}` turns a concurrent exact duplica
 
 Paths are first come, first served: there are no per-user or per-group
 namespaces. The message names a conflicting path only when it is above the
-requested one. See [architecture decision 14](architecture.md#14-warehouse-path-nesting).
+requested one. Two concurrent creates of *nested* (not equal) paths can both
+pass this check; see [DD-27](../../../DESIGN_GOALS.md#dd-27-warehouse-paths-are-first-come-first-served).
 
 **`destination`** (optional) names the warehouse area to publish into, one
 of `BARBICAN_DESTINATIONS`; absent means `BARBICAN_DEFAULT_DESTINATION`. The
@@ -224,9 +214,7 @@ Authorization: Bearer <jwt_token>
 ```
 
 `total` is the count matching the same `status` (and owner) filter (`count_documents`);
-`has_more = offset + len(inboxes) < total`. `offset` replaces the previously
-documented `skip` parameter (P1.4). `limit=0` used to remove the 1000 cap and
-a huge `offset` overflowed.
+`has_more = offset + len(inboxes) < total`.
 
 ---
 
@@ -260,7 +248,7 @@ already `deleting` (Citadel moved it through `delete/start`).
 
 `job_id` is Citadel's job id; it equals the inbox's `current_job_id`.
 
-**Errors.** The request waits for Citadel to start the job (D-B1.2). On
+**Errors.** The request waits for Citadel to start the job. On
 any error the inbox is **unchanged**:
 
 | Status | `error` | When |
@@ -308,7 +296,7 @@ already `publishing` (Citadel moved it through `publish/start`).
 Completion is reported later through the inbox's `status` (`published` or
 `failed`).
 
-**Errors.** The request waits for Citadel to start the job (D-B1.2). On
+**Errors.** The request waits for Citadel to start the job. On
 any error the inbox is **unchanged**:
 
 | Status | `error` | When |
@@ -364,8 +352,7 @@ Transition: `Creating` → `Creating` (progress field updated)
 Progress counters (`total_files`, `processed_files`, `total_bytes`,
 `transferred_bytes`, `deleted_bytes`, on all three `*/progress` endpoints) are
 stored as signed 64-bit integers: a value above `9223372036854775807` is
-`400 validation_error` and nothing is stored. Such a body used to crash the
-handler.
+`400 validation_error` and nothing is stored.
 
 Request Body:
 ```json
@@ -417,7 +404,7 @@ failed) or `barbican_error` (`create/complete` was rejected or unanswered, or
 a `*/start` failed ambiguously); for publish/delete it sends
 `executor_error` (job submission failed), `barbican_error`, or
 `publish_failed`/`delete_failed` (job failed). See
-[Citadel Integration](citadel-integration.md#error-codes-sent-by-citadel).
+[common: Failure Codes](../../../common/src/docs/service-integration.md#failure-codes).
 
 ---
 
@@ -435,7 +422,7 @@ Request Body:
 { "job_id": "uuid-string" }
 ```
 
-Called by Citadel. **Idempotent** for the same `job_id` (D-B1.4): if the
+Called by Citadel. **Idempotent** for the same `job_id`: if the
 inbox is already `publishing` with `current_job_id` equal to the request's
 `job_id`, the response is `200` with the inbox unchanged. If it is
 `publishing` under another job (or none), the response is `409 conflict`.
@@ -476,7 +463,7 @@ Request Body:
 }
 ```
 
-> `protected_path` is **accepted but unused** (D11): Barbican neither
+> `protected_path` is **accepted but unused**: Barbican neither
 > validates nor stores it — it exists only for shape-compat with Citadel's
 > `BarbicanClient`. The final warehouse path is Citadel's
 > decision (the inbox's destination path + `warehouse_path`).
@@ -515,7 +502,7 @@ Request Body:
 { "job_id": "uuid-string" }
 ```
 
-Called by Citadel. **Idempotent** for the same `job_id` (D-B1.4): if the
+Called by Citadel. **Idempotent** for the same `job_id`: if the
 inbox is already `deleting` with `current_job_id` equal to the request's
 `job_id`, the response is `200` with the inbox unchanged. If it is
 `deleting` under another job (or none), the response is `409 conflict`.
@@ -643,21 +630,8 @@ no `details` field. The body is produced by `common::AppError::IntoResponse`
 
 ### Example Error Responses
 
-**401 Unauthorized** (missing/invalid token, emitted by `common::auth_middleware`):
-```json
-{
-  "error": "auth_error",
-  "message": "Missing or invalid Authorization header"
-}
-```
-
-**403 Forbidden:**
-```json
-{
-  "error": "forbidden",
-  "message": "Missing required role for service 'barbican'"
-}
-```
+`401`, `403` and the JWKS-related `503` come from the shared auth middleware; see
+[common: Rejections](../../../common/src/docs/auth.md#rejections).
 
 **409 Conflict:**
 ```json
@@ -683,13 +657,8 @@ no `details` field. The body is produced by `common::AppError::IntoResponse`
 }
 ```
 
-**503 Service Unavailable:**
-```json
-{
-  "error": "service_unavailable",
-  "message": "JWT verification temporarily unavailable"
-}
-```
+**5xx**: the message is generic and names a log reference
+([common: Error Handling](../../../common/src/docs/infrastructure.md#error-handling)).
 
 ---
 

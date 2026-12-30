@@ -4,9 +4,9 @@
 Usage: scripts/set-version.py <version>      (a leading "v" is ignored)
 
 Used by the Dockerfile for release builds (the VERSION build argument).
-It replaces the third-party `cargo set-version` tool: the image ships a
-setuid-root binary, so its build should install as few unpinned tools as
-possible. Cargo.lock is updated too (only the workspace's own entries, the
+A script of our own rather than the third-party `cargo set-version` tool: the
+image ships a setuid-root binary, so its build should install as few unpinned
+tools as possible. Cargo.lock is updated too (only the workspace's own entries, the
 ones without a `source`), so the build can use `cargo install --locked`.
 
 Run it from the workspace root. It needs only Python and `cargo metadata`

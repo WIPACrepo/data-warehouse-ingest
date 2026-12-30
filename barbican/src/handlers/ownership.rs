@@ -1,4 +1,4 @@
-//! Inbox ownership checks (DESIGN_GOALS F11, Barbican decision 13).
+//! Inbox ownership checks (DESIGN_GOALS F11, DD-24).
 //!
 //! An inbox belongs to the user who created it (`InboxDB.owner`, taken from
 //! the creator's token). Every per-inbox handler loads the inbox through

@@ -3,8 +3,8 @@
 //! A cancel is a **request**: the job moves to
 //! `cancelling`, the executor is asked to stop it, and the response is
 //! `202 Accepted`. The job's own callback decides the outcome; the
-//! job-status poller finishes cancels that never report. See Citadel
-//! architecture decision 17.
+//! job-status poller finishes cancels that never report. See
+//! DESIGN_GOALS DD-15.
 
 use axum::{
     Json,
@@ -73,7 +73,7 @@ pub async fn cancel_job(
 
     // 1. Record the request: `cancelling` is a waiting state, not a final
     //    one. Version-conditional so a concurrent callback or poller write
-    //    wins instead of being overwritten (P2.3).
+    //    wins instead of being overwritten.
     let now = chrono::Utc::now();
     let requested = jobs_coll
         .update_one(

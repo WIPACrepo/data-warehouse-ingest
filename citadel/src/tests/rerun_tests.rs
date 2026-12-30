@@ -1,6 +1,5 @@
-//! A transfer reruns safely after its pod was stopped by the cluster
-//!: whatever the previous run left is cleaned up or
-//! completed, never duplicated or lost.
+//! A transfer reruns safely after its pod was stopped by the cluster:
+//! whatever the previous run left is cleaned up or completed, never duplicated or lost.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

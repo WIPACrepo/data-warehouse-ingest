@@ -1,4 +1,4 @@
-//! Prometheus metrics for Barbican (P4.3, decision D4(iv)).
+//! Prometheus metrics for Barbican.
 //!
 //! Two instruments are owned by Barbican, matching the documented sample:
 //!

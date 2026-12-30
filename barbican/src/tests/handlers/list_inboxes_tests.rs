@@ -36,7 +36,7 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap_or_default())
     }
 
-    /// `limit=0` used to mean "no limit" in MongoDB, bypassing the 1000 cap.
+    /// `limit=0` means "no limit" to MongoDB and would bypass the 1000 cap.
     /// No store call may happen (an unexpected call panics the mock).
     #[tokio::test]
     async fn test_limit_zero_is_rejected() {
@@ -45,7 +45,7 @@ mod tests {
         assert_eq!(body["error"], "validation_error");
     }
 
-    /// `offset` beyond MongoDB's signed skip used to overflow `offset + len`.
+    /// `offset` beyond MongoDB's signed skip is rejected, not passed on.
     #[tokio::test]
     async fn test_huge_offset_is_rejected() {
         let (status, body) = list(MockInboxStore::new(), &format!("offset={}", u64::MAX)).await;

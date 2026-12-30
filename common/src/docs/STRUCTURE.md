@@ -13,7 +13,9 @@ This directory contains comprehensive documentation for the `common` crate, orga
 | [`models.md`](models.md) | ~8 KB | Shared data model: inboxes, statuses, progress, errors |
 | [`api.md`](api.md) | ~5 KB | Barbican ↔ Citadel wire types (`common::api`) and how to change them safely |
 | [`infrastructure.md`](infrastructure.md) | ~10 KB | Shared utilities: config, DB, error, metrics, middleware |
-| [`auth.md`](auth.md) | ~14 KB | JWT/Keycloak auth: prefixed `AuthConfig`, `build_auth_state`, service-to-service tokens, decision D10 |
+| [`auth.md`](auth.md) | ~14 KB | JWT/Keycloak auth: prefixed `AuthConfig`, `build_auth_state`, service-to-service tokens |
+| [`service-integration.md`](service-integration.md) | ~9 KB | Barbican ↔ Citadel contract: ownership, flows, timeouts, progress, failure codes |
+| [`development.md`](development.md) | ~8 KB | Workspace setup, build, test, style, container image, contributing |
 | [`testing.md`](testing.md) | ~8 KB | Test utilities and conventions |
 
 ### Module Files
@@ -42,8 +44,8 @@ common/src/docs/
 │   ├── Consumption by Services
 │   └── Dependencies & Policy
 │
-├── api.md                       # Barbican ↔ Citadel wire types (D-B1.5)
-│   ├── Why / The Rule
+├── api.md                       # Barbican ↔ Citadel wire types
+│   ├── The Rule
 │   ├── Type Reference
 │   ├── Contract Tests
 │   └── Changing a Wire Type
@@ -64,12 +66,23 @@ common/src/docs/
 │   └── HTTP Middleware
 │
 ├── auth.md                      # Authentication (feature `auth`)
+│   ├── Access Tokens, Token Validation, Rejections
 │   ├── Loading Configuration (from_env_prefixed / from_lookup)
 │   ├── Environment Variables ({PREFIX}_KEYCLOAK_*, ...)
 │   ├── Derived URLs, Validation Rules
 │   ├── build_auth_state, Role Checks
 │   ├── Service-to-service tokens (ServiceTokenSource / ServiceTokenProvider)
-│   └── Design Decision D10
+│   └── Operational Recommendations, Troubleshooting
+│
+├── service-integration.md       # Barbican ↔ Citadel contract
+│   ├── Ownership, Operation Flows
+│   ├── Client Disconnects, Timeout Budget
+│   └── Progress Reports, Failure Codes
+│
+├── development.md               # Workspace guide
+│   ├── Prerequisites, Building, Running Tests, Feature Flags
+│   ├── Code Style, Debugging, Common Issues
+│   └── Container Image, Contributing
 │
 ├── testing.md                   # Test utilities
 │   ├── Signed test tokens and mock Keycloak
@@ -100,7 +113,7 @@ common/src/docs/
 
 ### For Architects
 
-1. Read [`overview.md`](overview.md) for the ownership boundary and design rationale
+1. Read [`overview.md`](overview.md) for the ownership boundary, and [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions) for the reasons
 2. Read [`models.md`](models.md) for the shared state vocabulary
 3. Cross-reference with the service docs for the full picture
 
@@ -108,18 +121,29 @@ common/src/docs/
 
 ### Related Topics
 
-- **Inbox Lifecycle** → See [`models.md`](models.md#inboxstatus) and [`barbican/src/docs/state-machine.md`](../../barbican/src/docs/state-machine.md)
+- **Inbox Lifecycle** → See [`models.md`](models.md#inboxstatus) and [`barbican/src/docs/state-machine.md`](../../../barbican/src/docs/state-machine.md)
 - **Storage Abstraction** → See [`infrastructure.md`](infrastructure.md#storage-abstraction) and [`overview.md`](overview.md#how-the-services-consume-common)
 - **Error Handling** → See [`infrastructure.md`](infrastructure.md#error-handling)
 - **Authentication / Keycloak env vars** → See [`auth.md`](auth.md)
+- **How the services work together** → See [`service-integration.md`](service-integration.md)
+- **Building and contributing** → See [`development.md`](development.md)
 - **Testing** → See [`testing.md`](testing.md) and the per-module `src/tests/` files
 
 ### Related Service Documentation
 
-- **Barbican** → [`barbican/src/docs/README.md`](../../barbican/src/docs/README.md)
-- **Citadel** → [`citadel/src/docs/README.md`](../../citadel/src/docs/README.md)
+- **Barbican** → [`barbican/src/docs/README.md`](../../../barbican/src/docs/README.md)
+- **Citadel** → [`citadel/src/docs/README.md`](../../../citadel/src/docs/README.md)
 
 ## Documentation Standards
+
+These rules apply to the docs of **every crate**.
+
+### Where to Document
+
+- **One place per fact.** Link to it from everywhere else.
+- What both services share (auth, wire types, the data model, the contract between the services, tooling) is documented here in `common`.
+- What only one service does is documented in that service: its routes and roles, its variables, its handlers and jobs.
+- Decisions and their reasons are only in [`DESIGN_GOALS.md`](../../../DESIGN_GOALS.md#8-design-decisions).
 
 ### Markdown Format
 
@@ -128,6 +152,7 @@ common/src/docs/
 - Use fenced code blocks with language specification
 - Include relative links to other documentation files
 - Add "See also" sections at the end of each document
+- Mark behavior that does not exist yet as **"Planned"**
 
 ### Code Examples
 
@@ -138,10 +163,16 @@ common/src/docs/
 
 ### Diagrams
 
-- Use ASCII art for simple flow diagrams
-- Include state transition diagrams
+- Use ASCII art for simple flow, state and sequence diagrams
 - Show component relationships
-- Provide sequence diagrams for interactions
+
+### Review Process
+
+1. Change the document that owns the fact
+2. Update the crate's `README.md`, `STRUCTURE.md` and `mod.rs` when adding a file
+3. Run `cargo doc --package <crate> --no-deps` to verify Rustdoc links
+4. Test any code examples
+5. Check that relative links and anchors still resolve
 
 ## Maintaining Documentation
 
@@ -151,35 +182,10 @@ common/src/docs/
 - **Adding/changing a shared utility** → Update [`infrastructure.md`](infrastructure.md)
 - **Changing auth config, JWT validation or auth middleware** → Update [`auth.md`](auth.md)
 - **Changing the module layout** → Update [`overview.md`](overview.md) and [`README.md`](README.md)
+- **Changing how the services call each other** (order, timeouts, failure codes) → Update [`service-integration.md`](service-integration.md)
+- **Changing build, CI or image tooling** → Update [`development.md`](development.md)
 - **Changing test utilities** → Update [`testing.md`](testing.md)
 - **Adding a new file** → Update this file, `README.md`, and `mod.rs`
-
-### Review Process
-
-1. Make changes to the relevant documentation file
-2. Update `README.md` if adding new files
-3. Run `cargo doc --package common` to verify Rustdoc links
-4. Test any code examples
-5. Update cross-references if needed
-
-## Generating Documentation
-
-### Rust Documentation
-
-```bash
-# Generate HTML documentation
-cargo doc --package common --no-deps
-
-# Open in browser
-cargo doc --package common --no-deps --open
-```
-
-### Markdown Documentation
-
-The markdown files in this directory can be:
-- Viewed directly in GitHub/GitLab
-- Converted to HTML with pandoc
-- Included in a larger documentation site
 
 ## Version Information
 

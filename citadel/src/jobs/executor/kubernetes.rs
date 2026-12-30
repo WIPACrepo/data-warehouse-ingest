@@ -29,7 +29,7 @@ pub(crate) fn job_key_secret_name(job_id: &str) -> String {
     format!("citadel-job-{job_id}-key")
 }
 
-/// The per-job key Secret (architecture decision 25). Its owner reference to
+/// The per-job key Secret (DESIGN_GOALS DD-33). Its owner reference to
 /// the Job is added after the Job exists (the Job's uid is needed).
 fn job_key_secret(namespace: &str, job_id: &str, job_key: &str) -> Secret {
     let mut labels = BTreeMap::new();
@@ -62,7 +62,7 @@ pub struct KubernetesExecutor {
 impl KubernetesExecutor {
     pub async fn new(config: CitadelConfig) -> Result<Self> {
         // Use the configured kubeconfig path when set, else the default
-        // in-cluster / kubeconfig resolution (P4.5).
+        // in-cluster / kubeconfig resolution.
         let client = if let Some(path) = &config.kube_config_path {
             let kubeconfig = kube::config::Kubeconfig::read_from(path).map_err(|e| {
                 AppError::KubernetesError(format!(
@@ -108,7 +108,7 @@ impl KubernetesExecutor {
     ) -> Result<K8sJob> {
         let job_name = format!("citadel-job-{}", job.job_id);
 
-        // Shared storage (decision 27). `CitadelConfig::validate_job_storage`
+        // Shared storage (DD-22). `CitadelConfig::validate_job_storage`
         // already requires the volumes file at startup; this guards configs
         // built in code.
         let job_volumes = config.kube_job_volumes.as_ref().ok_or_else(|| {
@@ -116,7 +116,7 @@ impl KubernetesExecutor {
                 "CITADEL_KUBE_JOB_VOLUMES_FILE is not set; cannot mount job storage".to_string(),
             )
         })?;
-        // Exactly the volumes this job needs (decision 28): inbox and own
+        // Exactly the volumes this job needs (DD-23): inbox and own
         // destination read-write, link sources read-only.
         let destination = match &job.job_type {
             crate::jobs::types::JobType::PublishInbox { destination, .. } => {
@@ -137,8 +137,7 @@ impl KubernetesExecutor {
                     AppError::KubernetesError(format!("{var} is not set; cannot mount job storage"))
                 })
         };
-        // Where job pods reach Citadel (was a hard-coded
-        // `citadel.citadel.svc` host). Required at startup too.
+        // Where job pods reach Citadel. Required at startup too.
         let callback_base = required(
             &config.kube_callback_base_url,
             "CITADEL_KUBE_CALLBACK_BASE_URL",
@@ -221,8 +220,8 @@ impl KubernetesExecutor {
                 value_from: None,
             },
             // No MongoDB settings: the job has no database access; Citadel
-            // decides the bail-out in its progress response (architecture
-            // decision 13).
+            // decides the bail-out in its progress response
+            // (DESIGN_GOALS DD-13).
         ];
         // INBOX_PATH / WAREHOUSE_PATH are Citadel's own paths; the shared
         // volumes are mounted at the same paths below.
@@ -284,7 +283,7 @@ impl KubernetesExecutor {
         let mut container = container;
         let mut volumes = vec![
             Volume {
-                // This job's own key (architecture decision 25), created by
+                // This job's own key (DESIGN_GOALS DD-33), created by
                 // `submit` just before the Job. Files are root-owned, so
                 // they must be world-readable for the service uid; only this
                 // pod mounts them.
@@ -535,7 +534,7 @@ impl JobExecutor for KubernetesExecutor {
         match jobs_api.get(&job_name).await {
             Ok(k8s_job) => Ok(k8s_job_state(&k8s_job)),
             // Removed after `ttlSecondsAfterFinished`, or deleted by a cancel.
-            // The outcome is unknown here (it used to read as `Completed`).
+            // The outcome is unknown here.
             Err(kube::Error::Api(e)) if e.code == 404 => Ok(ExecutorJobState::NotFound),
             Err(e) => {
                 error!("Failed to get Kubernetes job status: {}", e);
@@ -577,7 +576,7 @@ fn ownership_report_path() -> String {
 ///
 /// It is the job's only privileged step: uid 0 with just `CHOWN` (change
 /// owners), `FOWNER` (set `0700`/`0600` on what it just gave the service
-/// account, before listing it: architecture decision 23) and `DAC_READ_SEARCH`
+/// account, before listing it: DESIGN_GOALS DD-25) and `DAC_READ_SEARCH`
 /// (list the user's `0700` directories; read only, it grants no write
 /// access). No privilege escalation, read-only
 /// root filesystem, no callback secret, no MongoDB settings: it only sees
@@ -706,10 +705,9 @@ fn pod_failure_policy() -> k8s_openapi::api::batch::v1::PodFailurePolicy {
     }
 }
 
-/// Delete options for a cancel: `Background`
-/// propagation deletes the Job's pods too, so the transfer receives SIGTERM
-/// and stops. With the default (`Orphan` for `batch/v1` Jobs created by
-/// older clients) the pod kept running after its Job was gone.
+/// Delete options for a cancel: `Background` propagation deletes the
+/// Job's pods too, so the transfer receives SIGTERM and stops. With the default (`Orphan` for `batch/v1` Jobs created by
+/// older clients) the pod would keep running after its Job is gone.
 fn cancel_delete_params() -> kube::api::DeleteParams {
     kube::api::DeleteParams::background()
 }
@@ -803,8 +801,8 @@ mod tests {
                     assert_eq!(sec.read_only_root_filesystem, Some(true));
                 }
 
-                // P4.1: the progress cadence is forwarded to citadel-job.
-                // S2: no MongoDB setting reaches the job pod (the bail-out
+                // The progress cadence is forwarded to citadel-job.
+                // No MongoDB setting reaches the job pod (the bail-out
                 // decision comes back in the progress response).
                 let env = containers[0]
                     .env
@@ -834,8 +832,7 @@ mod namespace_tests {
     use super::*;
     use mongodb::bson::oid::ObjectId;
 
-    /// P4.5: the configured CITADEL_KUBE_NAMESPACE flows into the K8s job
-    /// spec instead of the hardcoded default.
+    /// The configured CITADEL_KUBE_NAMESPACE flows into the K8s job spec.
     #[test]
     fn test_configured_namespace_flows_into_spec() {
         let config = CitadelConfig {
@@ -1021,7 +1018,7 @@ pub(crate) mod storage_tests {
         assert_eq!(claim("protected").as_deref(), Some("warehouse-pvc"));
         assert!(
             volumes.iter().all(|v| v.name != "data"),
-            "the old emptyDir /data volume must be gone"
+            "job storage must not be an emptyDir /data volume"
         );
 
         let mounts: BTreeMap<String, String> = pod.containers[0]
@@ -1063,7 +1060,7 @@ pub(crate) mod storage_tests {
         assert!(!env.contains_key("WAREHOUSE_PATH"));
     }
 
-    /// Architecture decision 25: the pod mounts only its own job's key
+    /// DESIGN_GOALS DD-33: the pod mounts only its own job's key
     /// Secret and is told where the key is; the master callback secret is
     /// not mounted.
     #[test]
@@ -1198,7 +1195,7 @@ pub(crate) mod storage_tests {
         assert_eq!(seccomp.type_, "RuntimeDefault");
     }
 
-    /// Decision 28: a publish mounts its own destination's volumes
+    /// DD-23: a publish mounts its own destination's volumes
     /// read-write and no other destination; its paths come from that
     /// destination. An unknown destination is an error.
     #[test]
@@ -1244,7 +1241,7 @@ pub(crate) mod storage_tests {
         assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
     }
 
-    /// Decision 27: link sources are mounted read-only at their paths in the
+    /// DD-22: link sources are mounted read-only at their paths in the
     /// main container only, and their paths reach the job as the allowed
     /// external-symlink roots. The init container sees only the inbox.
     #[test]

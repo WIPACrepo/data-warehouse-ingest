@@ -1,7 +1,7 @@
 //! Integration test (MongoDB): the real `citadel-job` binary signs its
 //! callback with its own job key and the real Citadel router accepts it;
-//! with another job's key the same callback is refused (architecture
-//! decision 25).
+//! with another job's key the same callback is refused
+//! (DESIGN_GOALS DD-33).
 //!
 //! Run with: `cargo test -p citadel --test job_signing --features integration-tests`
 

@@ -132,7 +132,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // D7 / P3.5: auth rejections must carry a JSON body `{error, message}`,
+    // Auth rejections must carry a JSON body `{error, message}`,
     // not a bare status code. These tests exercise the real middleware through
     // a Router, so `AppError::IntoResponse` serialization is covered.
     // ------------------------------------------------------------------
@@ -304,8 +304,7 @@ mod tests {
         list.iter().map(|r| r.to_string()).collect()
     }
 
-    /// An empty role list fails closed. It used to mean "any valid
-    /// token", which opened Barbican's internal routes to every token holder.
+    /// An empty role list fails closed: it must not mean "any valid token".
     #[test]
     fn test_empty_required_roles_admits_admin_only() {
         assert!(!is_authorized(&claims_with("svc", &[]), "svc", &[]));

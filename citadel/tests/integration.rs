@@ -161,8 +161,7 @@ async fn test_claim_nonce_rejects_live_and_recycles_expired() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// Concurrent claims of one nonce get exactly one success (the old
-/// find_one + insert_one let several through).
+/// Concurrent claims of one nonce get exactly one success.
 #[tokio::test]
 async fn test_concurrent_claims_have_one_winner() {
     use citadel::db::{NonceClaim, claim_nonce};
@@ -186,8 +185,7 @@ async fn test_concurrent_claims_have_one_winner() {
 }
 
 /// The metadata poll finds the inbox by its `ObjectId` and reports its
-/// status. (The old query used the id as a string, which never matched a
-/// stored `_id`, so every publish was cancelled.)
+/// status.
 #[tokio::test]
 async fn test_metadata_poll_finds_inbox_by_object_id() {
     use citadel::jobs::metadata_poll::{PollObservation, observe};
@@ -200,13 +198,17 @@ async fn test_metadata_poll_finds_inbox_by_object_id() {
     // Private collection so parallel tests cannot interfere.
     let coll = client
         .database(&config.mongodb_database)
-        .collection::<common::InboxDB>(&format!("b4_poll_{}", ObjectId::new()));
+        .collection::<common::InboxDB>(&format!("metadata_poll_{}", ObjectId::new()));
 
-    let inbox = common::test_utils::create_test_inbox_with_status("b4", 1, InboxStatus::Publishing);
+    let inbox = common::test_utils::create_test_inbox_with_status(
+        "metadata-poll",
+        1,
+        InboxStatus::Publishing,
+    );
     let id = inbox.id.unwrap();
     coll.insert_one(&inbox).await.expect("insert inbox");
 
-    // The query that used to be issued: `_id` as a string never matches.
+    // `_id` as a string never matches.
     let by_string = coll
         .find_one(doc! { "_id": id.to_hex() })
         .await

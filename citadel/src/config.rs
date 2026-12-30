@@ -7,7 +7,7 @@ use thiserror::Error;
 #[derive(Debug, Clone)]
 pub struct InboxConfig {
     /// Roots that symlinks pointing outside an inbox may resolve into
-    /// (architecture decision 27). Empty: every external symlink is refused.
+    /// (DESIGN_GOALS DD-22). Empty: every external symlink is refused.
     /// With the Kubernetes executor these are the link-source mount paths of
     /// `CITADEL_KUBE_JOB_VOLUMES_FILE`; otherwise
     /// `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated).
@@ -23,7 +23,7 @@ pub struct InboxConfig {
     pub pre_transfer_integrity_scan: bool,
     /// Most bytes one publish may write into the warehouse
     /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`). Required in production mode;
-    /// `None` (unlimited) only in testing mode. Architecture decision 26.
+    /// `None` (unlimited) only in testing mode. DESIGN_GOALS DD-21.
     pub max_total_bytes: Option<u64>,
     /// Headroom over an inbox's declared size, in percent
     /// (`CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, default 10).
@@ -225,7 +225,7 @@ pub struct CitadelConfig {
     pub mongodb_inbox_collection: String,
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
-    // `common::AuthConfig::from_env_prefixed("CITADEL")` (decision D10), which
+    // `common::AuthConfig::from_env_prefixed("CITADEL")` (DD-28), which
     // reads `CITADEL_KEYCLOAK_*`, `CITADEL_ALLOWED_ALGORITHMS`, etc.
 
     // Job execution
@@ -234,12 +234,12 @@ pub struct CitadelConfig {
     pub kube_namespace: String,
     /// Job pod volumes (`CITADEL_KUBE_JOB_VOLUMES_FILE`): the inbox and
     /// warehouse volumes and the read-only link sources. Required with the
-    /// Kubernetes executor. Architecture decision 27.
+    /// Kubernetes executor. DESIGN_GOALS DD-22.
     pub kube_job_volumes: Option<crate::jobs::executor::job_volumes::JobVolumes>,
     /// Base URL job pods use to reach Citadel's job routes, e.g.
     /// `http://citadel.data-warehouse.svc.cluster.local:8081`
     /// (`CITADEL_KUBE_CALLBACK_BASE_URL`). Required with the Kubernetes
-    /// executor; it replaced a hard-coded `citadel.citadel.svc` host.
+    /// executor.
     pub kube_callback_base_url: Option<String>,
     pub job_image: String,
     pub job_binary: String,
@@ -256,7 +256,7 @@ pub struct CitadelConfig {
     pub job_callback_secret_file: PathBuf,
 
     // Warehouse protection
-    /// Where publishes land, by destination name (architecture decision 28):
+    /// Where publishes land, by destination name (DESIGN_GOALS DD-23):
     /// the job volumes file's `destinations` with Kubernetes, else
     /// `CITADEL_DESTINATIONS` (`name=/path,...`; default
     /// `warehouse=./data/protected`). Must match Barbican's names.
@@ -293,8 +293,8 @@ pub struct CitadelConfig {
     pub barbican_api_timeout_secs: u64,
     /// Consecutive failed Barbican calls (each after its retries) that open
     /// the circuit breaker (`CITADEL_BARBICAN_BREAKER_THRESHOLD`, default 5).
-    /// It used to be `barbican_api_retry_max`, so lowering retries for the
-    /// timeout budget also made the breaker trip after 2 failures.
+    /// Independent of `barbican_api_retry_max`, so that lowering retries does
+    /// not make the breaker trip sooner.
     pub barbican_breaker_threshold: u32,
     /// Request timeout for Citadel's HTTP routes
     /// (`CITADEL_REQUEST_TIMEOUT_SECS`, default 25). Must exceed the worst
@@ -364,7 +364,7 @@ impl Default for CitadelConfig {
             // Barbican call, (2 + 1) x 5 s + 1 s + 2 s backoff ~= 18 s, stays
             // well inside Barbican's 30 s trigger timeout
             // (BARBICAN_CITADEL_API_TIMEOUT_SECS): Barbican waits for
-            // Citadel's start sequence on publish/delete (D-B1.2).
+            // Citadel's start sequence on publish/delete (DD-5).
             barbican_api_retry_max: 2,
             barbican_api_retry_backoff_ms: 1000,
             barbican_api_timeout_secs: 5,
@@ -462,14 +462,14 @@ impl CitadelConfig {
             })?;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_PARALLELISM") {
-            // Zero is rejected here as in `citadel-job`; it used to pass
-            // Citadel and then fail every job at startup.
+            // Zero is rejected here as in `citadel-job`, which would
+            // otherwise fail every job at startup.
             config.transfer_parallelism =
                 parse_positive_secs("CITADEL_TRANSFER_PARALLELISM", &val)? as usize;
         }
         if let Ok(val) = std::env::var("CITADEL_TRANSFER_CHUNK_SIZE_MB") {
-            // Zero is rejected here as in `citadel-job`; it used to pass
-            // Citadel and then fail every job at startup.
+            // Zero is rejected here as in `citadel-job`, which would
+            // otherwise fail every job at startup.
             config.transfer_chunk_size_mb =
                 parse_positive_secs("CITADEL_TRANSFER_CHUNK_SIZE_MB", &val)? as usize;
         }
@@ -492,7 +492,7 @@ impl CitadelConfig {
         if let Ok(val) = std::env::var("CITADEL_BARBICAN_API_URL") {
             config.barbican_api_url = val;
         }
-        // A typo used to surface only as failed Barbican calls.
+        // Catch typos at startup, not as failed Barbican calls.
         if !common::config::is_http_url(&config.barbican_api_url) {
             return Err(ConfigError::InvalidValue(
                 "CITADEL_BARBICAN_API_URL".to_string(),
@@ -534,8 +534,8 @@ impl CitadelConfig {
                 parse_positive_secs("CITADEL_JOB_CANCEL_GRACE_SECS", &val)?;
         }
         if let Ok(val) = std::env::var("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS") {
-            // Zero is rejected here as in `citadel-job`; it used to pass
-            // Citadel and then fail every job at startup.
+            // Zero is rejected here as in `citadel-job`, which would
+            // otherwise fail every job at startup.
             config.progress_update_interval_secs =
                 parse_positive_secs("CITADEL_PROGRESS_UPDATE_INTERVAL_SECS", &val)?;
         }
@@ -738,8 +738,8 @@ impl CitadelConfig {
     }
 
     /// `request_timeout_secs` must exceed `barbican_call_budget_secs`: the
-    /// trigger routes wait for Barbican, and the old fixed 10 s cut them off
-    /// while the operation still started.
+    /// trigger routes wait for Barbican, and a shorter timeout would cut
+    /// them off while the operation still starts.
     pub fn validate_request_timeout(&self) -> Result<(), ConfigError> {
         let budget = self.barbican_call_budget_secs();
         if self.request_timeout_secs <= budget {
@@ -859,7 +859,7 @@ impl CitadelConfig {
             |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
         let reserved: Vec<(String, PathBuf)> = [
             // Destinations are not reserved: an operator may list one as a
-            // link source (decision 28); in-progress entries are refused by
+            // link source (DD-23); in-progress entries are refused by
             // the transfer's `.citadel-` rule.
             (
                 "CITADEL_INBOX_BASE_PATH".to_string(),
@@ -1076,7 +1076,7 @@ pub(crate) fn parse_inbox_collection(val: &str) -> Result<String, ConfigError> {
 }
 
 /// Parse `CITADEL_JOB_EXECUTOR`: `kubernetes` or `mock` (any case). Anything
-/// else used to mean Kubernetes silently.
+/// else is an error.
 pub(crate) fn parse_job_executor(val: &str) -> Result<JobExecutorType, ConfigError> {
     match val.trim().to_ascii_lowercase().as_str() {
         "kubernetes" => Ok(JobExecutorType::Kubernetes),

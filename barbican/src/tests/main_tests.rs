@@ -30,8 +30,9 @@ async fn test_health_endpoint() {
 }
 
 /// Barbican's 12 internal `*/{start,progress,complete,failure}` transition
-/// routes require a valid JWT with the `citadel` role or `admin`. An unauthenticated request must get a 401 with a JSON error body
-/// (D7), not a bare status code and certainly not 200.
+/// routes require a valid JWT with the `citadel` role or `admin`.
+/// An unauthenticated request must get a 401 with a JSON error body,
+/// not a bare status code and certainly not 200.
 #[tokio::test]
 async fn test_internal_action_route_requires_bearer_token() {
     let mock_store = Arc::new(create_test_store());
@@ -63,7 +64,7 @@ async fn test_internal_action_route_requires_bearer_token() {
         "internal route must reject unauthenticated calls"
     );
 
-    // D7: the rejection body is JSON {error, message}, not an empty shell.
+    // The rejection body is JSON {error, message}, not an empty shell.
     let body = response.text();
     let json: serde_json::Value = serde_json::from_str(&body)
         .unwrap_or_else(|_| panic!("expected JSON error body, got: {body}"));
@@ -225,8 +226,7 @@ async fn denied_by_role(
 }
 
 /// Roles are set per route: `read` may only read; `write` and `admin` may
-/// also create, publish and delete. (A `read` user used to pass the gate
-/// on every user route, and no handler checked for `write`.)
+/// also create, publish and delete.
 #[tokio::test]
 async fn test_user_api_roles_per_route() {
     let (server, kc) = signed_token_server().await;

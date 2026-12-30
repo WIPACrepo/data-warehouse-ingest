@@ -1,4 +1,4 @@
-//! Barbican metrics unit tests (P4.3, decision D4(iv)).
+//! Barbican metrics unit tests.
 //!
 //! Covers the two Barbican-owned instruments:
 //! - `barbican_inboxes_total{status}` — the gauge refresh against a mock

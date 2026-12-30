@@ -39,8 +39,8 @@ impl JobExecutor for AcceptingExecutor {
     }
 }
 
-/// A `failed` inbox with no `inbox_path` (its create failed) used to get
-/// 422 forever. Now the delete starts: Barbican `delete/start`, and a delete
+/// A `failed` inbox with no `inbox_path` (its create failed) can
+/// be deleted: Barbican `delete/start`, and a delete
 /// job for that inbox is submitted (it removes `{inbox_base}/{id}`, or
 /// finds it already gone).
 #[tokio::test]

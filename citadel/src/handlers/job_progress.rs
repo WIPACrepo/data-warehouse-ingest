@@ -1,11 +1,11 @@
 //! Job progress reporting handler
 //!
 //! `citadel-job` reports transfer progress to Citadel (the single trust edge
-//! for coordination, D9) via `POST /api/v1/job/progress`. This endpoint is
+//! for coordination) via `POST /api/v1/job/progress`. This endpoint is
 //! authenticated like the job callback: an admin JWT, or the job's signature +
-//! timestamp + nonce (see `middleware::job_auth`). Citadel then forwards the counts to Barbican's
-//! `publish/progress` / `delete/progress` action endpoints so the inbox's
-//! `progress` field stays live during long transfers.
+//! timestamp + nonce (see `middleware::job_auth`). Citadel then forwards the
+//! counts to Barbican's `publish/progress` / `delete/progress` action endpoints
+//! so the inbox's `progress` field stays live during long transfers.
 //!
 //! Progress reporting is **best-effort**: failures are logged (and, for
 //! Barbican, metered by the client) but never fail the callback or the
@@ -15,7 +15,7 @@
 //! (`stop`, `stop_reason`): Citadel re-reads the inbox and asks the job to
 //! stop when it is confirmed to be no longer `publishing`
 //! ([`crate::jobs::metadata_poll`]). Job pods therefore need no MongoDB
-//! access (architecture decision 13). The decision does not depend on whether
+//! access (DESIGN_GOALS DD-13). The decision does not depend on whether
 //! forwarding to Barbican worked.
 
 use axum::{Extension, Json, extract::State, http::StatusCode};
@@ -220,9 +220,9 @@ async fn publish_decision(
     }
 }
 
-/// Store the latest progress on the job (`JobDB.progress` was never
-/// written, although `GET /api/v1/job/{id}` shows it, and the poller's recovery of
-/// a missed successful callback reads its counts).
+/// Store the latest progress on the job (`JobDB.progress`):
+/// `GET /api/v1/job/{id}` shows it, and the poller's recovery of a missed
+/// successful callback reads its counts.
 ///
 /// Only while the job is still in progress (`queued|running|cancelling`), so
 /// a late report cannot change a finished job. It sets only `progress`, which

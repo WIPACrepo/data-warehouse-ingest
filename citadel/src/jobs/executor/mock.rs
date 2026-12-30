@@ -120,7 +120,7 @@ impl MockExecutor {
                 "CITADEL_PROGRESS_UPDATE_INTERVAL_SECS".to_string(),
                 self.config.progress_update_interval_secs.to_string(),
             ),
-            // No MongoDB settings (architecture decision 13), as in a pod.
+            // No MongoDB settings (DESIGN_GOALS DD-13), as in a pod.
         ];
 
         // Forward the protected base path and inbox security settings so the
@@ -312,8 +312,7 @@ impl JobExecutor for MockExecutor {
         if self.running_jobs.read().await.contains_key(job_id) {
             return Ok(ExecutorJobState::Running);
         }
-        // Unknown here (e.g. Citadel restarted): it used to read as `Running`
-        // forever.
+        // Unknown here (e.g. Citadel restarted).
         Ok(ExecutorJobState::NotFound)
     }
 }
@@ -344,7 +343,7 @@ mod tests {
         let config = CitadelConfig::default();
         let executor = MockExecutor::new(config);
 
-        // An unknown job is NotFound (it used to read as Running).
+        // An unknown job is NotFound.
         let result = executor.status("test-job-123").await;
         assert_eq!(result.unwrap(), ExecutorJobState::NotFound);
     }
@@ -439,8 +438,8 @@ mod tests {
         assert!(!env.contains_key("WAREHOUSE_PATH"));
     }
 
-    /// A publish job whose path is unusable (e.g. written before the field
-    /// existed) is refused at submit instead of writing somewhere arbitrary.
+    /// A publish job whose path is unusable is refused at submit instead of
+    /// writing somewhere arbitrary.
     #[test]
     fn test_build_job_env_rejects_unusable_warehouse_path() {
         let executor = MockExecutor::new(CitadelConfig::default());
@@ -464,8 +463,8 @@ mod tests {
         }
     }
 
-    /// Cancel really stops the process (SIGTERM), instead of only
-    /// marking the job cancelled while the transfer kept running.
+    /// Cancel really stops the process (SIGTERM), not only
+    /// its bookkeeping.
     #[cfg(unix)]
     #[tokio::test]
     async fn test_cancel_sends_sigterm_to_the_process() {

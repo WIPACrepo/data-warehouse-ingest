@@ -11,10 +11,11 @@ Welcome to the Barbican crate documentation. This directory contains comprehensi
 | [Architecture](architecture.md) | System overview, component diagram, and module structure |
 | [API Reference](api-reference.md) | Complete endpoint documentation with request/response examples |
 | [State Machine](state-machine.md) | Inbox lifecycle, states, and transition rules |
-| [Authentication](authentication.md) | JWT validation, roles, and authorization |
+| [Authentication](authentication.md) | Roles per route, inbox ownership, service accounts |
 | [Citadel Integration](citadel-integration.md) | Backend service coordination and triggers |
 | [Configuration](configuration.md) | Environment variables and settings |
-| [Development Guide](development.md) | Building, testing, and extending Barbican |
+| [Development Guide](development.md) | Running, testing, and extending Barbican |
+| [Common docs](../../../common/src/docs/README.md) | Shared with Citadel: tokens, data model, wire types, integration contract, tooling |
 
 ---
 
@@ -75,18 +76,18 @@ See [Architecture](architecture.md) for detailed component breakdown.
 barbican/src/
 ├── main.rs              # Application entry point
 ├── lib.rs               # Library exports, AppState, create_app, serve
-├── config.rs            # Service env config (auth is common::AuthConfig::from_env_prefixed("BARBICAN"), D10)
-├── db.rs                # ensure_inbox_indexes (unique warehouse_path, P1.5)
-├── metrics.rs           # BarbicanMetrics: inboxes_total gauge + api_requests_total counter (P4.3)
+├── config.rs            # Service env config (auth is common::AuthConfig::from_env_prefixed("BARBICAN"))
+├── db.rs                # ensure_inbox_indexes (unique warehouse_path)
+├── metrics.rs           # BarbicanMetrics: inboxes_total gauge + api_requests_total counter
 ├── clients/
-│   └── citadel.rs       # CitadelClient: triggers on Citadel /create|publish|delete (D9); refreshing Bearer service token
+│   └── citadel.rs       # CitadelClient: triggers on Citadel /create|publish|delete; refreshing Bearer service token
 ├── handlers/
 │   ├── create_inbox.rs  # POST /api/v1/inbox (202 envelope)
 │   ├── get_inbox.rs     # GET /api/v1/inbox/{id}
 │   ├── list_inboxes.rs  # GET /api/v1/inbox (pagination envelope, offset)
 │   ├── delete_inbox.rs  # DELETE /api/v1/inbox/{id} (waits for Citadel; 202 + job_id)
 │   ├── publish_inbox.rs # POST /api/v1/inbox/{id}/publish (waits for Citadel; 202 + job_id)
-│   ├── trigger.rs       # Synchronous publish/delete trigger, detached (D-B1.2/D-B1.3)
+│   ├── trigger.rs       # Synchronous publish/delete trigger, detached
 │   ├── health.rs        # GET /health
 │   ├── ready.rs         # GET /ready (MongoDB ping; 200 ready / 503 not_ready)
 │   └── transition/      # Internal action endpoints (called only by Citadel)
@@ -121,9 +122,9 @@ See [API Reference](api-reference.md) for detailed endpoint documentation.
 
 1. Client sends `POST /api/v1/inbox/{id}/publish`
 2. Barbican validates inbox is in `Ready` state
-3. Barbican transitions status to `Publishing`
-4. Barbican triggers Citadel publish operation
-5. Citadel transfers files and reports progress
+3. Barbican triggers Citadel's publish operation and waits for its answer
+4. Citadel calls Barbican's `/publish/start`; the status becomes `Publishing`
+5. Citadel's job transfers the files and reports progress
 6. Citadel calls `/publish/complete` when finished
 7. Inbox status transitions to `Published`
 

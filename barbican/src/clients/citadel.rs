@@ -2,7 +2,7 @@ use reqwest::Client;
 use serde::{Serialize, de::DeserializeOwned};
 
 use common::AppError;
-// Wire types shared with Citadel (D-B1.5): a shape mismatch is a compile
+// Wire types shared with Citadel (DD-8): a shape mismatch is a compile
 // error, not a runtime parse failure.
 use common::api::{CreateInboxRequest, CreateStartedResponse, ErrorBody, JobStartedResponse};
 use std::sync::Arc;
@@ -34,9 +34,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 impl CitadelClient {
     /// Create a new Citadel client from configuration.
     ///
-    /// The token provider refreshes the service token before it expires (the
-    /// old implementation read a token file once at startup, so calls failed
-    /// with 401 as soon as that token expired).
+    /// The token provider refreshes the service token before it expires.
     pub fn new(
         config: &Config,
         token_provider: Option<Arc<ServiceTokenProvider>>,
@@ -271,7 +269,7 @@ pub enum CitadelError {
 
 impl CitadelError {
     /// Map a trigger failure to the error Barbican returns to its own caller
-    /// (D-B1.2): Citadel's refusals keep their meaning; infrastructure
+    /// (DD-5): Citadel's refusals keep their meaning; infrastructure
     /// problems become 502/503.
     ///
     /// | Citadel result | `AppError` | status |
