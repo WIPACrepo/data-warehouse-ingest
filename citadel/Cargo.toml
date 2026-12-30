@@ -17,14 +17,17 @@ path = "src/mkinbox_main.rs"
 async-trait = { workspace = true }
 bson = { workspace = true }
 chrono = { workspace = true }
-common = { workspace = true }
+common = { workspace = true, features = ["auth"] }
 hex = { workspace = true }
+hmac = { workspace = true }
 k8s-openapi = { workspace = true }
 kube = { workspace = true }
 mongodb = { workspace = true }
 nix = { workspace = true }
+notify = { workspace = true }
 prometheus = { workspace = true }
 rand = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -34,10 +37,12 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+mockall = { workspace = true }
 # Same pattern as Barbican: tests use common::test_utils (signed test JWTs,
 # mock Keycloak). Cargo unifies features for test builds only, so the
 # production graph keeps `auth` alone.
 common = { workspace = true, features = ["test-utils"] }
+axum = { workspace = true }
 tempfile = { workspace = true }
 
 [features]
