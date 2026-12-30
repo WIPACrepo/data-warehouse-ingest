@@ -17,7 +17,7 @@ async fn server() -> (TestServer, TestKeycloak) {
     let kc = start_test_keycloak("test").await;
     let auth_state = common::build_auth_state(&kc.auth_config("citadel"), "citadel");
     let app = crate::create_app(test_app_state(auth_state).await);
-    (TestServer::new(app).unwrap(), kc)
+    (TestServer::new(app), kc)
 }
 
 fn callback_body(with_replay_fields: bool) -> Value {
@@ -250,7 +250,7 @@ async fn server_without_secret() -> (TestServer, TestKeycloak) {
     let auth_state = common::build_auth_state(&kc.auth_config("citadel"), "citadel");
     let state = test_app_state(auth_state).await;
     *state.callback_secret.write().await = None;
-    (TestServer::new(crate::create_app(state)).unwrap(), kc)
+    (TestServer::new(crate::create_app(state)), kc)
 }
 
 /// With no secret loaded, the signed path is closed (503), whatever the

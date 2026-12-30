@@ -22,7 +22,7 @@ async fn test_health_endpoint() {
 
     let router = create_app(state);
 
-    let server = axum_test::TestServer::new(router).unwrap();
+    let server = axum_test::TestServer::new(router);
 
     // Health endpoint should be accessible without auth
     let response = server.get("/health").await;
@@ -51,7 +51,7 @@ async fn test_internal_action_route_requires_bearer_token() {
     });
 
     let router = create_app(state);
-    let server = axum_test::TestServer::new(router).unwrap();
+    let server = axum_test::TestServer::new(router);
 
     // No Authorization header → 401, not 200/403-without-body.
     let response = server
@@ -95,7 +95,7 @@ async fn test_internal_action_route_rejects_invalid_bearer_token() {
     });
 
     let router = create_app(state);
-    let server = axum_test::TestServer::new(router).unwrap();
+    let server = axum_test::TestServer::new(router);
 
     let response = server
         .post("/api/v1/inbox/000000000000000000000000/publish/start")
@@ -126,7 +126,7 @@ async fn signed_token_server() -> (axum_test::TestServer, common::test_utils::Te
         auth_state: common::build_auth_state(&kc.auth_config("barbican"), "barbican"),
         metrics: Arc::new(crate::metrics::BarbicanMetrics::new().unwrap()),
     });
-    (axum_test::TestServer::new(create_app(state)).unwrap(), kc)
+    (axum_test::TestServer::new(create_app(state)), kc)
 }
 
 /// POST an internal route with no body. When auth passes, the JSON extractor
@@ -281,7 +281,7 @@ async fn test_request_metrics_labels_are_bounded() {
         auth_state: crate::test_utils::test_auth_state(),
         metrics: metrics.clone(),
     });
-    let server = axum_test::TestServer::new(create_app(state)).unwrap();
+    let server = axum_test::TestServer::new(create_app(state));
 
     for i in 0..20 {
         server.get(&format!("/probe-{i}")).await;
