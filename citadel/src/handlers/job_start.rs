@@ -4,7 +4,7 @@
 //! their own handlers, then call `start_job`, which:
 //!
 //! 1. inserts the `JobDB` row,
-//! 2. enforces the per-type queue limit (D8) → `429`,
+//! 2. enforces the per-type queue limit → `429`,
 //! 3. calls Barbican `*/start` (`Ready → Publishing`, `Ready|Failed →
 //!    Deleting`; Citadel owns this edge, D-B1.1),
 //! 4. submits the job to the executor,
@@ -119,8 +119,8 @@ pub(crate) fn is_definite_rejection(e: &AppError) -> bool {
 ///    executor id is filled in, and only if still unset, which cannot undo
 ///    anyone's write.
 ///
-/// This replaced a whole-document `replace_one` keyed by `job_id` alone,
-/// which could put a `completed` job back to `running` and drop its result.
+/// An unguarded write could put a `completed` job back to `running` and drop
+/// its result.
 pub async fn record_running(
     jobs_coll: &mongodb::Collection<JobDB>,
     job: &JobDB,
@@ -257,7 +257,7 @@ async fn start_job_inner(
         AppError::DatabaseError(format!("Failed to create job: {}", e))
     })?;
 
-    // 2. Queue limit, BEFORE any state change or submission (D8). The count
+    // 2. Queue limit, BEFORE any state change or submission. The count
     // includes the row just inserted.
     let limit = op.queue_limit(&state);
     let in_flight = match count_in_flight_jobs(&state, op.type_tag()).await {

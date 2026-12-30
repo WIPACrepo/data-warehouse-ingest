@@ -118,7 +118,7 @@ pub async fn create_inbox(
     let inserted_id = result.inserted_id.as_object_id();
 
     // Trigger Citadel create operation (fire-and-forget). On failure, apply
-    // the in-Barbican fallback (D2) so the inbox never stays `Active`/stuck.
+    // the in-Barbican fallback so the inbox never stays `Active`/stuck.
     if let Some(ref citadel) = state.citadel_client {
         let warehouse_path = inbox.warehouse_path.clone();
         let destination = inbox.destination.clone();

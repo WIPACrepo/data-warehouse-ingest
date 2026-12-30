@@ -13,7 +13,7 @@
 //!
 //! Services may add their own roles for their own route groups (Barbican's
 //! internal routes accept only `citadel`). The names are fixed on purpose:
-//! a configurable list cannot express "read vs write", and used to let a
+//! a configurable list cannot express "read vs write", so it would let a
 //! `read` user through to the write routes.
 
 /// Role for read routes.

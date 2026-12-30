@@ -84,8 +84,7 @@ impl JobDB {
 ///
 /// Dates are stored as **BSON dates**, not the RFC 3339 strings plain serde
 /// produces: MongoDB's TTL index on `expires_at` ignores non-date values, so
-/// with strings no nonce was ever removed. `nonce` has
-/// a unique index (`db::NONCE_UNIQUE_INDEX`).
+/// strings would never be removed. `nonce` has a unique index (`db::NONCE_UNIQUE_INDEX`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackNonceDB {
     #[serde(rename = "_id", skip_serializing_if = "Option::is_none")]

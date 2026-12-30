@@ -70,7 +70,7 @@ fn job_started_response() {
     );
 }
 
-/// A Citadel that predates `message` must still parse (regression test).
+/// `message` is optional: a response without it must still parse.
 #[test]
 fn job_started_response_without_message() {
     let decoded: JobStartedResponse = serde_json::from_value(json!({
@@ -80,10 +80,10 @@ fn job_started_response_without_message() {
     assert_eq!(decoded.message, "");
 }
 
-/// The old Barbican-side shape (`{job_id, message}`) is NOT a valid response:
-/// this is the mismatch that once made every trigger look failed.
+/// `{job_id, message}` alone is NOT a valid response: the other fields are
+/// required, so a shape mismatch between the services is an error.
 #[test]
-fn job_started_response_rejects_old_stub_shape() {
+fn job_started_response_requires_all_other_fields() {
     let res: Result<JobStartedResponse, _> =
         serde_json::from_value(json!({"job_id": "j1", "message": "ok"}));
     assert!(res.is_err());

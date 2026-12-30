@@ -25,7 +25,7 @@ use citadel::{AppState, AuthConfig, build_auth_state};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // P1.2: Initialize logging via common
+    // Initialize logging via common
     common::logging_setup(env!("CARGO_CRATE_NAME"));
     common::config::log_run_mode("Citadel");
 
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Prometheus port: {}", config.prometheus_port);
     info!("Job executor: {:?}", config.job_executor);
 
-    // P1.1: Set up database connection via common with shutdown support
+    // Set up database connection via common with shutdown support
     let db_client =
         common::db_setup_with_shutdown(&config.mongodb_uri, &config.mongodb_database, move || {
             shutdown_clone.clone()
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         e
     })?);
 
-    // Set up Barbican client (wired with metrics for P4.4 metering)
+    // Set up Barbican client (with metrics)
     // Service token for Barbican's internal routes (client-credentials grant,
     // secret from CITADEL_BARBICAN_CLIENT_SECRET). None = no Authorization.
     let barbican_token_source =
@@ -165,7 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Build router (route layout and auth per route group: citadel::create_app)
     let app = citadel::create_app(app_state.clone());
 
-    // P1.6: Apply common logging layer (TraceLayer + TimeoutLayer)
+    // Apply common logging layer (TraceLayer + TimeoutLayer)
     let app = common::router_logging_layer(
         app,
         std::time::Duration::from_secs(config.request_timeout_secs),
@@ -228,7 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     });
 
-    // P1.3: Use the shared shutdown signal (created early for Ctrl+C during startup)
+    // Use the shared shutdown signal (created early for Ctrl+C during startup)
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_shared)
         .await

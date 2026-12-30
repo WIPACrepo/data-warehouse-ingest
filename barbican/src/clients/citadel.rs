@@ -34,9 +34,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 impl CitadelClient {
     /// Create a new Citadel client from configuration.
     ///
-    /// The token provider refreshes the service token before it expires (the
-    /// old implementation read a token file once at startup, so calls failed
-    /// with 401 as soon as that token expired).
+    /// The token provider refreshes the service token before it expires.
     pub fn new(
         config: &Config,
         token_provider: Option<Arc<ServiceTokenProvider>>,

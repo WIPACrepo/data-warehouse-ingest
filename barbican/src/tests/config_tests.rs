@@ -82,8 +82,7 @@ fn test_default_ignores_environment() {
     assert_eq!(d.mongodb_database, "data_warehouse");
 }
 
-/// The Citadel URL must parse; a typo used to surface only as failed
-/// Citadel calls.
+/// The Citadel URL must parse, so a typo fails at startup.
 #[test]
 fn test_citadel_api_url_must_be_http_url() {
     for bad in ["citadel:8081", "ftp://citadel", ""] {

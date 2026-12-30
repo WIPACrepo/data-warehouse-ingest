@@ -28,8 +28,8 @@ fn test_status_change_cancels() {
     }
 }
 
-/// Not found used to cancel every publish. It now warns and continues,
-/// and the warning names the settings to check.
+/// Not found does not cancel the publish: it warns and continues, and the
+/// warning names the settings to check.
 #[test]
 fn test_not_found_warns_and_continues() {
     match decide(PollObservation::NotFound) {

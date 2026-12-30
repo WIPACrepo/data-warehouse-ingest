@@ -80,8 +80,8 @@ async fn test_list_jobs_rejects_bad_parameters() {
         Arc::new(RecordingTransitioner::default()),
         Arc::new(MockExecutor::new(config.clone())),
     );
-    // Each of these used to match nothing, or the whole collection
-    // (limit 0 means "no limit" to MongoDB; a bad inbox_id was ignored).
+    // Each of these would otherwise match nothing, or the whole collection
+    // (limit 0 means "no limit" to MongoDB).
     for bad in [
         serde_json::json!({ "status": "timedout" }),
         serde_json::json!({ "limit": 0 }),
@@ -192,7 +192,7 @@ async fn test_progress_response_carries_bail_out() {
     client.database(&config.mongodb_database).drop().await.ok();
 }
 
-/// Progress is stored on a running job (it was never written), and a late
+/// Progress is stored on a running job, and a late
 /// report does not change a finished job.
 #[tokio::test]
 async fn test_progress_is_stored_while_running_only() {

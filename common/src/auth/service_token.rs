@@ -227,8 +227,8 @@ impl ServiceTokenProvider {
     ///   the next call tries again.
     /// - No token, or expired: callers wait for a single shared fetch.
     ///
-    /// The lock used to be held across the HTTP request, so while Keycloak
-    /// was slow every call waited, although the cached token was still valid.
+    /// The cache lock is not held across the HTTP request, so a slow Keycloak
+    /// does not make calls wait while the cached token is still valid.
     pub async fn bearer(&self) -> Result<String, AuthError> {
         let now = Instant::now();
         let still_valid = {

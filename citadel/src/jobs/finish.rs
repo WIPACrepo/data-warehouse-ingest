@@ -3,7 +3,7 @@
 //! The callback, the poller's missed-callback settling, and the cancel
 //! finaliser all end a job through [`finish_job`]:
 //!
-//! 1. version-checked terminal write (a concurrent writer wins, P2.3);
+//! 1. version-checked terminal write (a concurrent writer wins);
 //! 2. metrics;
 //! 3. catalog → LTA notification for a completed publish;
 //! 4. the Barbican transition (`*_complete` / `*_failure`), after which the
@@ -363,9 +363,9 @@ async fn dir_missing_or_empty(path: &std::path::Path) -> bool {
 
 /// Push an error onto a job's `errors` array (used for notification failures).
 ///
-/// Deliberately **not** version-checked: it only
-/// appends to `errors`, which cannot undo another writer's change, and no
-/// job write replaces the whole document any more, so nothing erases the
+/// Deliberately **not** version-checked: it only appends to `errors`, which
+/// cannot undo another writer's change, and no job write replaces the whole
+/// document, so nothing erases the
 /// entry. Bumping `version` here would only make concurrent versioned
 /// writers fail for no reason.
 pub(crate) async fn push_job_error(app_state: &AppState, job_id: &str, code: &str, message: &str) {

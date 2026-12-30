@@ -42,7 +42,7 @@
 //! report); the main run reads the report first and fails the job with its
 //! code if the take-over failed.
 //!
-//! # Progress and bail-out (P4.1)
+//! # Progress and bail-out
 //!
 //! While a publish transfer runs, every
 //! `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` (first one interval after the
@@ -179,8 +179,7 @@ impl JobConfig {
     /// Parse the job configuration from `lookup` (testable without touching
     /// the process environment). Numeric settings must be positive integers;
     /// a malformed or zero value is a `ConfigError` naming the variable
-    /// (previously it silently fell back to the default, misconfiguring the
-    /// transfer; a zero interval would also panic `tokio::time::interval`).
+    /// (a zero interval would panic `tokio::time::interval`).
     pub fn from_lookup<F>(lookup: F) -> Result<Self>
     where
         F: Fn(&str) -> Option<String>,
@@ -297,7 +296,7 @@ mod tests {
         }
     }
 
-    /// Regression: the callback timestamp must be the send time,
+    /// The callback timestamp must be the send time,
     /// not the job start time, or callbacks of jobs > 5 min are rejected.
     #[test]
     fn test_callback_request_uses_send_time_and_given_nonce() {
@@ -374,7 +373,7 @@ mod tests {
         assert!(err.to_string().contains("INBOX_PATH"), "{err}");
     }
 
-    /// S2: the bail-out decision comes from Citadel's progress response.
+    /// The bail-out decision comes from Citadel's progress response.
     /// Only an explicit `stop` stops; no answer or `stop: false` carries on.
     #[test]
     fn test_bail_out_reason() {
@@ -958,7 +957,7 @@ fn signed_post<T: Serialize>(
 }
 
 // ---------------------------------------------------------------------------
-// Progress reporting to Citadel (P4.1 / D9)
+// Progress reporting to Citadel
 // ---------------------------------------------------------------------------
 
 /// Progress report POSTed to Citadel's `POST /api/v1/job/progress`.
@@ -994,8 +993,7 @@ fn build_progress_request(
     }
 }
 
-/// Wait before progress attempt `attempt + 1`: 1 s, then 2 s (it was 2 s /
-/// 4 s, unlike the comment and the docs).
+/// Wait before progress attempt `attempt + 1`: 1 s, then 2 s.
 fn progress_retry_delay(attempt: u32) -> Duration {
     Duration::from_secs(2_u64.pow(attempt.saturating_sub(1)))
 }
@@ -1332,7 +1330,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
         Some(config.job_id.clone()),
     );
 
-    // Wire the ProgressTracker + progress reports / bail-out (D5/P4.1).
+    // Wire the ProgressTracker + progress reports / bail-out.
     let monitor = spawn_progress_monitor(config, stop);
 
     match citadel::storage::transfer::transfer_files_with_metrics(

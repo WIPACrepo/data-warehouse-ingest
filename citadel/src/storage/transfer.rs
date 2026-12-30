@@ -91,8 +91,7 @@ pub enum TransferError {
     ///
     /// `errors` holds every distinct error collected during the run (at
     /// least one); `audit_events` carries the security audit trail so
-    /// callers can forward it to the SIEM/audit sink even on failure
-    /// (plan §12).
+    /// callers can forward it to the SIEM/audit sink even on failure.
     #[error(
         "Transfer failed with {} error(s): {}",
         errors.len(),
@@ -340,7 +339,7 @@ impl TransferContext {
     }
 
     /// Create a transfer context whose cancellation is shared with an
-    /// external token (e.g. citadel-job's metadata bail-out poll, P4.1).
+    /// external token (e.g. citadel-job's metadata bail-out poll).
     pub fn with_external_token(max_errors: u32, cancel_token: CancellationToken) -> Self {
         Self {
             cancel_token,
@@ -692,8 +691,8 @@ pub(crate) async fn open_verified_source(source: &CopySource) -> Result<File> {
 /// Worker task: copy a single file and verify its checksum.
 ///
 /// Writes **directly to the final target** (truncate + write + flush) — there
-/// is deliberately no per-file temp name that two workers could collide on
-/// (D10). An incomplete transfer leaves a partial file at the final target,
+/// is deliberately no per-file temp name that two workers could collide on.
+/// An incomplete transfer leaves a partial file at the final target,
 /// which is an accepted risk: the run fails wholesale and either removes the
 /// temp transfer dir (atomic mode) or rolls back the manifest (non-atomic
 /// mode). On checksum mismatch the partial target file is removed before the
@@ -1043,7 +1042,7 @@ impl<'a> Collector<'a> {
                     continue;
                 }
 
-                // External symlink validation (multi-layer, plan §9):
+                // External symlink validation (multi-layer):
                 // 1. canonical path prefix — resolved target must stay under
                 //    the inbox root;
                 // 2. device comparison — the resolved target must live on
@@ -1542,8 +1541,7 @@ pub(crate) async fn cleanup_source(
 ) -> Vec<String> {
     // Runs after the commit: nothing here may fail the transfer, since the
     // data is already published. Problems are returned for the result
-    // instead (it used to return `Err` when the inbox path could not be
-    // resolved, failing a committed transfer).
+    // instead.
     let mut problems = Vec::new();
     let inbox_canonical = match fs::canonicalize(inbox_path).await {
         Ok(p) => p,
@@ -1585,7 +1583,7 @@ pub(crate) async fn cleanup_source(
 /// Build a [`TransferError::TransferFailed`] for failures that occur before
 /// the producer/consumer pipeline (integrity scan, disk space, ...),
 /// recording the matching audit event so the compliance trail is populated
-/// even when the transfer never started copying (plan §12).
+/// even when the transfer never started copying.
 fn early_transfer_failure(
     errors: Vec<TransferError>,
     event_type: SecurityEventType,
@@ -1641,7 +1639,7 @@ pub async fn transfer_files(
 /// Pass `Some(metrics)` (an `Arc<CitadelMetrics>` from the application state)
 /// to record transfer metrics; pass `None` to skip metrics recording.
 ///
-/// `progress` (an [`Option<Arc<ProgressTracker>>`]) is the D5 wiring: when
+/// `progress` (an [`Option<Arc<ProgressTracker>>`]) is optional: when
 /// provided, [`ProgressTracker::increment_files`] is called as each file
 /// completes so the job main loop can report progress to Citadel on an
 /// interval.
@@ -1695,13 +1693,12 @@ pub async fn transfer_files_with_metrics(
         return Ok(result);
     }
 
-    // Step 2 (removed): the inbox used to be locked with `chmod 555` here.
-    // The job now takes ownership of the whole inbox before it starts
-    // (`storage::ownership`), so the user can no longer change it at all.
+    // The inbox is not locked here: the job has already taken ownership of it
+    // (`storage::ownership`), so the user can no longer change it.
 
-    // Step 3: Resolve canonical inbox root and its filesystem identity.
+    // Step 2: Resolve canonical inbox root and its filesystem identity.
     //
-    // The external-symlink check is multi-layer (see plan §9):
+    // The external-symlink check is multi-layer:
     //   1. canonical path prefix — resolved target must stay under the
     //      inbox root;
     //   2. device comparison — the resolved target's `st_dev` must match
@@ -1720,7 +1717,7 @@ pub async fn transfer_files_with_metrics(
     // Where external symlinks may point (decision 27), for scan and copy.
     let external = ExternalPolicy::for_config(config).await;
 
-    // Step 4: Pre-transfer integrity scan (optional).
+    // Step 3: Pre-transfer integrity scan (optional).
     let (required_bytes, found_files) = if config.inbox.pre_transfer_integrity_scan {
         match pre_transfer_integrity_scan(&inbox_canonical, &config.inbox, &external, inbox_root_id)
             .await
@@ -1747,7 +1744,7 @@ pub async fn transfer_files_with_metrics(
         (0, 0)
     };
 
-    // Step 4b: Byte budget (architecture decision 26). The scan's total is a
+    // Step 3b: Byte budget (architecture decision 26). The scan's total is a
     // lower bound (a directory reached through several symlinks is counted
     // once but copied each time), so this is only the early check; the copy
     // loop enforces the budget on the bytes actually written.
@@ -1772,7 +1769,7 @@ pub async fn transfer_files_with_metrics(
         ));
     }
 
-    // Step 5: Disk space check with 10% buffer.
+    // Step 4: Disk space check with 10% buffer.
     if required_bytes > 0 {
         let required_with_buffer = (required_bytes as f64 * 1.10).ceil() as u64;
         let target_dir = warehouse_canonical
@@ -1804,7 +1801,7 @@ pub async fn transfer_files_with_metrics(
         }
     }
 
-    // Step 6: Determine target base (atomic temp dir or direct warehouse path).
+    // Step 5: Determine target base (atomic temp dir or direct warehouse path).
     let (target_base, mut temp_dir) = if config.inbox.atomic_transfer {
         let temp = temp_transfer_dir_name(&warehouse_canonical);
         fs::create_dir_all(&temp).await.map_err(|e| {
@@ -1818,7 +1815,7 @@ pub async fn transfer_files_with_metrics(
         (warehouse_canonical.clone(), None)
     };
 
-    // Step 7: Set up the producer-consumer pipeline.
+    // Step 6: Set up the producer-consumer pipeline.
     let channel_capacity = (parallelism * 2).max(1);
     let (sender, mut receiver) = mpsc::channel::<Result<(CopySource, PathBuf)>>(channel_capacity);
 
@@ -2057,7 +2054,7 @@ pub async fn transfer_files_with_metrics(
 
         // Surface the errors collected during the run. The wrapper carries
         // the full error list plus the audit trail so callers can report
-        // security events even when the transfer failed (plan §12).
+        // security events even when the transfer failed.
         if collected_errors.is_empty() {
             collected_errors.push(TransferError::FileTransferFailed(
                 "one or more files failed to transfer".to_string(),
@@ -2069,7 +2066,7 @@ pub async fn transfer_files_with_metrics(
         });
     }
 
-    // Step 8: Commit atomic transfer. The commit marker is written first,
+    // Step 7: Commit atomic transfer. The commit marker is written first,
     // so a rerun after an interruption between here and the end of step 9
     // can tell whether the rename happened. A failed commit removes
     // its temporary directory and marker.
@@ -2131,7 +2128,7 @@ pub async fn transfer_files_with_metrics(
 
     let total_bytes = counters.byte_count.load(Ordering::SeqCst);
 
-    // Step 9: Cleanup source files and directories. Never fails the
+    // Step 8: Cleanup source files and directories. Never fails the
     // transfer; an incomplete cleanup is reported in the result.
     let cleanup_problems = cleanup_source(inbox_path, &transferred).await;
     if !cleanup_problems.is_empty() {

@@ -9,20 +9,15 @@
 //!
 //! # Why Citadel and not the job
 //!
-//! The job pod used to run this poll itself, with Citadel's MongoDB URI
-//! (credentials included) in its plain pod environment. A compromised job
-//! pod could then write `jobs` and `callback_nonces` directly and bypass
-//! callback authentication. Job pods process
-//! untrusted content, so they now hold no database credential: Citadel's
-//! HTTP API is their only coordination channel (D9).
+//! Job pods process untrusted content, so they hold no database credential:
+//! with one, a compromised pod could write `jobs` and `callback_nonces`
+//! directly and bypass callback authentication. Citadel's HTTP API is their
+//! only coordination channel.
 //!
 //! # Why "not found" does not cancel
 //!
-//! The poll used to query `_id` with the inbox id as a **string**. Stored ids
-//! are `ObjectId`s, so the query never matched, and "not found" cancelled
-//! every publish within milliseconds. Now:
-//!
-//! - the id is an [`ObjectId`] (parsed once, when the job loads its config);
+//! - The inbox is looked up by [`ObjectId`] (stored ids are `ObjectId`s, so a
+//!   string would never match);
 //! - only a confirmed status other than `publishing` cancels;
 //! - not found and read errors log a warning and keep transferring.
 //!

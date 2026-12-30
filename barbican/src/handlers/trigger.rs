@@ -1,6 +1,6 @@
 //! Synchronous Citadel trigger for publish and delete (D-B1.2).
 //!
-//! Barbican no longer moves the inbox to `Publishing`/`Deleting` itself.
+//! Barbican does not move the inbox to `Publishing`/`Deleting` itself.
 //! Citadel does that by calling Barbican's `publish/start` / `delete/start`
 //! while it handles the trigger (D-B1.1). Barbican waits for Citadel's answer
 //! and returns it to the user:

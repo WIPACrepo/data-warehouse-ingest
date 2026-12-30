@@ -93,9 +93,8 @@ impl JobStatusPoller {
         Ok(jobs)
     }
 
-    /// Settle `running` jobs that finished without a callback. This used to mark every finished job `failed`, so a
-    /// successful publish whose callback was lost ended with Barbican
-    /// `publish_failure` for data that had been committed.
+    /// Settle `running` jobs that finished without a callback, from the
+    /// executor's state and, if it no longer knows the job, the storage.
     async fn settle_finished_jobs(&self, jobs_coll: &mongodb::Collection<JobDB>) -> Result<()> {
         let running = Self::find_jobs(
             jobs_coll,
@@ -195,7 +194,7 @@ impl JobStatusPoller {
             }
 
             // Update job status in MongoDB (version-conditional optimistic
-            // lock — P2.3). The filter uses the version read when the job was
+            // lock). The filter uses the version read when the job was
             // fetched plus `$inc version`, so a concurrent writer cannot
             // silently clobber this timeout.
             let update = doc! {
@@ -372,8 +371,8 @@ impl JobStatusPoller {
 
     /// Self-heal Barbican for finished jobs it has not accepted yet.
     ///
-    /// Reads only terminal jobs without `barbican_synced_at` (this used
-    /// to re-read every finished job on every tick). For each:
+    /// Reads only terminal jobs without `barbican_synced_at` (so
+    /// it does not re-read every finished job on every tick). For each:
     /// - inbox gone, or no longer `publishing`/`deleting` under this job →
     ///   nothing to heal: mark synced;
     /// - otherwise re-send the matching transition (same codes as the

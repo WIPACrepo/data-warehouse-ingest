@@ -35,10 +35,10 @@ pub const MAX_LIMIT: u64 = 1000;
 /// Check and normalise paging parameters.
 ///
 /// - `limit = 0` is rejected: MongoDB treats a limit of 0 as "no limit", so
-///   it used to bypass the [`MAX_LIMIT`] cap and return every inbox.
-/// - `limit > MAX_LIMIT` is clamped (as before).
-/// - `offset` must fit MongoDB's signed 64-bit `skip`; `offset + count`
-///   used to overflow for `offset = u64::MAX`.
+///   it would bypass the [`MAX_LIMIT`] cap and return every inbox.
+/// - `limit > MAX_LIMIT` is clamped.
+/// - `offset` must fit MongoDB's signed 64-bit `skip` (which also keeps
+///   `offset + count` from overflowing).
 pub(crate) fn page(limit: u64, offset: u64) -> Result<(u64, u64), AppError> {
     if limit == 0 {
         return Err(AppError::ValidationError(

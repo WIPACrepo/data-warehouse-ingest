@@ -26,8 +26,7 @@ pub(crate) fn stored_datetime(dt: &chrono::DateTime<chrono::Utc>) -> mongodb::bs
 /// cannot be stored.
 ///
 /// The counters are `u64` but BSON integers are signed 64-bit, so a counter
-/// above `i64::MAX` cannot be encoded. This used to `unwrap()` and panic the
-/// handler on such a request body.
+/// above `i64::MAX` cannot be encoded.
 pub(crate) fn progress_document(progress: &common::InboxProgress) -> Result<Document, AppError> {
     mongodb::bson::to_document(progress).map_err(|_| {
         AppError::ValidationError(format!(
@@ -117,14 +116,14 @@ pub(crate) fn check_start_replay(
 }
 
 /// Fallback applied when the fire-and-forget Citadel **create** trigger
-/// fails (D2).
+/// fails.
 ///
 /// Transitions an inbox stuck in `Active`/`Creating` to `Failed` with the
 /// given error code, so it never sits there indefinitely when Citadel is
 /// down. A benign `409` (the inbox already transitioned, e.g. a retry
 /// succeeded) is logged and swallowed.
 ///
-/// Publish and delete no longer use this: their trigger is synchronous
+/// Publish and delete do not use this: their trigger is synchronous
 /// (D-B1.2), Barbican never moves the inbox before Citadel does, and a failed
 /// trigger leaves the inbox in its original state.
 pub(crate) async fn apply_trigger_failure(

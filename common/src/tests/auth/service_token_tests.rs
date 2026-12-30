@@ -283,7 +283,7 @@ mod refresh_tests {
 
     /// Past the refresh point but before expiry, a slow Keycloak delays at
     /// most the one caller that refreshes; the others get the valid token at
-    /// once. (The lock used to be held across the request, so all waited.)
+    /// once.
     #[tokio::test]
     async fn test_slow_refresh_does_not_block_while_token_valid() {
         let ep = Endpoint::start(4).await; // refresh after 2 s, expires at 4 s

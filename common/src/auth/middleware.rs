@@ -42,7 +42,7 @@ impl AuthMiddlewareState {
 /// Authenticate and authorize a request against the configured JWT validator.
 ///
 /// Rejections return an [`AppError`], which serializes to a JSON body
-/// `{error, message}` (decision D7) instead of a bare status code:
+/// `{error, message}` instead of a bare status code:
 /// - missing/invalid `Authorization` header → `AppError::AuthError` (401,
 ///   code `auth_error`);
 /// - JWT validation failure → `AppError::AuthError` (401, redacted reason);
@@ -53,8 +53,6 @@ impl AuthMiddlewareState {
 /// Authorization is [`is_authorized`]: the service's `admin` role, or any of
 /// `required_roles` (set per route group, see [`crate::auth::roles`]). The
 /// check fails closed: an empty `required_roles` list admits `admin` only.
-/// (It used to disable the role gate entirely, which left Barbican's
-/// internal routes open to every token holder.)
 pub async fn auth_middleware(
     State(state): State<Arc<AuthMiddlewareState>>,
     mut request: Request,

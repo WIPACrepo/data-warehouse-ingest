@@ -73,7 +73,7 @@ pub async fn cancel_job(
 
     // 1. Record the request: `cancelling` is a waiting state, not a final
     //    one. Version-conditional so a concurrent callback or poller write
-    //    wins instead of being overwritten (P2.3).
+    //    wins instead of being overwritten.
     let now = chrono::Utc::now();
     let requested = jobs_coll
         .update_one(

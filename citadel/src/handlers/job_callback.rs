@@ -74,9 +74,9 @@ fn validate_timestamp(timestamp: DateTime<Utc>) -> bool {
 /// When a nonce may be reused: `timestamp + NONCE_TTL_SECS`, the moment its
 /// request's timestamp stops being accepted by `validate_timestamp`.
 ///
-/// It used to be "receipt + 300 s". A request stamped up to
-/// `TIMESTAMP_SKEW_SECS` in the future then stayed acceptable for up to 60 s
-/// after its nonce expired, so it could be replayed in that window.
+/// Not "receipt + 300 s": a request stamped up to `TIMESTAMP_SKEW_SECS` in the
+/// future would then stay acceptable for up to 60 s after its nonce expired,
+/// and could be replayed in that window.
 pub fn nonce_expiry(timestamp: DateTime<Utc>) -> DateTime<Utc> {
     timestamp + chrono::Duration::seconds(NONCE_TTL_SECS)
 }
@@ -346,7 +346,7 @@ pub async fn job_callback(
 
     // Version-checked write, metrics, notifications, Barbican (jobs::finish).
     // If the job changed since it was read, a newer callback or the poller
-    // already finished it: acknowledge without forwarding again (P1.1).
+    // already finished it: acknowledge without forwarding again.
     finish_job(&app_state, &job, outcome).await?;
 
     info!(
@@ -375,9 +375,9 @@ mod tests {
         // The last moment `ahead` is still accepted is just before
         // `ahead + NONCE_TTL_SECS`; the nonce lives until then.
         assert_eq!(expiry, ahead + chrono::Duration::seconds(NONCE_TTL_SECS));
-        // Under the old rule (receipt + 300 s) it expired 59 s too early.
-        let old_expiry = now + chrono::Duration::seconds(NONCE_TTL_SECS);
-        assert!(expiry > old_expiry);
+        // Counting from receipt instead would expire it 59 s too early.
+        let from_receipt = now + chrono::Duration::seconds(NONCE_TTL_SECS);
+        assert!(expiry > from_receipt);
     }
 
     /// Nonce dates serialize as BSON dates, which TTL indexes require.

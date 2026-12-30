@@ -102,8 +102,7 @@ pub struct JobExecutorInfo {
 /// `Succeeded` means the work was committed. `NotFound` means the executor
 /// has no record (Kubernetes removed the finished Job after its TTL, a
 /// cancel deleted it, or the mock executor restarted): the outcome must then
-/// come from other evidence. It used to be reported as `Completed` (K8s) or
-/// `Running` (mock).
+/// come from other evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutorJobState {
     Running,

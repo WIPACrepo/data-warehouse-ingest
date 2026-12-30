@@ -62,7 +62,7 @@ pub struct KubernetesExecutor {
 impl KubernetesExecutor {
     pub async fn new(config: CitadelConfig) -> Result<Self> {
         // Use the configured kubeconfig path when set, else the default
-        // in-cluster / kubeconfig resolution (P4.5).
+        // in-cluster / kubeconfig resolution.
         let client = if let Some(path) = &config.kube_config_path {
             let kubeconfig = kube::config::Kubeconfig::read_from(path).map_err(|e| {
                 AppError::KubernetesError(format!(
@@ -137,8 +137,7 @@ impl KubernetesExecutor {
                     AppError::KubernetesError(format!("{var} is not set; cannot mount job storage"))
                 })
         };
-        // Where job pods reach Citadel (was a hard-coded
-        // `citadel.citadel.svc` host). Required at startup too.
+        // Where job pods reach Citadel. Required at startup too.
         let callback_base = required(
             &config.kube_callback_base_url,
             "CITADEL_KUBE_CALLBACK_BASE_URL",
@@ -535,7 +534,7 @@ impl JobExecutor for KubernetesExecutor {
         match jobs_api.get(&job_name).await {
             Ok(k8s_job) => Ok(k8s_job_state(&k8s_job)),
             // Removed after `ttlSecondsAfterFinished`, or deleted by a cancel.
-            // The outcome is unknown here (it used to read as `Completed`).
+            // The outcome is unknown here.
             Err(kube::Error::Api(e)) if e.code == 404 => Ok(ExecutorJobState::NotFound),
             Err(e) => {
                 error!("Failed to get Kubernetes job status: {}", e);
@@ -706,10 +705,9 @@ fn pod_failure_policy() -> k8s_openapi::api::batch::v1::PodFailurePolicy {
     }
 }
 
-/// Delete options for a cancel: `Background`
-/// propagation deletes the Job's pods too, so the transfer receives SIGTERM
-/// and stops. With the default (`Orphan` for `batch/v1` Jobs created by
-/// older clients) the pod kept running after its Job was gone.
+/// Delete options for a cancel: `Background` propagation deletes the
+/// Job's pods too, so the transfer receives SIGTERM and stops. With the default (`Orphan` for `batch/v1` Jobs created by
+/// older clients) the pod would keep running after its Job is gone.
 fn cancel_delete_params() -> kube::api::DeleteParams {
     kube::api::DeleteParams::background()
 }
@@ -803,8 +801,8 @@ mod tests {
                     assert_eq!(sec.read_only_root_filesystem, Some(true));
                 }
 
-                // P4.1: the progress cadence is forwarded to citadel-job.
-                // S2: no MongoDB setting reaches the job pod (the bail-out
+                // The progress cadence is forwarded to citadel-job.
+                // No MongoDB setting reaches the job pod (the bail-out
                 // decision comes back in the progress response).
                 let env = containers[0]
                     .env
@@ -834,8 +832,7 @@ mod namespace_tests {
     use super::*;
     use mongodb::bson::oid::ObjectId;
 
-    /// P4.5: the configured CITADEL_KUBE_NAMESPACE flows into the K8s job
-    /// spec instead of the hardcoded default.
+    /// The configured CITADEL_KUBE_NAMESPACE flows into the K8s job spec.
     #[test]
     fn test_configured_namespace_flows_into_spec() {
         let config = CitadelConfig {
@@ -1021,7 +1018,7 @@ pub(crate) mod storage_tests {
         assert_eq!(claim("protected").as_deref(), Some("warehouse-pvc"));
         assert!(
             volumes.iter().all(|v| v.name != "data"),
-            "the old emptyDir /data volume must be gone"
+            "job storage must not be an emptyDir /data volume"
         );
 
         let mounts: BTreeMap<String, String> = pod.containers[0]
