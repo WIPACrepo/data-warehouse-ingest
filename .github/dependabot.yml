@@ -1,0 +1,31 @@
+# Dependency update PRs (see Dockerfile: base images are pinned by digest,
+# and the build installs with --locked, so updates only arrive through these
+# reviewed PRs).
+version: 2
+updates:
+  # Dockerfile base images: new digests for the pinned tags, and new tags.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  # Actions used by the workflows in .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Cargo.lock: security fixes and semver-compatible updates, one PR a week.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        update-types: ["minor", "patch"]
