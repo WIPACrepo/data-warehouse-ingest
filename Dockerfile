@@ -6,7 +6,7 @@
 #   docker buildx imagetools inspect rust:1.97.1-trixie   (top-level Digest)
 
 # Stage 1: Build
-FROM rust:1.97.1-trixie@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d791450f131dec813f AS builder
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS builder
 WORKDIR /app
 COPY . .
 
@@ -39,7 +39,7 @@ RUN chown root:root /usr/local/cargo/bin/citadel-mkinbox && \
     chmod 4755 /usr/local/cargo/bin/citadel-mkinbox
 
 # Stage 2: Runtime (Minimal glibc environment)
-FROM gcr.io/distroless/cc-debian13:latest@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44
+FROM gcr.io/distroless/cc-debian13:latest@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a
 # Copy everything from the standard cargo bin directory
 COPY --from=builder /usr/local/cargo/bin/ /usr/local/bin/
 # Not root by default: the service account's default uid/gid
