@@ -224,9 +224,7 @@ Authorization: Bearer <jwt_token>
 ```
 
 `total` is the count matching the same `status` (and owner) filter (`count_documents`);
-`has_more = offset + len(inboxes) < total`. `offset` replaces the previously
-documented `skip` parameter (P1.4). `limit=0` used to remove the 1000 cap and
-a huge `offset` overflowed.
+`has_more = offset + len(inboxes) < total`.
 
 ---
 
@@ -364,8 +362,7 @@ Transition: `Creating` → `Creating` (progress field updated)
 Progress counters (`total_files`, `processed_files`, `total_bytes`,
 `transferred_bytes`, `deleted_bytes`, on all three `*/progress` endpoints) are
 stored as signed 64-bit integers: a value above `9223372036854775807` is
-`400 validation_error` and nothing is stored. Such a body used to crash the
-handler.
+`400 validation_error` and nothing is stored.
 
 Request Body:
 ```json
@@ -476,7 +473,7 @@ Request Body:
 }
 ```
 
-> `protected_path` is **accepted but unused** (D11): Barbican neither
+> `protected_path` is **accepted but unused**: Barbican neither
 > validates nor stores it — it exists only for shape-compat with Citadel's
 > `BarbicanClient`. The final warehouse path is Citadel's
 > decision (the inbox's destination path + `warehouse_path`).

@@ -90,8 +90,7 @@ Citadel expects JWT tokens with the following structure:
 
 `aud` may be a single string (as above) or a list, e.g.
 `["citadel", "account"]`, which Keycloak issues when a token has more than one
-audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
-`String`, so every list-`aud` token failed with 401.)
+audience. It only has to **contain** the client ID.
 
 **Signature:**
 - Signed with Keycloak's private key
@@ -130,16 +129,16 @@ Roles are read from `resource_access.citadel.roles` via `Claims::get_roles("cita
 
 ## Token Validation
 
-### Validation Steps (`validate_jwt`)
+### Validation Steps (`JwtValidator::validate`)
 
 Citadel performs the following checks in order:
 
 1. **Header decode**: `jsonwebtoken::decode_header` fails on malformed tokens
-2. **Algorithm check**: `format!("{:?}", header.alg)` must not be `"none"` or `"None"`, and must be in `CITADEL_ALLOWED_ALGORITHMS`
+2. **Algorithm check**: `format!("{:?}", header.alg)` must not be `"none"`/`"None"` or symmetric (`HS*`), and must be in `CITADEL_ALLOWED_ALGORITHMS`
 3. **Key lookup**: the `kid` must match a key in the JWKS
 4. **Key construction**: RSA (`n`, `e`), EC (`x`, `y`, `crv = P-256`), or EdDSA (`x`) keys are supported
 5. **Validation object**: `validate_exp = true`, leeway applied, issuer and audience set
-6. **Decode**: signature verified; on failure returns `InvalidJwt`
+6. **Decode**: signature verified; on failure returns `AuthError::InvalidToken`
 
 ### Algorithm Security
 
@@ -157,7 +156,7 @@ CITADEL_ALLOWED_ALGORITHMS=RS256
 
 ### Error Responses
 
-Auth rejections return **JSON bodies** via `common::auth_middleware` (decision D7) — never bare status codes:
+Auth rejections return **JSON bodies** via `common::auth_middleware` — never bare status codes:
 
 **401 Unauthorized** - Missing/invalid token:
 ```json
@@ -204,7 +203,7 @@ Citadel fetches the JSON Web Key Set from Keycloak:
 GET {CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}/protocol/openid-connect/certs
 ```
 
-Derived by `AuthConfig::jwks_url()` in [`common/src/auth/config.rs`](../../../common/src/auth/config.rs) (D10). `/auth` is **not** hard-coded: for legacy Keycloak (< 17) include it in the base URL, e.g. `CITADEL_KEYCLOAK_URL=https://host/auth`.
+Derived by `AuthConfig::jwks_url()` in [`common/src/auth/config.rs`](../../../common/src/auth/config.rs). `/auth` is **not** hard-coded: for legacy Keycloak (< 17) include it in the base URL, e.g. `CITADEL_KEYCLOAK_URL=https://host/auth`.
 
 ### Caching Strategy (`JwksCache`)
 
@@ -251,7 +250,7 @@ CITADEL_JWKS_MAX_STALE_SECS=86400
 | Endpoint | Required Roles |
 |----------|----------------|
 | `POST /api/v1/job/callback` | Bearer JWT with `admin`, **or** (no `Authorization` header) `X-Citadel-Signature` + `timestamp` + `nonce` — see [Job Route Security](#job-route-security) |
-| `POST /api/v1/job/progress` | same as the callback (P4.1) |
+| `POST /api/v1/job/progress` | same as the callback |
 | `GET /health` | None (public) |
 | `GET /ready` | None (public) |
 
@@ -267,21 +266,20 @@ Only in the router. `create_app` puts each route group behind
 `common::auth_middleware` with its own role set from `common::auth::roles`:
 `READERS` (`read`, `write`) for the job reads, `WRITERS` (`write`) for
 create/publish/delete, `ADMINS` (only `admin`) for cancel; `admin` passes
-everything. Handlers do not check roles (they used to, with `can_read` /
-`can_write`, next to a configurable gate that could disagree with them).
+everything. Handlers do not check roles.
 The middleware inserts the `Claims` into request extensions; handlers keep
 the `Extension<Claims>` extractor so that a route mounted without the auth
 layer fails instead of running unauthenticated. See
 [common: Roles per route](../../../common/src/docs/auth.md#roles-per-route-commonauthroles).
 
-There is no role configuration; the removed `CITADEL_REQUIRED_ROLES` is a
-startup error if set.
+There is no role configuration; setting `CITADEL_REQUIRED_ROLES` is a
+startup error.
 
 ---
 
 ## Job Route Security
 
-`POST /api/v1/job/callback` and `POST /api/v1/job/progress` are **not** behind the user JWT layer (D11). Before D11 they were, so every `citadel-job` callback (which carries no JWT) was rejected with `401`. They now accept exactly one of two credentials, decided by the `job_caller_auth` middleware ([`middleware/job_auth.rs`](../middleware/job_auth.rs)), which inserts a `JobCaller` into request extensions; the handlers then call `authenticate_job_caller` ([`handlers/job_callback.rs`](../handlers/job_callback.rs)).
+`POST /api/v1/job/callback` and `POST /api/v1/job/progress` are **not** behind the user JWT layer, because `citadel-job` carries no JWT. They accept exactly one of two credentials, decided by the `job_caller_auth` middleware ([`middleware/job_auth.rs`](../middleware/job_auth.rs)), which inserts a `JobCaller` into request extensions; the handlers then call `authenticate_job_caller` ([`handlers/job_callback.rs`](../handlers/job_callback.rs)).
 
 | Request | Outcome |
 |---------|---------|
@@ -375,11 +373,8 @@ A job pod can therefore only report for its own job. Rotating the master
 invalidates running jobs' keys; the poller settles those jobs
 ([decision 19](architecture.md#19-missed-callbacks-are-settled-from-evidence-through-the-callbacks-path)).
 
-> **Changed:** with no secret, the worker path used to
-> let every request through, so anyone who could reach Citadel could complete
-> or fail any job (triggering catalog/LTA notifications and Barbican
-> transitions) with just a fresh timestamp and nonce. See
-> [architecture decision 15](architecture.md#15-the-callback-secret-is-required).
+See [architecture decision 15](architecture.md#15-the-callback-secret-is-required)
+for why the secret is required.
 
 The secret is **hot-reloaded**: `secret_reloader.rs` watches the file via
 the `notify` crate and atomically swaps the in-memory value
@@ -390,7 +385,7 @@ verifying after a change.
 > **Remaining planned hardening**:
 > - K8s NetworkPolicy restricting the callback endpoint to internal pods
 >
-> The job callback/progress **trust edge** (D9): `citadel-job` talks only to
+> The job callback/progress **trust edge**: `citadel-job` talks only to
 > Citadel (`/job/callback`, `/job/progress`), never to Barbican. Coordination
 > with Barbican is Citadel's outward-only responsibility; no `internal` role or
 > cross-service direct trust is used.
@@ -399,7 +394,7 @@ verifying after a change.
 
 ## Outbound: Citadel → Barbican Service Token
 
-Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,progress,complete,failure}`) require a valid Bearer JWT whose `aud` includes `barbican` and that holds the **Barbican** client role `citadel` (`resource_access.barbican.roles`). Grant that role to Citadel's service account in Keycloak; without it every call gets `403`. Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
+Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,progress,complete,failure}`) require a valid Bearer JWT whose `aud` includes `barbican` and that holds the **Barbican** client role `citadel` (`resource_access.barbican.roles`). Grant that role to Citadel's service account in Keycloak; without it every call gets `403`.
 
 `main.rs` builds a `common::ServiceTokenSource::from_env("CITADEL", "BARBICAN", &auth_config)` and attaches a `common::ServiceTokenProvider` via `BarbicanClient::with_token_provider` ([`integrations/barbican.rs`](../integrations/barbican.rs)):
 
@@ -432,7 +427,7 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
 
 ### Job Route & Callback Hardening (implemented / remaining)
 
-- Job routes: a present `Authorization` header is authoritative (no fall-through to the signature path); only Citadel `admin` JWTs are accepted (D11)
+- Job routes: a present `Authorization` header is authoritative (no fall-through to the signature path); only Citadel `admin` JWTs are accepted
 
 - Per-job keys derived from a file-based master
   (`CITADEL_JOB_CALLBACK_SECRET_FILE`, hot-reloaded); every job request is
@@ -451,7 +446,7 @@ Barbican's internal routes (`/api/v1/inbox/{id}/{create,publish,delete}/{start,p
 
 ### Rate Limiting
 
-- **JWKS refresh**: at most 1/minute (enforced in code)
+- **JWKS refresh**: once per `CITADEL_JWKS_REFRESH_SECS`; for an unknown `kid` at most every 10 s (enforced in code)
 - Other rate limiting is not currently implemented in the API layer
 
 ### Audit Logging
@@ -467,7 +462,7 @@ Security-relevant events are logged with `tracing` (`info`/`warn`/`error`), incl
 `citadel/src/middleware/auth.rs` re-exports `common::auth_middleware`; `create_app` applies it to the **user** route group only (the job routes use `middleware::job_auth::job_caller_auth`). Its state is the `Arc<AuthMiddlewareState>` built at startup:
 
 ```rust
-// main.rs (D10)
+// main.rs
 let auth_config = AuthConfig::from_env_prefixed("CITADEL")?;
 let auth_state = build_auth_state(&auth_config, "citadel"); // JwksCache -> JwtValidator -> state
 ```
@@ -512,7 +507,7 @@ impl JwksCache {
 | `CITADEL_BARBICAN_CLIENT_SECRET` | (none) | Client secret (env var; from a Kubernetes Secret) |
 | `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | (none) | Static token file, testing mode only (rejected in production mode) |
 
-Auth variables are parsed by `common::AuthConfig::from_env_prefixed("CITADEL")` (D10); malformed numbers abort startup naming the variable. `CITADEL_KEYCLOAK_CLIENT_SECRET` and the unprefixed `KEYCLOAK_*` names are no longer read. See [Configuration](configuration.md#keycloak-authentication).
+Auth variables are parsed by `common::AuthConfig::from_env_prefixed("CITADEL")`; malformed numbers abort startup naming the variable. See [Configuration](configuration.md#keycloak-authentication).
 
 ### Example Configuration
 

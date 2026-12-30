@@ -7,7 +7,7 @@ Guide for building, testing, and extending the Citadel service.
 - [Prerequisites](#prerequisites)
 - [Building the Project](#building-the-project)
 - [Running Locally](#running-locally)
-- [ctadel-job Worker](#cadel-job-worker)
+- [`citadel-job` Worker](#citadel-job-worker)
 - [Testing](#testing)
 - [Code Style](#code-style)
 - [Adding New Features](#adding-new-features)
@@ -215,7 +215,7 @@ The worker:
 
 ### Test Structure
 
-Per the workspace [`AGENTS.md`](../../AGENTS.md):
+Per the workspace [`AGENTS.md`](../../../AGENTS.md):
 - Each crate gets its own `src/tests/` directory
 - Test utilities live in `src/tests/test_utils/`
 - Tests mirror the source structure
@@ -405,7 +405,7 @@ Add the field to `CitadelConfig` in [`src/config.rs`](../config.rs), a default, 
 RUST_LOG=debug cargo run --package citadel --bin citadel
 
 # Filter by module
-RUST_LOG=citadel::handlers=debug,citadel::auth=trace cargo run --bin citadel
+RUST_LOG=citadel::handlers=debug,common::auth=trace cargo run --bin citadel
 ```
 
 ### Tracing Requests
@@ -452,13 +452,6 @@ pub async fn create_inbox(
 2. Verify `CITADEL_MONGODB_URI`
 3. Check network: `telnet localhost 27017`
 
-### Kubernetes Executor Stub Errors
-
-**Problem**: `KubernetesExecutor not fully implemented`
-**Solutions**:
-- For local development use `CITADEL_JOB_EXECUTOR=mock`
-- This error should no longer occur; both executors are fully implemented (see [Architecture → Implementation Status](architecture.md#implementation-status)). If it does, check the executor logs.
-
 ### Compilation Errors
 
 ```bash
@@ -473,7 +466,7 @@ cargo check --package citadel
 
 ### Docker
 
-The repository [`Dockerfile`](../../Dockerfile) builds both `citadel` and `citadel-job` into one image:
+The repository [`Dockerfile`](../../../Dockerfile) builds both `citadel` and `citadel-job` into one image:
 
 ```bash
 docker build -t citadel:latest .
@@ -492,9 +485,8 @@ How the build is pinned (the image ships the setuid-root `citadel-mkinbox`):
   exactly `Cargo.lock`.
 - **Release version**: the `VERSION` build argument is applied by
   [`scripts/set-version.py`](../../../scripts/set-version.py), which sets it
-  in the workspace's `Cargo.toml` files and their `Cargo.lock` entries (it
-  replaced the unpinned `cargo set-version` tool, whose lock changes would
-  have broken `--locked`).
+  in the workspace's `Cargo.toml` files and their `Cargo.lock` entries (so
+  `--locked` still accepts the lock file).
 - **Updates** arrive as weekly grouped Dependabot PRs
   ([`.github/dependabot.yml`](../../../.github/dependabot.yml)) for the base
   image digests, GitHub Actions and Cargo dependencies.

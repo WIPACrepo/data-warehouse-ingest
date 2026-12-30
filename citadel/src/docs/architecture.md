@@ -17,7 +17,7 @@ This document describes the system architecture, component relationships, and mo
 
 ## System Overview
 
-**Citadel** is the backend service in the data warehouse ingestion system. It controls the protected data areas of the data warehouse and is not meant to be called by end users — user-facing traffic flows through [Barbican](../../barbican/src/docs/README.md) (the frontend).
+**Citadel** is the backend service in the data warehouse ingestion system. It controls the protected data areas of the data warehouse and is not meant to be called by end users — user-facing traffic flows through [Barbican](../../../barbican/src/docs/README.md) (the frontend).
 
 ### Primary Responsibilities
 
@@ -152,7 +152,7 @@ Barbican and Citadel share the same MongoDB inbox collection, but ownership is s
 
 ## Binaries
 
-All three binaries are built from the same `citadel` crate (see [`Cargo.toml`](../Cargo.toml)).
+All three binaries are built from the same `citadel` crate (see [`Cargo.toml`](../../Cargo.toml)).
 
 ### `citadel` — HTTP Service
 
@@ -196,7 +196,7 @@ citadel/src/
 ├── middleware/          # Re-exports (auth lives in common::auth)
 │   ├── mod.rs           # Module exports
 │   ├── auth.rs          # Re-exports common::auth_middleware / ClaimsExtractor
-│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (D11, decision 25)
+│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (decision 25)
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers
 │   ├── mod.rs           # Module exports
@@ -209,7 +209,7 @@ citadel/src/
 │   ├── compensate.rs    # Best-effort *_failure + job `failed` after a post-start failure
 │   ├── job_start.rs     # Shared publish/delete start sequence, run detached (D-B1.1–D-B1.3)
 │   ├── job_callback.rs  # POST /api/v1/job/callback (authenticate_job_caller; same job + timestamp + nonce)
-│   ├── job_progress.rs  # POST /api/v1/job/progress (P4.1: progress forwarding → Barbican)
+│   ├── job_progress.rs  # POST /api/v1/job/progress (progress forwarding → Barbican)
 │   ├── health.rs        # GET /health
 │   └── ready.rs         # GET /ready
 ├── jobs/                # Job model and execution
@@ -229,7 +229,7 @@ citadel/src/
 │   ├── transfer.rs      # Recursive transfer engine: lock → scan → collect (symlink-safe) →
 │   │                    #   parallel copy+verify → atomic commit → cleanup; audit events
 │   ├── checksum.rs      # SHA-512 checksum utilities
-│   └── progress.rs      # ProgressTracker: wired into citadel-job + submitted through Citadel (P4.1)
+│   └── progress.rs      # ProgressTracker: wired into citadel-job + submitted through Citadel
 ├── integrations/        # External integrations
 │   ├── mod.rs           # Module exports
 │   ├── barbican.rs      # BarbicanClient: state transitions (retry/backoff + circuit breaker); InboxTransitioner trait
@@ -369,7 +369,7 @@ Validate state (inbox_path present)
 Create JobDB record (jobs collection)  ──► status=Queued
   │
   ▼
-Quota check (MongoDB in-flight count)  ──► 429 if at/above limit (D8); job row removed
+Quota check (MongoDB in-flight count)  ──► 429 if at/above limit; job row removed
   │
   ▼
 Transition inbox state (Barbican API)   ──► publishing/deleting (D-B1.1)
@@ -420,11 +420,11 @@ Update job: Completed / Failed / TimedOut
 
 **Decision**: Barbican API calls retry only *retryable* failures (transport errors, timeouts, 429, 5xx) with exponential backoff up to `CITADEL_BARBICAN_API_RETRY_MAX` (default 2, with a 5 s per-request timeout so one call's worst case, ≈18 s, fits inside Barbican's 30 s wait for a publish/delete start). Rejections (404, 409, 422, other 4xx) fail immediately as typed errors and never count toward the circuit breaker; after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls the breaker fails calls fast for 30 s, then lets a single test call through. See [Barbican Integration](barbican-integration.md#response-handling).
 
-**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. Retrying a 4xx used to cost ~30 s and trip the breaker on harmless rejections, which then dropped terminal transitions and compensation calls.
+**Rationale**: Infinite retry on a conflicted state transition risks hanging jobs and inconsistent inbox state. A 4xx says nothing about Barbican's health: retrying it would only add delay, and counting it would let harmless rejections open the breaker, which then drops terminal transitions and compensation calls.
 
 ### 6. Replay-Protected Callback Authentication
 
-**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce claimed atomically in MongoDB until `timestamp + 300 s` (unique index on `nonce`, TTL index on the BSON-date `expires_at`; decision 16) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. The `X-Citadel-Signature` header, an HMAC over method, path and exact body made with the job's own key (decision 25, derived from the required master secret of decision 15), is verified in constant time; it covers `timestamp` and `nonce`, which are in the body. The master is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead (D11).
+**Decision**: Job callbacks and progress reports carry a timestamp (validated: under 300 s old, at most 60 s in the future) and a UUID nonce claimed atomically in MongoDB until `timestamp + 300 s` (unique index on `nonce`, TTL index on the BSON-date `expires_at`; decision 16) to prevent replay. `citadel-job` mints a fresh pair for **every** send attempt, including retries, so jobs of any duration can report. The `X-Citadel-Signature` header, an HMAC over method, path and exact body made with the job's own key (decision 25, derived from the required master secret of decision 15), is verified in constant time; it covers `timestamp` and `nonce`, which are in the body. The master is hot-reloaded from file via the `notify` watcher. These checks apply to the worker path; an `admin` JWT caller relies on the JWT signature + `exp` instead.
 
 **Rationale**: The callback endpoint is the trust boundary for job results; replay protection prevents forged/duplicated completions, and the per-job signature authenticates the job caller and binds it to its own job (constant-time compare avoids timing side channels).
 
@@ -434,20 +434,20 @@ Update job: Completed / Failed / TimedOut
 
 **Rationale**: Inboxes are an untrusted-content boundary; symlinks are the primary attack vector (loops, exfiltration, farms, races). Security-hardened defaults deny external links and bound all resources. See [Recursive Transfer](recursive-transfer.md), [Symlink Limitations](symlink-limitations.md), and [Security Considerations](security-considerations.md).
 
-### 8. Shared Auth Parsing, Service-Owned Prefixes (D10)
+### 8. Shared Auth Parsing, Service-Owned Prefixes
 
-**Decision**: JWT/Keycloak configuration is parsed once in `common` (`AuthConfig::from_env_prefixed(prefix)` + `build_auth_state`), while each service owns its variable namespace (`CITADEL_KEYCLOAK_URL`, `CITADEL_ALLOWED_ALGORITHMS`, ...); roles are not configuration but fixed per route group in `create_app` (`common::auth::roles`). `CITADEL_KEYCLOAK_URL` includes any path prefix (e.g. `/auth` for Keycloak < 17) instead of `/auth/` being hard-coded. See [Configuration](configuration.md#keycloak-authentication).
+**Decision**: JWT/Keycloak configuration is parsed once in `common` (`AuthConfig::from_env_prefixed(prefix)` + `build_auth_state`), while each service owns its variable namespace (`CITADEL_KEYCLOAK_URL`, `CITADEL_ALLOWED_ALGORITHMS`, ...); roles are not configuration but fixed per route group in `create_app` (`common::auth::roles`). `CITADEL_KEYCLOAK_URL` includes any path prefix (e.g. `/auth` for Keycloak < 17); no prefix is assumed. See [Configuration](configuration.md#keycloak-authentication).
 
-**Rationale**: Both services validate tokens identically, misconfigurations fail at startup with the variable named, and two services in one environment cannot accidentally share (or shadow) each other's settings — previously Citadel read unprefixed `KEYCLOAK_*` names, so its documented `CITADEL_KEYCLOAK_*` variables were ignored.
+**Rationale**: Both services validate tokens identically, misconfigurations fail at startup with the variable named, and two services in one environment cannot accidentally share (or shadow) each other's settings.
 
-### 9. Dual Job-Route Auth + Service-to-Service Tokens (D11)
+### 9. Dual Job-Route Auth + Service-to-Service Tokens
 
 **Decision**:
 - `/api/v1/job/callback` and `/api/v1/job/progress` sit outside the user JWT layer and accept either a Bearer JWT with Citadel `admin` or, with no `Authorization` header, the `citadel-job` credentials (`X-Citadel-Signature` + `timestamp` + `nonce`, decision 25). A present header is authoritative (no fall-through). See [Job Route Security](authentication.md#job-route-security).
 - Citadel authenticates to Barbican with a Keycloak client-credentials token (`CITADEL_BARBICAN_CLIENT_ID` / `CITADEL_BARBICAN_CLIENT_SECRET`), cached, refreshed before expiry, and re-fetched once on a `401`. See [Barbican Integration](barbican-integration.md#authentication-to-barbican).
 - Router construction lives in `citadel::create_app(AppState) -> Router` so the auth wiring is tested at the router level.
 
-**Rationale**: Both paths were broken in production: the callback routes were inside the user JWT layer, so every `citadel-job` callback (which has no Keycloak identity, D9) was rejected with `401`, and Citadel sent no `Authorization` header, so every Citadel → Barbican call was rejected with `401`. Job pods keep a non-JWT edge (now per-job signatures, decision 25); operators get an audited admin path for manual job actions; the no-fall-through rule stops a low-privilege JWT from being combined with a job's signature.
+**Rationale**: `citadel-job` has no Keycloak identity, so its routes cannot sit behind the user JWT layer; it proves itself with a per-job signature instead (decision 25). Barbican's internal routes do require a JWT, so Citadel needs its own service token. Operators get an audited admin path for manual job actions; the no-fall-through rule stops a low-privilege JWT from being combined with a job's signature.
 
 ### 10. Compensation After a Started Transition
 
@@ -458,74 +458,71 @@ Update job: Completed / Failed / TimedOut
 ### 11. Citadel Owns the Start of Every Operation (D-B1.1–D-B1.4)
 
 **Decision**:
-- Citadel's `*/start` calls are the only way an inbox enters `creating`, `publishing` or `deleting` (D-B1.1). Barbican's user handlers no longer change state before triggering Citadel; Barbican waits for Citadel's answer to a publish/delete trigger (D-B1.2).
+- Citadel's `*/start` calls are the only way an inbox enters `creating`, `publishing` or `deleting` (D-B1.1). Barbican's user handlers do not change state themselves; Barbican waits for Citadel's answer to a publish/delete trigger (D-B1.2).
 - The create/publish/delete handlers run their state-changing work in a detached task (`job_start::run_detached`), so a client disconnect cannot stop it between `*/start` and `executor.submit` (D-B1.3).
 - Barbican's `*/start` is idempotent for the same `job_id` (D-B1.4). After a `*/start` failure, Citadel removes the job row only when the failure proves nothing happened (404/409/422, or nothing was sent); otherwise it keeps the job and compensates.
-- Barbican's 404/409/422 from `*/start` are passed through to Citadel's caller (previously they became 502).
+- Barbican's 404/409/422 from `*/start` are passed through to Citadel's caller.
 
-**Rationale**: Barbican and Citadel both tried to make the `ready → publishing/deleting` step, so every publish/delete started through Barbican got a 422 at `*/start`. Deleting the job after an ambiguous failure could leave the inbox `publishing` with a job that no longer exists, with nothing to reconcile it. See [Barbican Integration](barbican-integration.md#compensation).
+**Rationale**: only one side may make the `ready → publishing/deleting` step: a second attempt is an invalid transition (422). Deleting the job after an ambiguous failure could leave the inbox `publishing` with a job that no longer exists, with nothing to reconcile it. See [Barbican Integration](barbican-integration.md#compensation).
 
 ### 12. Shared Wire Types (D-B1.5)
 
 **Decision**: All Barbican↔Citadel JSON bodies, including Citadel's trigger responses (`JobStartedResponse`, `CreateStartedResponse`) and the `ErrorBody` both services return, are defined once in `common::api`.
 
-**Rationale**: Separate copies drifted: Barbican could not parse any successful Citadel response. See [common: API wire types](../../../common/src/docs/api.md).
+**Rationale**: Separate copies in the two services can drift apart until one cannot parse the other's responses. See [common: API wire types](../../../common/src/docs/api.md).
 
 ### 13. The Metadata Poll Cancels Only on a Confirmed Status Change
 
 **Decision**: During a publish, the inbox is re-read on every progress report (`CITADEL_PROGRESS_UPDATE_INTERVAL_SECS`, first one interval after the start) and the transfer is cancelled **only** when the inbox exists and is no longer `publishing`. Not found and read errors log a warning and the transfer continues. The inbox id is an `ObjectId`, and the collection is `CITADEL_MONGODB_INBOX_COLLECTION`. Logic: `jobs/metadata_poll.rs` (`observe` + pure `decide`).
 
-**Revision (job pods without database access)**: the poll used to run **in the job pod**, which therefore got Citadel's MongoDB URI, credentials included, as a plain pod environment variable (readable by anyone who can read the Job or Pod objects). With it, a compromised job pod could write `jobs` and `callback_nonces` and settle any job without the callback secret. Now **Citadel** runs the check in `POST /api/v1/job/progress` and answers `{"acknowledged": true, "stop": true, "stop_reason": "..."}`; the job cancels its transfer on `stop`. Job pods hold no database credential, and Citadel's HTTP API is their only coordination channel (D9). The separate `CITADEL_JOB_METADATA_POLL_INTERVAL_SECS` is removed: the check runs at the progress cadence (default 30 s instead of 15 s), and a job that cannot reach Citadel keeps transferring, as it did when MongoDB was unreachable. Alternative considered: a dedicated read-only MongoDB user via `secretKeyRef`. Rejected: it still puts a database credential into every pod that processes untrusted content, plus a second user to manage.
+**Where it runs**: Citadel makes the check in `POST /api/v1/job/progress` and answers `{"acknowledged": true, "stop": true, "stop_reason": "..."}`; the job cancels its transfer on `stop`. Running it in the job pod would put a MongoDB credential into every pod that processes untrusted content, and a compromised pod could then write `jobs` and `callback_nonces` and settle any job. Job pods hold no database credential; Citadel's HTTP API is their only coordination channel. A job that cannot reach Citadel keeps transferring. Alternative considered: a dedicated read-only MongoDB user via `secretKeyRef`. Rejected: it still puts a database credential into the pods, plus a second user to manage.
 
-**Rationale**: The poll used to query `_id` with the id as a string. Stored ids are `ObjectId`s, so it never matched, and "not found" cancelled every publish within milliseconds. The collection name was also hard-coded to `inboxes`, although Barbican's is configurable. A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
+**Rationale**: A missing inbox is much more likely a configuration mistake than a real deletion (Barbican does not allow deleting a `publishing` inbox), so treating it as "cancel" turns a misconfiguration into failed publishes.
 
 **Trade-off**: if the inbox really is gone, the transfer runs to the end and the completion callback then fails at Barbican; the job-status poller and compensation handle that path.
 
 ### 14. Job Pods See Citadel's Storage at Citadel's Paths
 
-**Decision**: A publish job writes to `{CITADEL_PROTECTED_BASE_PATH}/{warehouse_path}`, using the `warehouse_path` stored on the job when it was created (`JobType::PublishInbox.warehouse_path`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`. Kubernetes job pods mount `CITADEL_KUBE_INBOX_PVC` and `CITADEL_KUBE_PROTECTED_PVC` at exactly those base paths, so the paths need no translation. These volumes now come from the job volumes file (`CITADEL_KUBE_JOB_VOLUMES_FILE`, [decision 27](#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)), which replaces both PVC variables. Delete jobs get no `WAREHOUSE_PATH`.
-
-> **Changed by [decision 28](#28-destinations-and-a-volume-catalog)**: there is no single protected base any more. A publish writes to `{destination path}/{warehouse_path}` for the destination stored on the job (`JobType::PublishInbox.destination`); `job_path_env` sets `WAREHOUSE_PATH` and, per job, `CITADEL_PROTECTED_BASE_PATH` to that destination path. Job pods mount the catalog volumes at their own mount paths, still Citadel's paths.
+**Decision**: A publish job writes to `{destination path}/{warehouse_path}`, using the destination and `warehouse_path` stored on the job when it was created (`JobType::PublishInbox`). Its inbox is `{CITADEL_INBOX_BASE_PATH}/{inbox_id}`. Both executors build these with `jobs/executor/mod.rs::job_path_env`, which sets `WAREHOUSE_PATH` and, per job, `CITADEL_PROTECTED_BASE_PATH` (the destination path). Kubernetes job pods mount the volumes of the job volumes file (`CITADEL_KUBE_JOB_VOLUMES_FILE`, [decision 28](#28-destinations-and-a-volume-catalog)) at the same paths Citadel uses, so the paths need no translation. Delete jobs get no `WAREHOUSE_PATH`.
 
 **Rationale**:
-- Job pods used to mount an `emptyDir` at `/data` and get `/data/inboxes/<id>` and `/data/protected/<id>`. The inbox never existed there, and the pod's protected base (forwarded from Citadel) did not match `/data/protected`, so every Kubernetes publish and delete failed.
-- Both executors also ignored the inbox's `warehouse_path` and wrote to `<protected>/<inbox_id>`, while Barbican, catalog and LTA were told `warehouse_path`, where nothing was. Writing to the documented location makes what they are told true; their payloads are unchanged.
+- Barbican, catalog and LTA are told `warehouse_path`, so the data must be exactly there.
 - Storing the path on the job means the destination cannot change between job creation and submission, and the executors do not need a database read.
 - Paths are checked lexically (`common::warehouse`) at Barbican create and Citadel publish, and for containment by `validate_warehouse_path` in the job, so a bad path fails early with a 400 instead of leaving the inbox `failed`.
 
-**Rejected alternatives**: a fixed `/data` layout inside the pod (needs path translation for `CITADEL_PROTECTED_BASE_PATH` and every stored path); defaults for the claim names (a wrong guess surfaces only as a job pod stuck `Pending`).
+**Rejected alternatives**: a fixed `/data` layout inside the pod (needs path translation for every base path and stored path); defaults for the volumes (a wrong guess surfaces only as a job pod stuck `Pending`).
 
 ### 15. The Callback Secret Is Required
 
-**Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. The secret is now the **master** from which per-job keys are derived (decision 25); it never leaves Citadel and is not mounted into job pods (the former shared Secret `CITADEL_KUBE_CALLBACK_SECRET` is gone).
+**Decision**: Citadel refuses to start unless `CITADEL_JOB_CALLBACK_SECRET_FILE` holds a non-blank secret, for every executor. If a state without a secret is built in code, the worker path of the job routes answers `503`; it never falls back to timestamp + nonce alone. The `admin` JWT path is unaffected. The secret is the **master** from which per-job keys are derived (decision 25); it never leaves Citadel and is not mounted into job pods.
 
-**Rationale**: The job routes sit outside the JWT layer (decision 11/D11). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions. Before, a missing file was ignored quietly at startup. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
+**Rationale**: The job routes sit outside the JWT layer (decision 9). With no secret, a request without an `Authorization` header and with any fresh timestamp and nonce could complete or fail any job, which drives catalog/LTA notifications and Barbican transitions. One rule for all executors is simpler than a mode-dependent one; local development already uses `./dev/callback-secret`.
 
-**Hot reload** is unchanged: the watcher only ever replaces the secret with a new non-blank value, so a running Citadel never loses it.
+**Hot reload**: the watcher only ever replaces the secret with a new non-blank value, so a running Citadel never loses it.
 
 ### 16. Atomic, Indexed, Expiring Callback Nonces
 
 **Decision**: `callback_nonces` stores `created_at`/`expires_at` as BSON dates, has a unique index on `nonce` and a TTL index on `expires_at`, both created at startup (failure stops Citadel). A nonce is claimed with one upsert filtered on `{nonce, expires_at <= now}` (`db::claim_nonce`): a duplicate-key error means a live nonce, i.e. a replay. It expires at `timestamp + NONCE_TTL_SECS` (`nonce_expiry`).
 
 **Rationale**:
-- Dates were RFC 3339 strings, which TTL indexes ignore, so no nonce was ever deleted.
-- With no index on `nonce`, every callback and progress report scanned the whole, growing collection.
-- `find_one` then `insert_one` let two concurrent requests with one nonce both pass.
-- Expiry counted from receipt left a replay window of up to `TIMESTAMP_SKEW_SECS` for a request stamped in the future; counting from the timestamp matches the acceptance window exactly.
+- TTL indexes only work on BSON dates; string dates would never be deleted.
+- Without an index on `nonce`, every callback and progress report would scan the whole collection.
+- A separate `find_one` and `insert_one` would let two concurrent requests with one nonce both pass; one upsert cannot.
+- Expiry counted from receipt would leave a replay window of up to `TIMESTAMP_SKEW_SECS` for a request stamped in the future; counting from the timestamp matches the acceptance window exactly.
 
 **Alternative considered**: plain `insert_one` relying on the TTL monitor to free expired nonces. Rejected: the monitor runs about once a minute, so an expired row could block a legitimate reuse; the filtered upsert does not depend on its timing.
 
 ### 17. Cancel Is a Request; the Job Reports the Outcome
 
-**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its existing cancellation token, stops the transfer, and reports `interrupted` (recorded as `cancelled` for a `cancelling` job), or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
+**Decision**: `POST /api/v1/job/{job_id}/cancel` moves a `running` job to `cancelling` and asks the executor to stop it (Kubernetes: delete the Job with `propagationPolicy: Background`; mock: SIGTERM), then returns `202`. `citadel-job` turns SIGTERM into its cancellation token, stops the transfer, and reports `interrupted` (recorded as `cancelled` for a `cancelling` job), or `completed` if it had already committed. `Cancelling` is not final, so that callback is processed normally and the real outcome wins. Jobs that never report are finished by the poller after `CITADEL_JOB_CANCEL_GRACE_SECS`: stop again, then `completed` if storage shows a commit (decision 19), else `cancelled` with Barbican `*_failure` code `cancelled`. The self-heal step covers `cancelled` jobs too.
 
-**Rationale**: the old handler marked the job `cancelled` straight away and stopped there:
-- Barbican was never told, so the inbox stayed `publishing`/`deleting` for good.
-- The K8s delete orphaned the pod, and the mock never killed its process, so the work kept running.
-- A transfer that then committed had its callback dropped (`cancelled` was terminal).
-- An executor error left the job in `cancelling`, counting toward the queue limit forever.
+**Rationale**: marking the job `cancelled` straight away would be wrong in several ways:
+- The work may still be running, or may commit before it notices the stop; its callback must still count.
+- Barbican must learn the outcome, or the inbox stays `publishing`/`deleting` for good.
+- Without background propagation, deleting the K8s Job would orphan its pod.
+- If the executor fails to stop the job, something must retry, or the job counts toward the queue limit forever (the poller does).
 
-**Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Before, only the 24 h max-duration timeout released it, holding a queue slot and leaving the inbox `publishing`/`deleting` meanwhile. The executor's status is not used to repair such a job to `running`: the job may never have been submitted, and a missing Job proves nothing about the outcome. The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
+**Stuck `queued` jobs**: a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s, `handlers/job_start.rs`) means the start sequence never finished: Citadel died part-way, or the job was submitted but recording `running` failed (logged only, since the work is running). Such a job can be cancelled by an admin, and the poller cancels it by itself (`cancel_stale_queued_jobs`, error code `stale_queued`); both executors stop jobs by job id, so this reaches a job that has no recorded executor id. Without this, such a job would hold a queue slot, and its inbox would stay `publishing`/`deleting`, until the 24 h max-duration timeout. The executor's status is not used to repair such a job to `running`: the job may never have been submitted, and a missing Job proves nothing about the outcome. The threshold is a constant, not a setting: it only has to exceed the start sequence (about 18 s worst case for Barbican `*/start` with the default client settings, plus the submit).
 
 **Rules**: `running` jobs, and `queued` jobs once stale (a fresh `queued` job is still inside the start sequence → `409`, retry); an `interrupted` callback without a cancel request means the cluster stopped the pod and is not final (decision 20); if stopping the job keeps failing, the poller does not finish the cancel, because the work may still be running.
 
@@ -533,29 +530,27 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 ### 18. No Job Write May Undo Another
 
-**Decision**: every job write is version-checked (`{job_id, version}` + `$inc version`) or guarded by the states it may leave, and none replaces the whole document. The one exception, `push_job_error`, only appends to `errors`. The full list is in [State Machine → Job writes and their guards](state-machine.md#job-writes-and-their-guards-b14).
+**Decision**: every job write is version-checked (`{job_id, version}` + `$inc version`) or guarded by the states it may leave, and none replaces the whole document. The one exception, `push_job_error`, only appends to `errors`. The full list is in [State Machine → Job writes and their guards](state-machine.md#job-writes-and-their-guards).
 
-**Rationale**: after submit, the start sequence replaced the whole job document keyed by `job_id` alone. A fast job's callback could finish first (`completed`, version 1, with its result); the replace then put it back to `running` at version 0 and dropped the result. `record_running` now promotes only a job still as inserted, and otherwise just fills in a missing executor id. Compensation's `→ failed` had no guard and no version bump, so it could overwrite a final state, or be overwritten by a writer holding the old version.
+**Rationale**: a fast job's callback can finish the job (`completed`, with its result) before the start sequence has recorded `running`; an unguarded write would put it back to `running` and drop the result. `record_running` therefore promotes only a job still as inserted, and otherwise just fills in a missing executor id. Likewise, compensation's `→ failed` is guarded and bumps the version, so it cannot overwrite a final state, or be overwritten by a writer holding the old version.
 
 ### 19. Missed Callbacks Are Settled from Evidence, Through the Callback's Path
 
 **Decision**: the executor reports `ExecutorJobState` (`Running`, `Succeeded`, `Failed`, `NotFound`). For a `running` job that has finished without a callback, the poller records `Completed` for `Succeeded`, `Failed` for `Failed`, and for `NotFound` reads the shared storage (`storage_shows_success`: the publish destination exists, or the deleted inbox is gone). Every terminal outcome, from the callback or the poller, goes through `jobs::finish::finish_job`. Finished jobs get `barbican_synced_at` once Barbican needs nothing more; the self-heal step reads only jobs without it.
 
 **Rationale**:
-- The poller marked every finished job without a callback `failed`, and the self-heal step then sent `publish_failure` for data that was committed.
-- Kubernetes reported a missing Job (removed 1 h after it finished, or deleted by a cancel) as `Completed`, and the mock executor reported unknown jobs as `Running`, so the executor state could not be trusted.
-- The self-heal step re-read every finished job on every tick, which grows without bound.
+- A finished job without a callback is not necessarily a failed one: its data may be committed, and `publish_failure` would then be wrong.
+- A missing Job (removed 1 h after it finished, or deleted by a cancel) proves neither success nor failure, so `NotFound` is a state of its own and the storage decides.
+- Without the `barbican_synced_at` marker, the self-heal step would re-read every finished job on every tick, which grows without bound.
 - One finishing path means a recovered success also notifies catalog/LTA and reaches Barbican exactly like a reported one.
 
 **Evidence rules**: `citadel-job` exits 0 only after a successful transfer/delete, so `Succeeded` is reliable. With `atomic_transfer` the publish destination appears only at the commit rename and the path is unique per inbox, so its existence proves the commit; without it, the inbox must also be empty. Citadel sees the same storage at the same paths (decision 14).
-
-**Remaining gap**: if the transfer commits but then fails to remove the inbox files, it reports `failed` although the data is published. That is a transfer bug, tracked separately.
 
 ### 20. Failed Runs Are Final; Cluster-Stopped Pods Are Rerun
 
 **Decision**: Kubernetes jobs use `backoffLimit: 0` and a `podFailurePolicy`: `Ignore` pods with the `DisruptionTarget` condition (eviction including node drains, preemption, taint eviction, pod GC after node loss), so a replacement pod continues the job; `FailJob` on any non-zero exit of `citadel-job`. On SIGTERM without success the job reports `interrupted`, which is not final: Citadel records an `interrupted` entry and leaves the job `running` (or ends it `cancelled` if it was `cancelling`). The fourth interruption (`MAX_INTERRUPTIONS = 3`) removes the Job and fails it with `too_many_interruptions`. Every run is safe to repeat: the atomic transfer removes stale temp dirs and uses a commit marker (`{leaf}.citadel-commit`) to finish an interrupted cleanup instead of copying again; delete treats a missing inbox as done; taking ownership of the inbox accepts entries already owned by the service account, so it is repeatable too (decision 23). Requires Kubernetes >= 1.26 and `CITADEL_INBOX_ATOMIC_TRANSFER=true`.
 
-**Rationale**: with `backoffLimit: 1`, a pod that exited 1 after reporting `failed` was run again, repeating a publish or delete that Barbican already considered failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
+**Rationale**: with a `backoffLimit` above 0, a pod that exits 1 after reporting `failed` would be run again, repeating a publish or delete that Barbican already considers failed. Simply disabling retries would turn every node drain into a failed publish that needs a user to act. The `DisruptionTarget` condition separates "the cluster stopped the pod" from "the job failed", so only the former is retried, by Kubernetes, without a user.
 
 **Alternatives considered**: Citadel resubmitting a new Job per attempt (more moving parts: attempt numbers on callbacks, one Job name per attempt; the rerun-safety work is the same); retrying every failure (repeats real failures); a commit point stored in MongoDB through the progress endpoint (needs the pod to report and read it; a file next to the destination is atomic with the rename and needs nothing else).
 
@@ -565,21 +560,17 @@ A pod killed hard after committing but before reporting ends `completed`: the po
 
 **Decision**: services run in production mode unless `CI_TESTING` is set to a non-empty value (`common::config::is_testing_mode`). Testing mode only allows a missing Keycloak URL (localhost default) and missing/static service tokens; every other check applies in both modes. Startup also rejects: an unparseable Keycloak or peer-service URL, empty realm/client ID, unsupported algorithm names, `0` for transfer and interval settings, an unknown executor name, and (Kubernetes) a missing `CITADEL_KUBE_CALLBACK_BASE_URL`.
 
-**Rationale**: production checks were opt-in through `PRODUCTION=true` (exact string), so forgetting or mistyping it disabled them silently. The localhost check matched only the exact default URL; requiring the URL in production replaces it without guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel accepted values its job pods reject, so every job failed; the job callback host was hard-coded to `citadel.citadel.svc`.
+**Rationale**: with opt-in production checks, a forgotten or mistyped variable would disable them silently. Requiring the Keycloak URL in production avoids guessing intent from host names (a localhost URL set deliberately, e.g. through a sidecar, is accepted). Citadel rejects at startup the values its job pods would reject, since otherwise every job would fail.
 
 ### 22. Copy Only the File the Scan Approved
 
 **Decision**: the transfer's scan records the `(device, inode)` of every file it approves (for an approved symlink, the resolved target's) and sends it with the path (`CopySource`). The copy worker opens regular entries with `O_NOFOLLOW` and checks the opened descriptor with `fstat`: a regular file with the same `(device, inode)`. Otherwise `SourceChangedDuringTransfer` fails the whole transfer at once (`TransferContext::abort`), with an audit event and a metric.
 
-**Rationale**: submitters write directly on the filesystem (possibly NFS) and own their files, so they can change an inbox during a transfer; the chmod lock covers only the top-level directory and owners can undo it. Swapping `sub/a.txt` for a symlink to a file outside the inbox after the scan copied that file into the warehouse. Checking the opened descriptor closes the window whatever changed along the path; `O_NOFOLLOW` alone would only cover the last component.
+**Rationale**: submitters write directly on the filesystem (possibly NFS) and own their files, so a path may no longer lead to the approved file when it is copied, e.g. when `sub/a.txt` is swapped for a symlink to a file outside the inbox. The take-over (decision 23) prevents that beforehand; this check is the second line. Checking the opened descriptor closes the window whatever changed along the path; `O_NOFOLLOW` alone would only cover the last component.
 
 **Alternatives considered**: stopping writes at the upload layer, freezing the whole tree (owners can undo it), moving the inbox out of reach (open NFS handles survive a rename), filesystem snapshots (Ceph possible, NFS not, and much more work), mounting only this inbox in the job pod (approved external symlinks may point elsewhere on the mount). All depend on infrastructure or are partial; the descriptor check works regardless of how uploads happen.
 
-**Not covered**: hard links made before the scan (the submitter can already read those files) and in-place content changes of an approved file during the copy (same inode).
-
-The full decision ledger lives in [Implementation Status](#implementation-status) and the per-topic documents above.
-
----
+**Not covered**: hard links made before the scan (the submitter can already read those files) and in-place content changes of an approved file during the copy (same inode), possible only through a descriptor opened before the take-over (decision 23).
 
 ### 23. Inbox Ownership on the Storage: Take Ownership Before Work
 
@@ -594,7 +585,7 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
   directories; read only). It has no job key, no MongoDB settings,
   and only the inbox volume and a shared `emptyDir`. It always exits 0 and
   writes its verdict to `/run/citadel/ownership.json`.
-- The **main container** keeps its old privileges (service uid, no
+- The **main container** is unprivileged (service uid, no
   capabilities). It reads the report; a failed or missing report fails the
   job with the report's code, sent in the callback (`result.error`) and
   forwarded to Barbican as the inbox's failure code. Otherwise it checks
@@ -624,12 +615,10 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
 
 **Rationale**:
 
-- *Closes the in-place change gap*: the user could previously rewrite an
-  approved file during the copy, because they owned it; the `chmod 555`
-  lock on the top directory did not stop them. After the take-over they
-  own nothing in the inbox. Only a file descriptor opened for writing
+- *Closes the in-place change gap*: the owner of a file can rewrite it
+  during the copy. After the take-over the user owns nothing in the inbox.
+  Only a file descriptor opened for writing
   before the take-over survives (accepted residual risk).
-- *One mechanism*: the `InboxLock` (`chmod 555`) is removed.
 - *Smallest privilege*: Kubernetes cannot give a non-root process a
   capability (no ambient capabilities), so the privileged step is a
   separate, short-lived container rather than the whole job running as root
@@ -642,15 +631,14 @@ tree for the service account (`CITADEL_SERVICE_UID`/`_GID`):
   the normal callback; a failing init container would only show up as a
   failed pod.
 
-**Revision (mode bits and descriptor walk)**: the first version only chowned
-(path-based `lchown`, `read_dir`) and left modes to the main container.
-A chown keeps the mode bits, so a directory the user had made `0777` stayed
-writable for them: they could still add files to a "frozen" tree, and
-could swap a sub-directory for a symlink between the check and the
-listing, steering the root init container (which mounts every inbox) into
-another user's inbox; in delete mode it would chown that inbox's
-directories. Fixing modes in the same step as the chown, and walking by
-descriptor, closes both. Cost: `CAP_FOWNER` in the init container.
+**Why modes and descriptors, not just a path-based chown**: a chown keeps
+the mode bits, so a directory the user had made `0777` would stay writable
+for them: they could still add files to a "frozen" tree, and could swap a
+sub-directory for a symlink between the check and the listing, steering the
+root init container (which mounts every inbox) into another user's inbox;
+in delete mode it would chown that inbox's directories. Setting modes in
+the same step as the chown, and walking by descriptor, closes both. Cost:
+`CAP_FOWNER` in the init container.
 Alternatives considered:
 
 - *Fail a publish whose directories are group/other-writable after the
@@ -664,7 +652,7 @@ Alternatives considered:
   descriptor walk already makes a redirect impossible.
 
 **Requirements** (details and a verification checklist: [security considerations, Filesystem Requirements](security-considerations.md#filesystem-requirements)): storage whose clients may chown (CephFS; NFS only without
-`root_squash`, which is not supported). Job pods no longer set `fsGroup`:
+`root_squash`, which is not supported). Job pods do not set `fsGroup`:
 the kubelet would recursively change the group of the users' files on every
 pod start.
 
@@ -698,7 +686,7 @@ Citadel checks at startup (production, ownership enforced) that the helper
 is root-owned with the setuid bit and that its config names
 `CITADEL_INBOX_BASE_PATH`.
 
-**Options considered** (the user favoured 3 or 4; 3 was the least work):
+**Options considered**:
 
 | Option | How | Pros | Cons |
 |--------|-----|------|------|
@@ -720,7 +708,7 @@ bit has no effect there. Option 4 remains the way to drop
 ### 25. Each Job Signs Its Requests With Its Own Key
 
 **Decision**: a job proves *which* job it is. Citadel's callback secret
-(`CITADEL_JOB_CALLBACK_SECRET_FILE`, decision 15) becomes a **master** that
+(`CITADEL_JOB_CALLBACK_SECRET_FILE`, decision 15) is a **master** that
 never leaves Citadel. Each job gets only its own key:
 
 ```text
@@ -746,13 +734,12 @@ signature = "v1=" || hex(HMAC-SHA256(job_key, "v1\n" || METHOD || "\n" || PATH |
   no job could authenticate.
 - Logic: `jobs/job_key.rs` (shared by Citadel and `citadel-job`).
 
-**Rationale**: before, one shared secret was mounted into every job pod and
-sent verbatim in `X-Callback-Secret`, and `job_id` came from the body. Any
-job pod (which processes untrusted content) could therefore settle **any**
-job: report `completed` for a publish that never ran (Barbican
+**Rationale**: job pods process untrusted content. With one secret shared by
+all of them, any job pod could settle **any** job:
+report `completed` for a publish that never ran (Barbican
 `publish_complete`, catalog and LTA notifications) or `interrupted` for
-someone else's job. `timestamp` and `nonce` were not covered by any MAC.
-Now a pod holds no other job's key and cannot learn the master; changing
+someone else's job. With per-job keys a pod holds no other job's key and cannot
+learn the master; changing
 any byte of a request breaks its signature.
 
 **Alternatives considered**:
@@ -760,13 +747,11 @@ any byte of a request breaks its signature.
 | Option | Why not |
 |--------|---------|
 | Projected service-account token (audience `citadel`), verified with the TokenReview API and mapped to the job via pod labels | One Kubernetes API call per callback, more RBAC, and the mock executor would need a different path |
-| Keep the shared secret, add a request MAC | Any job could still act for any other job |
+| One shared secret with a request MAC | Any job could still act for any other job |
 | Accept terminal callbacks only from `running`/`cancelling` | Breaks fast jobs: a job is recorded `running` only after `submit` returns, and its callback may arrive first (`job_start::record_running`). With per-job keys only the job itself can report, so the state rule adds nothing |
 
 **Requirements**: Citadel's service account needs `create`, `patch` and
-`delete` on `secrets` in the job namespace (besides `jobs`). The shared
-`CITADEL_KUBE_CALLBACK_SECRET` Secret in the job namespace is no longer
-used.
+`delete` on `secrets` in the job namespace (besides `jobs`).
 
 **Not covered / trade-offs**:
 
@@ -776,8 +761,8 @@ used.
   evidence (decision 19), so results are not lost, only reported later.
   Rotate between batches, or extend `callback_secret` to accept the previous
   master for a while if this becomes a problem.
-- A **compromised Citadel** can derive every key (it has the master); that
-  is no worse than before.
+- A **compromised Citadel** can derive every key (it has the master).
+  It also controls every job directly, so this adds nothing.
 - An admin JWT (operator path) still acts on any job, by design.
 
 ### 26. A Byte Budget per Publish
@@ -804,7 +789,7 @@ The failure code is `max_total_bytes_exceeded` (cap) or
 `declared_size_exceeded` (declared size); both are forwarded to Barbican as
 the inbox's failure, so the user learns which limit they hit.
 
-**Rationale**: there was a file-count limit but no byte limit, so one inbox
+**Rationale**: a file-count limit alone does not bound bytes: one inbox
 could fill the warehouse filesystem and fail every other publish. The scan's
 total cannot be trusted as the limit: it counts a directory reached through
 several symlinks once while the copy writes it each time (up to
@@ -829,67 +814,44 @@ budget is per publish, not per user.
 
 ### 27. External Symlinks Only Into Allowed Roots; Job Volumes From a File
 
-> **Superseded in part by [decision 28](#28-destinations-and-a-volume-catalog)**:
-> the job volumes file format below (inline `inbox`/`protected` sources,
-> `link_sources` with `mount_path`/`source`) and the rule that the warehouse
-> is always forbidden for symlinks are replaced there (volume catalog plus
-> places; destinations readable when listed as link sources; `.citadel-`
-> components refused). The rest still applies.
-
 **Decision**: a symlink in an inbox whose target (after resolving every link)
 lies outside the inbox is published only if the canonical target is under
 an **allowed root** and under none of the **forbidden areas**: the inbox base
-(other users' inboxes), the warehouse (`CITADEL_PROTECTED_BASE_PATH`), and
-Citadel's own job paths `/etc/citadel` and `/run/citadel`
+(other users' inboxes), Citadel's own job paths `/etc/citadel` and
+`/run/citadel`, and any path with a component containing `.citadel-`
 (`storage::transfer::ExternalPolicy`, used by both the scan and the copy).
-The boolean `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` is removed; setting it
-is a startup error.
 
 - **Roots, Kubernetes**: the `link_sources` of the job volumes file
-  (`CITADEL_KUBE_JOB_VOLUMES_FILE`). Each is mounted **read-only** at its
-  `mount_path` in the job's main container (not in the take-over init
-  container), and that path is a root. Setting
+  (`CITADEL_KUBE_JOB_VOLUMES_FILE`, decision 28). Each entry's `path` is a
+  root; its volumes are mounted in the job's main container (not in the
+  take-over init container), **read-only** unless the job also writes there. Setting
   `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` as well is a startup error (one
   source of truth).
 - **Roots, mock executor**: `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS`
   (comma-separated absolute paths).
 - Roots reach jobs as `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS`. At startup
   (service and job) each root must be absolute with plain segments, not `/`,
-  without `,`, and must not equal, contain or lie inside the inbox base, the
-  warehouse or `/etc/citadel` / `/run/citadel`. At transfer time roots and
+  without `,`, and must not equal, contain or lie inside the inbox base,
+  `/etc/citadel` or `/run/citadel`. At transfer time roots and
   areas are canonicalized, so a root that is a symlink into a forbidden area
   grants nothing there, and a root that is not mounted grants nothing.
-- **No owner check** (decided with the user): the job reads as the service
+- **No owner check** (by decision): the job reads as the service
   account, so anything under a root that the service account can read can
   be published by any user who links to it. Operators must only list roots
   whose content every inbox owner may publish.
 
-**Job volumes file** (`jobs/executor/job_volumes.rs`), which replaces
-`CITADEL_KUBE_INBOX_PVC` / `CITADEL_KUBE_PROTECTED_PVC` (setting either is a
-startup error):
-
-```json
-{
-  "inbox":     { "hostPath": { "path": "/data/inboxes", "type": "Directory" } },
-  "protected": { "nfs": { "server": "nfs.example.org", "path": "/warehouse" } },
-  "link_sources": [
-    { "mount_path": "/data/user", "source": { "hostPath": { "path": "/data/user" } } }
-  ]
-}
-```
-
-Each value is a Kubernetes volume source without `name`, limited to
+**Job volumes file** (`jobs/executor/job_volumes.rs`): job storage is
+described in a JSON file with Kubernetes volume sources, limited to
 `hostPath`, `nfs`, `persistentVolumeClaim`, `cephfs` and `csi`; unknown keys
-are refused. `inbox` is mounted at `CITADEL_INBOX_BASE_PATH` (main and init
-container), `protected` at `CITADEL_PROTECTED_BASE_PATH`. Required with the
-Kubernetes executor.
+are refused. Required with the Kubernetes executor. Format and mount rules:
+[decision 28](#28-destinations-and-a-volume-catalog).
 
-**Rationale**: with the boolean set, a publish copied anything the job pod
-could read into the user's warehouse path: the warehouse itself, every inbox
-on the shared volume (including service-owned ones being published), the
-job's key, the image's files. Users do need to link to unmanaged areas of
-the shared filesystem, so the option is narrowed to explicit roots rather
-than removed. The deployment mounts the shared filesystem with `hostPath`
+**Rationale**: following any external symlink would let a publish copy
+anything the job pod can read into the user's warehouse path: other
+warehouse data, every inbox on the shared volume (including service-owned
+ones being published), the job's key, the image's files. Users do need to
+link to unmanaged areas of the shared filesystem, so explicit roots are
+allowed instead of refusing external symlinks altogether. The deployment mounts the shared filesystem with `hostPath`
 (Ceph mounted on every host) and NFS; PVC names could not express that, so
 job volumes come from the operator in Kubernetes' own schema. The allowed
 volume types are storage only: a Secret or ConfigMap as a link source would
@@ -901,9 +863,6 @@ container.
 the unmanaged areas); a conservative POSIX check that the inbox owner could
 read the target (not adopted, see above); a plain list of `hostPath` roots
 (cannot express NFS or CSI).
-
-**Not covered**: several warehouse destinations (publishing into different
-areas of Ceph or the NFS storage). Added by decision 28.
 
 ### 28. Destinations and a Volume Catalog
 
@@ -952,8 +911,7 @@ names one (`InboxDB.destination`) and publishes to `{destination path}/
   job's warehouse root for the transfer's containment check) come from the
   job's destination (`JobType::PublishInbox.destination`, snapshotted from
   the inbox). The poller's storage evidence uses the same path.
-- **Symlink policy** (`storage::transfer::ExternalPolicy`, replacing parts
-  of decision 27): allowed under a link-source path; refused under the
+- **Symlink policy** (`storage::transfer::ExternalPolicy`, decision 27): allowed under a link-source path; refused under the
   inbox base, under Citadel's own paths, and for any path component
   containing `.citadel-` (another publish's temporary directory or commit
   marker, or this job's own output). A destination, the job's own
@@ -982,7 +940,7 @@ context and the take-over init container).
 
 **Not covered / documented risks**:
 
-- **Volume-source overlap is not checked** (decided with the user). Mount
+- **Volume-source overlap is not checked** (by decision). Mount
   paths are compared, sources are not: a link source whose host directory
   contains the inbox base or a destination (e.g. a `hostPath` of `/data`)
   exposes other users' inboxes, or published and in-progress data, to
@@ -1013,13 +971,13 @@ today.
 
 - HTTP server with routing, `/health`, `/ready` (axum 0.8)
 - JWT validation with JWKS caching, algorithm whitelist, `alg: none` rejection
-- Role-based authorization (`admin` / `write` / `read`; there is no `internal` role — D9)
-- Auth config parsed by `common::AuthConfig::from_env_prefixed("CITADEL")` (D10)
-- Job routes accept an admin JWT or a `citadel-job` request signed with its own job key (decision 25); router built by `create_app` (D11)
-- Citadel → Barbican service token (client credentials, cached, refresh-on-401) (D11)
+- Role-based authorization (`admin` / `write` / `read`)
+- Auth config parsed by `common::AuthConfig::from_env_prefixed("CITADEL")`
+- Job routes accept an admin JWT or a `citadel-job` request signed with its own job key (decision 25); router built by `create_app`
+- Citadel → Barbican service token (client credentials, cached, refresh-on-401)
 - Compensation (`*_failure` + job `failed`) after post-start failures in create/publish/delete
 - MongoDB connectivity and `jobs` / `callback_nonces` collection helpers
-- Job model (`JobDB`); per-type in-flight quota (`count_in_flight_jobs`, 429 when saturated — D8)
+- Job model (`JobDB`); per-type in-flight quota (`count_in_flight_jobs`, 429 when saturated)
 - Barbican client (`InboxTransitioner`) with exponential-backoff retry, 409 conflict handling, and a circuit breaker (30 s cooldown, then a single half-open test call)
 - Storage manager with path traversal validation
 - **Inbox take-over** before every publish/delete (init container, decision 23)
@@ -1027,7 +985,7 @@ today.
   symlink loop detection (active-chain `(dev, ino)`), multi-layer external
   symlink validation, TOCTOU-safe chain resolution, producer/consumer
   pipeline over a bounded channel, parallel chunked copy, SHA-512 verify,
-  per-file atomic rename, temp-dir + rename **atomic commit**, manifest
+  temp-dir + rename **atomic commit**, manifest
   rollback, delete-after-verify
 - **Inbox security configuration** (`InboxConfig` nested in `CitadelConfig`):
   external-symlink policy, recursion/symlink-depth, path-length,
@@ -1077,7 +1035,7 @@ sync with the code.
 
 ### Performance Optimizations
 
-- **JWKS Caching**: 60-second refresh (configurable), 1/minute rate limit
+- **JWKS Caching**: 60-second refresh (configurable); an unknown `kid` forces a refresh at most every 10 s
 - **Parallel Transfers**: semaphore-bounded concurrency (default 4)
 - **Connection Pooling**: reqwest and MongoDB connection reuse
 
@@ -1096,8 +1054,8 @@ sync with the code.
 
 1. **External clients** (via Barbican): JWT with user roles (`read`, `write`, `admin`)
 2. **Service callers** of the Citadel API: JWT validated against Keycloak JWKS
-3. **Job routes** (callback/progress): admin JWT, or (no `Authorization` header) `X-Citadel-Signature` with the job's own key (constant-time verify; master hot-reloaded; decision 25) + timestamp + nonce validation (D11)
-4. **Outbound to Barbican**: client-credentials service token with `barbican` in `aud` (D11)
+3. **Job routes** (callback/progress): admin JWT, or (no `Authorization` header) `X-Citadel-Signature` with the job's own key (constant-time verify; master hot-reloaded; decision 25) + timestamp + nonce validation
+4. **Outbound to Barbican**: client-credentials service token with `barbican` in `aud`
 5. **MongoDB**: native authentication/TLS (environment-dependent)
 
 ### Authorization Model

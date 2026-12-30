@@ -19,8 +19,8 @@ This document explains how the `common` crate fits into the data warehouse inges
 
 The data warehouse ingestion system has two services:
 
-- [**Barbican**](../../barbican/src/docs/README.md) — the user-facing frontend that manages **inbox metadata** (CRUD) and orchestrates lifecycle operations.
-- [**Citadel**](../../citadel/src/docs/README.md) — the backend that controls the **protected data areas** (file creation, transfer, deletion, job execution) and notifies downstream systems.
+- [**Barbican**](../../../barbican/src/docs/README.md) — the user-facing frontend that manages **inbox metadata** (CRUD) and orchestrates lifecycle operations.
+- [**Citadel**](../../../citadel/src/docs/README.md) — the backend that controls the **protected data areas** (file creation, transfer, deletion, job execution) and notifies downstream systems.
 
 Barbican and Citadel must agree on a single vocabulary for inboxes: what an inbox is, what states it can be in, how progress is reported, and how errors are shaped. If these types drifted between the two services, coordination (state transitions, job callbacks, shared MongoDB collections) would break silently.
 
@@ -72,8 +72,8 @@ responses, `*/start|progress|complete|failure` requests, and the shared
 `ErrorBody`) live in `common::api`, so a shape mismatch is a compile error.
 See [api.md](api.md).
 
-`common::warehouse` holds the `warehouse_path` rules both services apply
-: `relative_warehouse_path` (the path under the
+`common::warehouse` holds the `warehouse_path` rules both services apply:
+`relative_warehouse_path` (the path under the
 warehouse root; plain segments only, no `.`/`..`, no `.citadel-` (reserved,
 `RESERVED_INFIX`), not empty) and
 `canonical_warehouse_path` (the single stored spelling, `/a/b`), plus the
@@ -247,5 +247,5 @@ Per the workspace `AGENTS.md`:
 - [infrastructure.md](infrastructure.md) - Shared utilities
 - [testing.md](testing.md) - Test utilities and conventions
 - [auth.md](auth.md) - Authentication configuration (D10)
-- [Barbican Documentation](../../barbican/src/docs/README.md) - Frontend service
-- [Citadel Documentation](../../citadel/src/docs/README.md) - Backend service
+- [Barbican Documentation](../../../barbican/src/docs/README.md) - Frontend service
+- [Citadel Documentation](../../../citadel/src/docs/README.md) - Backend service

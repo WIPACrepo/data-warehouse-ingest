@@ -76,10 +76,10 @@ barbican/src/
 ├── main.rs              # Application entry point
 ├── lib.rs               # Library exports, AppState, create_app, serve
 ├── config.rs            # Service env config (auth is common::AuthConfig::from_env_prefixed("BARBICAN"), D10)
-├── db.rs                # ensure_inbox_indexes (unique warehouse_path, P1.5)
-├── metrics.rs           # BarbicanMetrics: inboxes_total gauge + api_requests_total counter (P4.3)
+├── db.rs                # ensure_inbox_indexes (unique warehouse_path)
+├── metrics.rs           # BarbicanMetrics: inboxes_total gauge + api_requests_total counter
 ├── clients/
-│   └── citadel.rs       # CitadelClient: triggers on Citadel /create|publish|delete (D9); refreshing Bearer service token
+│   └── citadel.rs       # CitadelClient: triggers on Citadel /create|publish|delete; refreshing Bearer service token
 ├── handlers/
 │   ├── create_inbox.rs  # POST /api/v1/inbox (202 envelope)
 │   ├── get_inbox.rs     # GET /api/v1/inbox/{id}

@@ -15,19 +15,12 @@ by both services (decision **D-B1.5**).
 
 ## Why This Module Exists
 
-Barbican and Citadel are deployed separately and talk over HTTP. Each used to
-define its own copy of every request and response body, and the copies
-drifted:
+Barbican and Citadel are deployed separately and talk over HTTP. If each
+defined its own copy of the request and response bodies, the copies could
+drift apart, and a unit-test stub returning the shape its own side expects
+would hide it.
 
-- Barbican expected Citadel's trigger response to be `{job_id, message}`.
-  Citadel actually sent `{inbox_id, inbox_path, status}` (create) or
-  `{job_id, inbox_id, status, job_type}` (publish/delete). Every successful
-  trigger therefore failed to parse, and Barbican marked healthy inboxes
-  `failed`.
-- A unit-test stub returned the shape Barbican expected, not the one Citadel
-  sent, so the tests passed.
-
-With one shared definition, a mismatch like this is a compile error.
+With one shared definition, a mismatch is a compile error.
 
 ## The Rule
 
@@ -99,7 +92,7 @@ type and re-encodes it, so the JSON format itself is pinned. It also checks:
 
 - missing counters default to `0`;
 - `JobStartedResponse` without `message` still parses;
-- the old, wrong `{job_id, message}` shape is **rejected** (regression test).
+- a `{job_id, message}` body, which lacks required fields, is **rejected**.
 
 ## Changing a Wire Type
 

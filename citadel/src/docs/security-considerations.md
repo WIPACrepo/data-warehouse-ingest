@@ -10,7 +10,7 @@ response for the recursive transfer engine
 
 - [Threat Model](#threat-model)
 - [Symlink Attack Vectors](#symlink-attack-vectors)
-- [Mitigations](#mitigations)
+- [Mitigations](#mitigations-summary)
 - [Filesystem Requirements](#filesystem-requirements)
 - [Job Callback Replay Protection](#job-callback-replay-protection)
 - [Accepted Risks](#accepted-risks)
@@ -199,8 +199,8 @@ Job pods process untrusted user content, so they get as little as possible:
 
 | Credential | Job pod has it? | Notes |
 |------------|-----------------|-------|
-| MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response (architecture decision 13). Previously the full URI, credentials included, was a plain pod env var |
-| Per-job key | Yes, its own only (per-job Secret `citadel-job-{job_id}-key`, read-only volume) | Signs the job's callback and progress requests; valid for its own job only. Derived from Citadel's master secret, which is never mounted into job pods ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)). Previously one shared secret was mounted into every job pod, so any job could settle any other job |
+| MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response (architecture decision 13). |
+| Per-job key | Yes, its own only (per-job Secret `citadel-job-{job_id}-key`, read-only volume) | Signs the job's callback and progress requests; valid for its own job only. Derived from Citadel's master secret, which is never mounted into job pods ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)). |
 | Kubernetes API token | **No** (`automountServiceAccountToken: false`) | Neither container calls the API. Pods also run with seccomp `RuntimeDefault`; the image's default user is `1000:1000`, not root |
 
 ## Inbox Take-Over (DESIGN_GOALS F11)
@@ -274,7 +274,7 @@ mkinbox rerun`. Some ownership tests (such as
 
 ## Job Callback Replay Protection
 
-The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/callback` (terminal result) and `POST /api/v1/job/progress` (periodic counts). Both routes accept two credentials (D11, [`middleware/job_auth.rs`](../middleware/job_auth.rs)): a Bearer JWT with Citadel `admin` (manual operator action; the JWT signature and `exp` are its replay protection, and the caller's `sub` is logged), or — with **no** `Authorization` header — the worker credentials below. A present `Authorization` header is authoritative: an invalid (`401`) or non-admin (`403`) token is rejected even if a valid `X-Citadel-Signature` accompanies it, so a leaked low-privilege JWT cannot be combined with a job's signature. On the worker path, both routes run the same checks: the signature in `middleware/job_auth.rs`, the rest in `authenticate_job_caller` ([`handlers/job_callback.rs`](../handlers/job_callback.rs); `timestamp` and `nonce` are mandatory there, missing → `401 auth_error`):
+The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/callback` (terminal result) and `POST /api/v1/job/progress` (periodic counts). Both routes accept two credentials ([`middleware/job_auth.rs`](../middleware/job_auth.rs)): a Bearer JWT with Citadel `admin` (manual operator action; the JWT signature and `exp` are its replay protection, and the caller's `sub` is logged), or — with **no** `Authorization` header — the worker credentials below. A present `Authorization` header is authoritative: an invalid (`401`) or non-admin (`403`) token is rejected even if a valid `X-Citadel-Signature` accompanies it, so a leaked low-privilege JWT cannot be combined with a job's signature. On the worker path, both routes run the same checks: the signature in `middleware/job_auth.rs`, the rest in `authenticate_job_caller` ([`handlers/job_callback.rs`](../handlers/job_callback.rs); `timestamp` and `nonce` are mandatory there, missing → `401 auth_error`):
 
 | Check | Rule |
 |-------|------|
@@ -285,9 +285,7 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
 
 **Fresh credentials per send.** `citadel-job` mints a new `timestamp` (`Utc::now()`) and UUID v4 `nonce` for **every** send attempt — each callback attempt (initial + 2 retries) and each progress attempt (up to 3) — via `build_callback_request` / `build_progress_request` in [`job_main.rs`](../job_main.rs). A retry therefore never looks like a replay, and the 300 s window bounds only in-flight delay, not job duration.
 
-> **Fixed defect**: previously the worker captured one timestamp and nonce when it started (`JobConfig::from_env`) and reused them for the completion callback and its retries. Any job running longer than 5 minutes therefore had its callback rejected as `callback_timestamp_expired`, and a retry reused an already-stored nonce. The Kubernetes executor also injected `CITADEL_CALLBACK_TIMESTAMP` / `CITADEL_CALLBACK_NONCE`, which the worker never read. The executor no longer sets these variables ([`jobs/executor/kubernetes.rs`](../jobs/executor/kubernetes.rs)).
-
-**Residual risk:** a captured request cannot be replayed verbatim: while its nonce row is live it is rejected as reused, and the row lives until `timestamp + 300 s`, exactly when the timestamp leaves the acceptance window. (It used to expire 300 s after *receipt*; a request stamped up to 60 s in the future could then be replayed for up to 60 s. Fixed since.) Because `timestamp` and `nonce` are inside the signed body, they cannot be swapped on a captured request. An attacker who holds a job's key can mint new requests for that job only; only the master (held by Citadel alone) yields keys for every job. Keys never travel in requests, only signatures; TLS / in-cluster network policy still protect the request contents. Rotating the master invalidates running jobs' keys; the poller then settles those jobs (architecture decision 19). Any holder of a Citadel `admin` JWT can also report job results; protect that role accordingly.
+**Residual risk:** a captured request cannot be replayed verbatim: while its nonce row is live it is rejected as reused, and the row lives until `timestamp + 300 s`, exactly when the timestamp leaves the acceptance window. Because `timestamp` and `nonce` are inside the signed body, they cannot be swapped on a captured request. An attacker who holds a job's key can mint new requests for that job only; only the master (held by Citadel alone) yields keys for every job. Keys never travel in requests, only signatures; TLS / in-cluster network policy still protect the request contents. Rotating the master invalidates running jobs' keys; the poller then settles those jobs (architecture decision 19). Any holder of a Citadel `admin` JWT can also report job results; protect that role accordingly.
 
 ## Accepted Risks
 
@@ -319,7 +317,7 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
    write from another client, and writes through a shared `mmap` update
    `mtime` only on write-back. Meanwhile, users should close all handles to
    their files before publishing.
-2. **Hard links** (see vector 4). A publish now **refuses** any
+2. **Hard links** (see vector 4). A publish **refuses** any
    non-directory with more than one link (`hard_link`): taking ownership of
    it would also take the other link's file. This also rejects legitimate
    hard links inside one inbox; users must upload separate copies. A delete

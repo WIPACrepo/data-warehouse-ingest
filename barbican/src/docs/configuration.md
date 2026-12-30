@@ -73,8 +73,7 @@ with status 1 before MongoDB is contacted.
 - `Config::from_env()`: unset variables take their defaults, but a malformed
   `BARBICAN_CITADEL_API_TIMEOUT_SECS` (`u64`), `BARBICAN_CITADEL_API_RETRY_MAX`
   (`u32`) or `BARBICAN_PROMETHEUS_PORT` (`u16`) is an error naming the
-  variable (surrounding whitespace is trimmed). These used to fall back to
-  the default silently.
+  variable (surrounding whitespace is trimmed).
 - `AuthConfig::from_env_prefixed`: see
   [Keycloak Authentication](#keycloak-authentication).
 - `ServiceTokenSource::from_env`: see
@@ -133,7 +132,7 @@ Configuration for MongoDB connectivity.
 
 > The unique index on `{destination, warehouse_path}`
 > (`uniq_destination_warehouse_path`, created
-> idempotently at startup — P1.5/D3) lives in this database's `inboxes`
+> idempotently at startup) lives in this database's `inboxes`
 > collection; a duplicate insert surfaces as `409 Conflict`.
 
 ### Connection String Formats
@@ -179,25 +178,12 @@ own variable namespace. Barbican's `Config` has **no** auth fields.
 | `BARBICAN_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17 needs `.../auth`). Must be an `http(s)` URL; a trailing `/` is trimmed |
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` claim. Keycloak only puts the client ID in `aud` when an **audience mapper** is configured on the client |
-| ~~`BARBICAN_REQUIRED_ROLES`~~ | — | **Removed**: roles are fixed per route (`read`/`write`/`admin`, see [Authentication](authentication.md#where-roles-are-checked)). Setting it is a startup error |
+| `BARBICAN_REQUIRED_ROLES` | *(must be unset)* | Roles are fixed per route (`read`/`write`/`admin`, see [Authentication](authentication.md#where-roles-are-checked)). Setting it is a startup error |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated JWT algorithm allow-list, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`, `ES512`) is a startup error |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval in seconds (minimum `60`) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
 | `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` in milliseconds (maximum `60000`) |
 | `CI_TESTING` *(global, unprefixed)* | unset | Any non-empty value selects testing mode: `BARBICAN_KEYCLOAK_URL` may be unset and the Citadel service token may be missing or a static file. Unset = production mode ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
-
-> **Removed variables.** `BARBICAN_KEYCLOAK_CLIENT_SECRET` no longer exists
-> (it was required at startup but never used — validation is JWKS-based).
-> The unprefixed `KEYCLOAK_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`,
-> `REQUIRED_ROLES`, `ALLOWED_ALGORITHMS`, `JWKS_REFRESH_SECS` and
-> `TOKEN_LEEWAY_MS` are **no longer read** by Barbican; previously these were
-> what the auth layer actually consumed, so the documented `BARBICAN_*`
-> names had no effect. Migrate any deployment that set the unprefixed names.
-
-> There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints
-> require the Barbican client role `citadel` (or `admin`), fixed in code as
-> `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
-> [Authentication](authentication.md#citadel--barbican)).
 
 ### Startup validation
 
@@ -206,16 +192,15 @@ status 1) when:
 
 - a numeric variable (`BARBICAN_JWKS_REFRESH_SECS`, `BARBICAN_TOKEN_LEEWAY_MS`)
   is not a non-negative integer — the message names the variable;
-- the removed `BARBICAN_REQUIRED_ROLES` is set;
+- `BARBICAN_REQUIRED_ROLES` is set;
 - `BARBICAN_ALLOWED_ALGORITHMS` is empty or contains `HS*` / `none`;
 - `BARBICAN_JWKS_REFRESH_SECS` < 60, `BARBICAN_JWKS_MAX_STALE_SECS` < `BARBICAN_JWKS_REFRESH_SECS`, or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
 - `BARBICAN_KEYCLOAK_URL` is unset in production mode, or is not an `http(s)` URL;
 - `BARBICAN_KEYCLOAK_REALM` / `BARBICAN_KEYCLOAK_CLIENT_ID` is empty, or `BARBICAN_ALLOWED_ALGORITHMS` names an unsupported algorithm;
 - `BARBICAN_CITADEL_API_URL` is not an `http(s)` URL.
 
-> There is **no `BARBICAN_INTERNAL_ROLES`**: the state-transition endpoints
-> require the Barbican client role `citadel` (or `admin`), fixed in code as
-> `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
+> The state-transition endpoints require the Barbican client role `citadel`
+> (or `admin`), fixed in code as `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
 > [Authentication](authentication.md#citadel--barbican)).
 
 ### Derived URLs
@@ -419,7 +404,7 @@ Host: barbican:9091
 
 Served from **Barbican's own registry** via
 `common::start_metrics_server_with_router` (bound `0.0.0.0:{prometheus_port}`).
-Two Barbican-owned instruments (P4.3):
+Two Barbican-owned instruments:
 
 - `barbican_inboxes_total{status}` — a **gauge** refreshed on a 30 s
   background interval (`find_many` grouped by status; `set()` semantics, so
@@ -492,8 +477,7 @@ publish accept `write` only (`admin` always passes). Fixed in code, not
 configurable.
 
 **State-transition endpoints** require the fixed role `citadel` (or
-`admin`). It is not configurable; `BARBICAN_INTERNAL_ROLES` does **not
-exist**.
+`admin`). It is not configurable.
 
 ### JWKS Cache Settings
 

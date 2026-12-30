@@ -99,7 +99,7 @@ pub struct InboxDB {
 ### Trigger Pattern
 
 Barbican automatically triggers **Citadel** operations (the single outward
-cross-service edge, D9) when external clients perform certain actions. The
+cross-service edge) when external clients perform certain actions. The
 triggers are `POST /api/v1/inbox/{id}/create|publish|delete` **on the Citadel
 service** (`barbican/src/clients/citadel.rs`). Barbican's own `create/start`,
 `publish/start`, etc. action endpoints are invoked **by Citadel**
@@ -107,14 +107,12 @@ service** (`barbican/src/clients/citadel.rs`). Barbican's own `create/start`,
 
 | Client Action | Barbican waits for Citadel? | Citadel Trigger (on Citadel) | Barbican Response |
 |---------------|-----------------------------|------------------------------|-------------------|
-| `POST /api/v1/inbox` | No (fire-and-forget, D2) | `POST /api/v1/inbox/{id}/create` (body `CreateInboxRequest`) | 202 Accepted, inbox `active` |
+| `POST /api/v1/inbox` | No (fire-and-forget) | `POST /api/v1/inbox/{id}/create` (body `CreateInboxRequest`) | 202 Accepted, inbox `active` |
 | `POST /api/v1/inbox/{id}/publish` | **Yes** (D-B1.2) | `POST /api/v1/inbox/{id}/publish` (body `{}`) | Citadel's outcome: 202 + `job_id`, or its error |
 | `DELETE /api/v1/inbox/{id}` | **Yes** (D-B1.2) | `POST /api/v1/inbox/{id}/delete` (body `{}`) | Citadel's outcome: 202 + `job_id`, or its error |
 
 All request and response bodies are the shared wire types in `common::api`
-(D-B1.5), so Barbican and Citadel cannot disagree about their shape. (They
-did: Barbican expected `{job_id, message}`, which Citadel never sent, so
-every successful trigger was treated as a failure.)
+(D-B1.5), so Barbican and Citadel cannot disagree about their shape.
 
 ### Who Changes the Inbox State (D-B1.1)
 
@@ -123,17 +121,12 @@ handlers never write `creating`, `publishing` or `deleting`; Citadel does,
 by calling `create/start`, `publish/start` or `delete/start` while it handles
 the trigger.
 
-Previously Barbican moved the inbox to `publishing`/`deleting` *before*
-triggering Citadel. Citadel's `*/start` then found the inbox in the wrong
-state and got 422, so every publish and delete started through Barbican
-failed.
-
 **Rejected alternative:** let `*/start` also accept `publishing`/`deleting`
 when no job is recorded. This was rejected because:
 - two places would write the same state change;
-- a temporary Citadel 429 (queue full) would make the D2 fallback mark the
+- a temporary Citadel 429 (queue full) would make the create-style fallback mark the
   inbox `failed`, and a `failed` inbox can never be published again;
-- the D2 fallback keeps `current_job_id`, which would block a later delete.
+- that fallback keeps `current_job_id`, which would block a later delete.
 
 ### Publish and Delete: Synchronous Trigger (D-B1.2)
 
@@ -177,12 +170,12 @@ the `JoinHandle`; dropping a `JoinHandle` does not cancel the task, so the
 trigger always finishes (its result is then only logged). Citadel protects
 its own start sequence the same way.
 
-### Create: Fire-and-Forget (D2)
+### Create: Fire-and-Forget
 
-Create is unchanged: the handler returns 202 (`active`) and triggers Citadel
+The handler returns 202 (`active`) and triggers Citadel
 in a spawned task. If the trigger fails, `apply_trigger_failure` moves an
 inbox still `active`/`creating` to `failed` (`citadel_trigger_failed`). This
-fallback now applies to create only.
+fallback applies to create only.
 
 ```rust
 // handlers/create_inbox.rs (abridged)
@@ -231,8 +224,6 @@ BARBICAN_CITADEL_CLIENT_ID=barbican
 BARBICAN_CITADEL_CLIENT_SECRET=...
 ```
 
-(`BARBICAN_CITADEL_TRIGGER_RETRY_MS` does **not** exist — see Retry Logic.)
-
 **Timeout budget.** A publish/delete request waits for Citadel's whole
 start sequence, which waits for Barbican's `*/start`. Every wait must fit
 inside the one that carries it:
@@ -244,8 +235,8 @@ inside the one that carries it:
 | Barbican → Citadel trigger, total incl. retries (5 s connect timeout per attempt) | `BARBICAN_CITADEL_API_TIMEOUT_SECS`; keep it **above** `CITADEL_REQUEST_TIMEOUT_SECS` so Barbican hears Citadel's answer (not checkable across services) | 30 s |
 | Barbican request timeout (publish/delete wait for the trigger) | `BARBICAN_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 45 s |
 
-Each request timeout used to be a fixed 10 s for every route, which cut off
-slow but successful starts: the user got a `500` while the operation ran.
+The bounds are ordered so that a slow but successful start is not cut off
+while the operation runs.
 
 Running out of `BARBICAN_CITADEL_API_TIMEOUT_SECS` is `502` "outcome
 unknown" (Citadel may have started the operation).
@@ -408,8 +399,7 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
 ```
 
 **Citadel → Barbican** (`*/{start,progress,complete,failure}`):
-- Citadel sends a Bearer token on every call. (Previously it sent none, so
-  every call was rejected by Barbican's auth layer.)
+- Citadel sends a Bearer token on every call.
 - Barbican requires a valid JWT whose `aud` contains
   `BARBICAN_KEYCLOAK_CLIENT_ID` and that holds the Barbican client role
   **`citadel`** (or `admin`); anything else gets `403`.
@@ -426,12 +416,10 @@ BARBICAN_CITADEL_CLIENT_SECRET=...   # from a Kubernetes Secret
   `CI_TESTING` is set). See
   [Configuration → Citadel service token](configuration.md#citadel-service-token).
 
-> **Changed:** these 12 action endpoints used to
-> accept any valid Bearer token (D9), so any Barbican user could fabricate
-> inbox state. They now require the `citadel` role
+> The 12 action endpoints require the `citadel` role because any Barbican
+> user holds a valid Bearer token
 > ([architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes)).
-> The role name is fixed in code (`barbican::INTERNAL_ROLE`); there is no
-> `BARBICAN_INTERNAL_ROLES` variable.
+> The role name is fixed in code (`barbican::INTERNAL_ROLE`), not configurable.
 
 ### HTTP Client
 
@@ -459,7 +447,7 @@ impl CitadelClient {
 
 The `job_id` is **generated by Citadel** and returned in
 `JobStartedResponse { job_id, inbox_id, status, job_type, message }`;
-Barbican's triggers never mint their own job ids (D9). Create runs
+Barbican's triggers never mint their own job ids. Create runs
 synchronously inside Citadel and returns
 `CreateStartedResponse { inbox_id, inbox_path, status }` (no `job_id`).
 
@@ -480,8 +468,7 @@ synchronously inside Citadel and returns
 When an operation fails **after** its Barbican `*/start` transition
 succeeded, Citadel calls the matching `*/failure` endpoint
 (`create_failure`/`publish_failure`/`delete_failure`) so the inbox does not
-stay `creating`/`publishing`/`deleting`. Previously these early failures left
-the inbox stuck. On the Citadel side this is best-effort compensation
+stay `creating`/`publishing`/`deleting`. On the Citadel side this is best-effort compensation
 (`citadel/src/handlers/compensate.rs`), which also marks a publish/delete job
 document `failed`.
 
@@ -523,7 +510,7 @@ currently sends:
 | `cancelled` | `publish/failure`, `delete/failure` | An admin cancelled the job (Citadel `POST /api/v1/job/{job_id}/cancel`) |
 | `too_many_interruptions` | `publish/failure`, `delete/failure` | The cluster stopped the job's pod more than 3 times (drains, evictions, preemption); each earlier stop was rerun automatically |
 
-Barbican itself writes `citadel_trigger_failed` (D2 fallback, no endpoint
+Barbican itself writes `citadel_trigger_failed` (fallback, no endpoint
 call) when its **create** trigger to Citadel fails. A failed publish or delete
 trigger leaves the inbox unchanged and is reported to the caller instead
 (see [Trigger Errors](#trigger-errors)).

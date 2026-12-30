@@ -156,7 +156,7 @@ barbican/src/docs/
 
 - Adding new endpoints → Update [`api-reference.md`](api-reference.md)
 - Changing configuration → Update [`configuration.md`](configuration.md)
-- modify state machine → Update [`state-machine.md`](](api-reference.md)
+- modify state machine → Update [`state-machine.md`](state-machine.md) and [`api-reference.md`](api-reference.md)
 - Modifying state machine.md)
 - Adding features → Update [`development.md`](development.md) and relevant docs
 - Changing architecture → Update [`architecture.md`](architecture.md)

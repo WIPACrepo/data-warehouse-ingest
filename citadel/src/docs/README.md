@@ -25,7 +25,7 @@ Welcome to the Citadel crate documentation. This directory contains comprehensiv
 
 **What is Citadel?**
 
-Citadel is the backend service in the data warehouse ingestion system. It is responsible for the protected data areas of the warehouse and is not meant to be called directly by end users — user-facing traffic flows through [Barbican](../barbican/src/docs/README.md).
+Citadel is the backend service in the data warehouse ingestion system. It is responsible for the protected data areas of the warehouse and is not meant to be called directly by end users — user-facing traffic flows through [Barbican](../../../barbican/src/docs/README.md).
 
 Citadel consists of **two binaries** built from the same crate:
 
@@ -41,8 +41,8 @@ Citadel consists of **two binaries** built from the same crate:
 - Run file transfers asynchronously as jobs, via a pluggable executor
 - Notify the file catalog of newly controlled files
 - Notify the Long Term Archive (LTA) of data that should be archived
-- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or a `citadel-job` request signed with that job's own key (D11, architecture decision 25)
-- Authenticate to Barbican with a Keycloak client-credentials service token (D11)
+- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or a `citadel-job` request signed with that job's own key (architecture decision 25)
+- Authenticate to Barbican with a Keycloak client-credentials service token
 
 **Core Design Principles:**
 - **Ownership Boundary**: Barbican owns inbox metadata (MongoDB); Citadel owns physical operations (filesystem, jobs). Citadel reads inbox metadata but transitions state **only** via the Barbican API.
@@ -106,7 +106,7 @@ citadel/src/
 ├── metrics.rs           # Prometheus metrics registry and collectors
 ├── middleware/          # Re-exports (auth lives in common::auth)
 │   ├── auth.rs          # Re-exports common::auth_middleware / ClaimsExtractor
-│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (D11, decision 25)
+│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (decision 25)
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers (create/publish/delete inbox, job CRUD, callback, progress, health)
 │                        #   + compensate.rs (best-effort *_failure after a post-start failure)
@@ -124,7 +124,7 @@ citadel/src/
 │   ├── ownership.rs     # take ownership of an inbox before publish/delete (F11)
 │   ├── mkinbox.rs       # citadel-mkinbox setuid helper: give a new inbox to its user (F11)
 │   ├── checksum.rs      # SHA-512 checksum utilities
-│   └── progress.rs      # ProgressTracker: wired into citadel-job + submitted through Citadel (P4.1)
+│   └── progress.rs      # ProgressTracker: wired into citadel-job + submitted through Citadel
 ├── integrations/
 │   ├── barbican.rs      # BarbicanClient (state transitions, retry/backoff + circuit breaker)
 │   ├── catalog.rs       # CatalogNotifier trait + NoOp implementation
@@ -172,8 +172,8 @@ See [API Reference](api-reference.md) for detailed endpoint documentation and [S
 
 ## Additional Resources
 
-- [Barbican Documentation](../../barbican/src/docs/README.md) - Frontend service documentation
-- [Common Crate Documentation](../../common/src/docs/README.md) - Shared types and utilities
+- [Barbican Documentation](../../../barbican/src/docs/README.md) - Frontend service documentation
+- [Common Crate Documentation](../../../common/src/docs/README.md) - Shared types and utilities
 
 ---
 

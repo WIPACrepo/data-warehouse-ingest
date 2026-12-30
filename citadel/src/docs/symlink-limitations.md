@@ -120,9 +120,9 @@ descriptor, there is no window between check and read.
   approved inode. Creating such a link needs read access to the file
   (Linux `protected_hardlinks`), so it exposes nothing the submitter could
   not already read.
-- **Content changes:** a submitter who rewrites an approved file *in
-  place* during the copy changes what is published (same inode). The
-  checksum verifies the copy against what was read, not against the file's
+- **Content changes:** rewriting an approved file *in place* during the
+  copy changes what is published (same inode). After the take-over this is
+  only possible through a descriptor opened before it. The checksum verifies the copy against what was read, not against the file's
   content at scan time. Uploads should stop once a publish starts.
 - `flock()` and `inotify` were rejected for locking/monitoring (advisory /
   monitoring only).
@@ -206,11 +206,11 @@ needs Kubernetes >= 1.30; `k8s-openapi` targets 1.28).
 - **Empty subdirectories**: created in the warehouse (producer-side
   `create_dir_all` on directory entry), so structure is preserved even
   with zero files.
-- **Non-regular file types** (sockets, FIFOs, devices): skipped with a
-  warning; not copied, not errored.
-- **File replaced between scan and copy**: copy reads whatever is at the
-  path then (link or file); checksum verification is against the copied
-  bytes, so consistency of the *unit* (one file) holds.
+- **Non-regular file types** (sockets, FIFOs, devices): the take-over
+  refuses the publish (`special_file`). With `CITADEL_INBOX_OWNERSHIP=off`
+  the transfer skips them with a warning.
+- **File replaced between scan and copy**: fails the transfer with
+  `SourceChangedDuringTransfer` (see [TOCTOU](#toctou-vulnerabilities)).
 - **Warehouse path exists**: atomic commit requires it to be *empty*
   (removed then renamed over) or absent; a non-empty existing warehouse is
   rejected with `InvalidWarehousePath`-class error — existing published
@@ -219,9 +219,9 @@ needs Kubernetes >= 1.30; `k8s-openapi` targets 1.28).
   collector is iterative-recursive (async recursion), so depth also
   interacts with the task's stack — the default of 25 is well inside
   safe bounds.
-- **Hard links inside the inbox**: two paths, one inode — both are copied
-  as regular files (hard-link identity is not preserved in the warehouse);
-  no loop risk (directories cannot be hard-linked on POSIX).
+- **Hard links inside the inbox**: the take-over refuses the publish
+  (`hard_link`). With `CITADEL_INBOX_OWNERSHIP=off` both paths are copied
+  as regular files (hard-link identity is not preserved).
 - **Symlink to a file that is also a real file's target** (e.g. `a.txt`
   and `link → a.txt`): each is copied independently; the inode reference
   counter treats them as two references to the same inode.

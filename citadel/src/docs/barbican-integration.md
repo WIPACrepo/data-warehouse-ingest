@@ -31,7 +31,7 @@ Citadel and Barbican work together to manage the complete inbox lifecycle:
 2. Citadel requests inbox state transitions via the Barbican API (write operations)
 3. Both services share the MongoDB inbox collection (Citadel reads only; Barbican owns writes)
 
-> The mirror document on the Barbican side is [`barbican/src/docs/citadel-integration.md`](../../barbican/src/docs/citadel-integration.md).
+> The mirror document on the Barbican side is [`barbican/src/docs/citadel-integration.md`](../../../barbican/src/docs/citadel-integration.md).
 
 ---
 
@@ -139,13 +139,13 @@ All methods go through a private `post_action` → `do_post` → `send_once` hel
 
 Error messages come from Barbican's `common::api::ErrorBody` (or the raw body if it is not JSON).
 
-**Why:** previously every status except 401/409 became a retried `BadGateway`. A double-clicked publish or a stale progress report (422) then cost about 30 s of backoff and counted toward the breaker; five of them opened it for 30 s, during which terminal transitions and compensation calls were lost. A 4xx says nothing about Barbican's health, so it is neither retried nor counted.
+**Why:** a 4xx (e.g. a double-clicked publish, or a stale progress report) says nothing about Barbican's health, so it is neither retried nor counted. Counting it could open the breaker, and terminal transitions and compensation calls would be lost while it is open.
 
 ---
 
 ## Authentication to Barbican
 
-Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican` and that holds the Barbican client role `citadel`; without the role Barbican answers `403`, which Citadel treats as a misconfiguration (not retried). Before D11 Citadel sent **no** `Authorization` header, so every Citadel → Barbican call was rejected with `401`.
+Barbican's internal routes require a Bearer JWT whose `aud` includes `barbican` and that holds the Barbican client role `citadel`; without the role Barbican answers `403`, which Citadel treats as a misconfiguration (not retried).
 
 - **Token source**: `CITADEL_BARBICAN_CLIENT_ID` + `CITADEL_BARBICAN_CLIENT_SECRET` (secret from an environment variable; in Kubernetes from a Secret via `env.valueFrom.secretKeyRef`) → Keycloak client-credentials grant at `{CITADEL_KEYCLOAK_URL}/realms/{realm}/protocol/openid-connect/token`. Dev-only alternative: `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` (re-read on refresh). See [Configuration](configuration.md#barbican-service-token) for startup validation.
 - **Caching**: `common::ServiceTokenProvider` caches the token and refreshes it 30 s before expiry (capped at half the lifetime).
@@ -188,9 +188,9 @@ Retry 2:   after 2x
 `BarbicanClient` has an in-process circuit breaker (`admit` / `trip_breaker` / `close_breaker`), with three states: closed, open, and half-open (one test call running):
 
 - **Failure counting**: a call whose retries are exhausted, or that got an unparsable 2xx, increments a failure counter. A successful call, or a 4xx (Barbican answered, so it is up), resets the counter and closes the breaker.
-- **Trip threshold**: the breaker opens after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls. Each counted call has already been retried (`CITADEL_BARBICAN_API_RETRY_MAX`, default 2), so with the defaults Barbican failed 15 attempts in a row. The threshold used to be the retry count, so lowering retries for the timeout budget made the breaker trip after 2 failed calls. Rejections (4xx) never count.
+- **Trip threshold**: the breaker opens after `CITADEL_BARBICAN_BREAKER_THRESHOLD` (default 5) consecutive failed calls. Each counted call has already been retried (`CITADEL_BARBICAN_API_RETRY_MAX`, default 2), so with the defaults Barbican failed 15 attempts in a row. Rejections (4xx) never count.
 - **Open**: calls fail fast with `AppError::ServiceUnavailable("Barbican circuit breaker open")`; the `citadel_circuit_breaker_state` gauge is `1`.
-- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) **one** caller is let through as a test call; all others keep failing fast until it ends (every caller used to be let through at once, hitting a Barbican that might still be down). A success or a 4xx closes the breaker (gauge `0`); a retryable failure re-opens it with a fresh 30 s cooldown. The test-call slot is released by a guard when the call ends however it ends (also if the caller's future is dropped), so a lost test call cannot keep the breaker open for good.
+- **Cooldown / half-open**: after **30 s** (`HALF_OPEN_AFTER_SECS`, not configurable) **one** caller is let through as a test call; all others keep failing fast until it ends, so a Barbican that may still be down is not hit by every caller at once. A success or a 4xx closes the breaker (gauge `0`); a retryable failure re-opens it with a fresh 30 s cooldown. The test-call slot is released by a guard when the call ends however it ends (also if the caller's future is dropped), so a lost test call cannot keep the breaker open for good.
 
 The breaker state is per-process (not shared across Citadel replicas).
 
@@ -413,4 +413,4 @@ CITADEL_BARBICAN_CLIENT_ID=citadel
 - [Architecture](architecture.md) - System design
 - [State Machine](state-machine.md) - Coordinated lifecycles
 - [Configuration](configuration.md) - Environment variables
-- [Barbican's Citadel Integration](../../barbican/src/docs/citadel-integration.md) - The other side
+- [Barbican's Citadel Integration](../../../barbican/src/docs/citadel-integration.md) - The other side

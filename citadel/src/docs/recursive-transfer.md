@@ -289,8 +289,7 @@ Copy workers are spawned per file pair and bounded by a
 1. Open the source (following symlinks, as intended).
 2. Stream in `chunk_size_mb` chunks **directly to the final target**
    (truncate + write + flush), computing SHA-512 over the stream. There is
-   deliberately no per-file temp name — two workers can never collide on one
-   (D10).
+   deliberately no per-file temp name — two workers can never collide on one.
 3. Re-read the target file from disk and compare checksums
    (verifies the on-disk state, not just the in-memory digest); on mismatch
    the partial target is removed before the error is returned.
@@ -374,7 +373,7 @@ half-transfer. In non-atomic mode (`atomic_transfer = false`), files go
 straight to the warehouse and rollback on failure removes exactly the files
 recorded in the manifest.
 
-> **Per-file writes (D10)**: both modes write each file **directly to its
+> **Per-file writes**: both modes write each file **directly to its
 > final path** (truncate + write + flush) — there is no per-file temp name and
 > no per-file rename, so two `{source,target}` pairs can never race on a
 > shared temp name. A checksum mismatch removes the partial file before the
@@ -414,9 +413,8 @@ collected_errors.is_empty()`. That is:
 - A transfer **succeeds** only when the tree was fully walked **without any
   error**. A threshold above 1 only lets the run continue to collect more
   diagnostics (e.g. every broken symlink with `max_errors_before_fail = 5`);
-  the transfer still fails with all of them and commits nothing. It used to
-  commit the rest, so a dataset could be published silently missing files
-  while catalog and LTA were told it was complete.
+  the transfer still fails with all of them and commits nothing, so
+  a dataset is never published with files silently missing.
 - A transfer **fails** on any collected error, when the threshold is
   reached, or when the producer
   aborts structurally (symlink loop, recursion/depth/count limits, closed
@@ -451,7 +449,7 @@ target file and fails the worker (counted toward the threshold).
 |---------|-----------|-------|
 | Success (atomic) | temp dir renamed into place | deleted entirely (`remove_dir_all`) |
 | Success (non-atomic) | files committed in place | deleted entirely |
-| Failure (atomic) | temp dir deleted — **no partial data** | **untouched** (lock restored on drop) |
+| Failure (atomic) | temp dir deleted — **no partial data** | **untouched** |
 | Failure (non-atomic) | manifest files removed — no partial data | **untouched** |
 
 Source deletion is scoped: `cleanup_source` only removes paths *inside* the
@@ -459,10 +457,9 @@ canonical inbox (external symlink sources are explicitly skipped), then
 removes the inbox directory wholesale. On any failure, sources are never
 touched.
 
-Cleanup runs **after** the commit, so it never fails the transfer (it used
-to: an inbox path that could no longer be resolved turned a published
-transfer into a failed job, whose inbox could then be deleted, leaving the
-published data orphaned). An inbox that is already gone counts as cleaned
+Cleanup runs **after** the commit, so it never fails the transfer: a
+published transfer reported as failed would let its inbox be deleted,
+leaving the published data orphaned. An inbox that is already gone counts as cleaned
 up. If entries cannot be removed (permissions, files still being written),
 the result has `partial_cleanup_completed = false` and an
 `InboxCleanupIncomplete` entry in `errors`, the metric
@@ -569,7 +566,7 @@ std::os::unix::fs::symlink(inbox.join("link_a"), inbox.join("link_b")).unwrap();
 
 Notes when writing transfer tests:
 
-- `transfer_files` no longer locks the inbox (the job takes ownership of
+- `transfer_files` does not lock the inbox (the job takes ownership of
   it first, see `storage::ownership`); tests that change the inbox during a
   transfer test the source checks, not a lock.
 - Do not pre-create the warehouse dir for atomic tests (or keep it empty);

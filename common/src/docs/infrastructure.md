@@ -189,14 +189,14 @@ Barbican calls `db_setup_with_shutdown` in `main.rs` and `db_collection` in `ser
 
 Defined in `common/src/metrics.rs`, built on `axum-prometheus`:
 
-- `metrics_app()` — returns an `axum::Router` with a `GET /metrics` endpoint rendering Prometheus metrics (with pre-configured duration buckets for `http_requests_duration_seconds`).
+- `metrics_app()` — returns an `axum::Router` with a `GET /metrics` endpoint rendering Prometheus metrics (with pre-configured duration buckets for `axum_http_requests_duration_seconds`).
 - `start_metrics_server(port)` — binds **`0.0.0.0:{port}`** and serves the metrics app on a separate port from the main API, spawning it as a background task. The caller supplies the port from its service config (Barbican `prometheus_port` 9091, Citadel 9090); the server is reachable on all interfaces, not just loopback.
 - `start_metrics_server_with_router(port, router)` — same binding (also `0.0.0.0:{port}`) but serves a caller-provided router. Services with their own Prometheus registry (Citadel's `CitadelMetrics`, Barbican's `BarbicanMetrics`) pass a `/metrics` router that renders it; `start_metrics_server` is the thin wrapper that uses `metrics_app()`.
-- `endpoint_label(&request)` / `method_label(&method)` — bounded labels for per-request metrics: the matched route template or `unmatched` (never the raw path), and a standard method or `other`. Request metrics are recorded before authentication, so an unbounded label would let anyone grow the series count with junk requests. (`router_prometheus`, which wrapped `axum-prometheus`'s layer, was removed: its default labels unmatched requests with the exact path, and no service used it.)
+- `endpoint_label(&request)` / `method_label(&method)` — bounded labels for per-request metrics: the matched route template or `unmatched` (never the raw path), and a standard method or `other`. Request metrics are recorded before authentication, so an unbounded label would let anyone grow the series count with junk requests.
 
 Services call `common::start_metrics_server_with_router(port, own_router)` for the dedicated metrics port (so their registry is rendered).
 
-The helpers above need no optional feature. The **auth metrics** (`AUTH_REGISTRY`, `auth_jwks_*`, `auth_token_validation_*`, `auth_authz_*`, ..., and `init_auth_metrics()`) live in `common/src/auth/metrics.rs` because they use the optional `prometheus`/`once_cell` crates; with the `auth` feature they are re-exported from `common::metrics`, so existing `common::metrics::AUTH_REGISTRY`-style paths still resolve. This split is what lets `common` build with `--no-default-features`.
+The helpers above need no optional feature. The **auth metrics** (`AUTH_REGISTRY`, `auth_jwks_*`, `auth_token_validation_*`, `auth_authz_*`, ..., and `init_auth_metrics()`) live in `common/src/auth/metrics.rs` because they use the optional `prometheus`/`once_cell` crates; with the `auth` feature they are re-exported from `common::metrics`, so paths like `common::metrics::AUTH_REGISTRY` resolve. This split is what lets `common` build with `--no-default-features`.
 
 ---
 
@@ -211,10 +211,10 @@ pub fn router_logging_layer<T>(router: Router<T>, request_timeout: Duration) -> 
 `router_logging_layer(router, request_timeout)` wraps a router with three `tower-http` layers as a tuple:
 
 1. **`TraceLayer::new_for_http()`** — request tracing with a span including `method`, `uri`, and `matched_path` (from axum's `MatchedPath` extension).
-2. **`TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, request_timeout)`** — caps every request so graceful shutdown never hangs on a stuck request; overlong requests receive `504` (the work may still finish: trigger routes run it in a detached task, so check the inbox before retrying). Each service passes its own `{P}_REQUEST_TIMEOUT_SECS` (Barbican 45 s, Citadel 25 s): the old fixed 10 s cut off publish/delete while they waited for the other service.
+2. **`TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, request_timeout)`** — caps every request so graceful shutdown never hangs on a stuck request; overlong requests receive `504` (the work may still finish: trigger routes run it in a detached task, so check the inbox before retrying). Each service passes its own `{P}_REQUEST_TIMEOUT_SECS` (Barbican 45 s, Citadel 25 s), long enough for publish/delete to wait for the other service.
 3. **`CatchPanicLayer::custom(panic_response)`** — a panic in a handler becomes a JSON `500 internal_error` (the panic message is logged, not returned) instead of a dropped connection.
 
-Applied via `common::router_logging_layer(router)` in Barbican's `create_app` and Citadel's `main.rs`.
+Applied via `common::router_logging_layer(router, request_timeout)` in Barbican's `create_app` and Citadel's `main.rs`.
 
 ---
 
@@ -224,5 +224,5 @@ Applied via `common::router_logging_layer(router)` in Barbican's `create_app` an
 - [models.md](models.md) - The data types persisted through the storage abstraction
 - [testing.md](testing.md) - `MockInboxStore` and test conventions
 - [auth.md](auth.md) - JWT/Keycloak configuration and middleware (`auth` feature)
-- [barbican/src/docs/architecture.md](../../barbican/src/docs/architecture.md) - How Barbican wires these utilities together
-- [citadel/src/docs/architecture.md](../../citadel/src/docs/architecture.md) - How Citadel wires these utilities together
+- [barbican/src/docs/architecture.md](../../../barbican/src/docs/architecture.md) - How Barbican wires these utilities together
+- [citadel/src/docs/architecture.md](../../../citadel/src/docs/architecture.md) - How Citadel wires these utilities together

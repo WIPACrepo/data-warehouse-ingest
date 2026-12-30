@@ -508,10 +508,7 @@ async fn test_my_feature_handler() {
 RUST_LOG=debug cargo run --package barbican
 
 # Filter by module
-RUST_LOG=barbican::handlers=debug,barbican::auth=trace cargo run
-
-# Structured JSON logging
-RUST_LOG=info RUST_LOG_FORMAT=json cargo run
+RUST_LOG=barbican::handlers=debug,common::auth=trace cargo run
 ```
 
 ### Debugging with IDE
@@ -581,8 +578,8 @@ pub async fn create_inbox(
 3. Check the token's `iss` equals `{BARBICAN_KEYCLOAK_URL}/realms/{realm}` and
    its `aud` contains `BARBICAN_KEYCLOAK_CLIENT_ID` (needs an audience mapper)
 4. Verify token hasn't expired (leeway `BARBICAN_TOKEN_LEEWAY_MS`)
-5. Make sure you set the `BARBICAN_`-prefixed names — unprefixed
-   `KEYCLOAK_URL` etc. are no longer read
+5. Make sure you set the `BARBICAN_`-prefixed names; unprefixed names
+   (`KEYCLOAK_URL` etc.) are ignored
 
 ### MongoDB Connection Errors
 

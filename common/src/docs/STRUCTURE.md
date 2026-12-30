@@ -108,7 +108,7 @@ common/src/docs/
 
 ### Related Topics
 
-- **Inbox Lifecycle** → See [`models.md`](models.md#inboxstatus) and [`barbican/src/docs/state-machine.md`](../../barbican/src/docs/state-machine.md)
+- **Inbox Lifecycle** → See [`models.md`](models.md#inboxstatus) and [`barbican/src/docs/state-machine.md`](../../../barbican/src/docs/state-machine.md)
 - **Storage Abstraction** → See [`infrastructure.md`](infrastructure.md#storage-abstraction) and [`overview.md`](overview.md#how-the-services-consume-common)
 - **Error Handling** → See [`infrastructure.md`](infrastructure.md#error-handling)
 - **Authentication / Keycloak env vars** → See [`auth.md`](auth.md)
@@ -116,8 +116,8 @@ common/src/docs/
 
 ### Related Service Documentation
 
-- **Barbican** → [`barbican/src/docs/README.md`](../../barbican/src/docs/README.md)
-- **Citadel** → [`citadel/src/docs/README.md`](../../citadel/src/docs/README.md)
+- **Barbican** → [`barbican/src/docs/README.md`](../../../barbican/src/docs/README.md)
+- **Citadel** → [`citadel/src/docs/README.md`](../../../citadel/src/docs/README.md)
 
 ## Documentation Standards
 

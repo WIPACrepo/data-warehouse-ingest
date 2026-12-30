@@ -83,8 +83,7 @@ Barbican expects JWT tokens with the following structure:
 
 `aud` may be a single string (as above) or a list, e.g.
 `["barbican", "account"]`, which Keycloak issues when a token has more than one
-audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
-`String`, so every list-`aud` token failed with 401.)
+audience. It only has to **contain** the client ID.
 
 **Signature:**
 - Signed with Keycloak's private RSA key
@@ -98,7 +97,7 @@ audience. It only has to **contain** the client ID. (`Claims.aud` used to be a
 | `iss` | Must equal `{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}` | Issuer validation |
 | `aud` | Must contain `BARBICAN_KEYCLOAK_CLIENT_ID` (default `barbican`; needs a Keycloak audience mapper) | Audience validation |
 | `exp` | Must be in future (leeway `BARBICAN_TOKEN_LEEWAY_MS`, default 5000 ms) | Expiration check |
-| `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check (was not checked) |
+| `nbf` | Optional; if present, must not be in the future (same leeway) | Not-before check |
 | `resource_access.barbican.roles` | Must contain required role | Authorization check |
 | `preferred_username` | Required to create an inbox; identifies its owner. **Must not be editable by users** (read-only LDAP federation) | Ownership |
 | `uidNumber` / `gidNumber` (names configurable) | Required to create an inbox: integer or numeric string in `BARBICAN_MIN_UID`..=`BARBICAN_MAX_UID`; `nobody`/`nogroup` (65534), 65535 and `(uid_t)-1` (4294967295, which `chown` treats as "unchanged") are always refused (`common::ids`). **Must not be editable by users** | Owner's POSIX ids |
@@ -141,8 +140,8 @@ BARBICAN_ALLOWED_ALGORITHMS=RS256
 
 ### Error Responses
 
-Auth rejections return **JSON bodies** via `common::auth_middleware` (decision
-D7) — never bare status codes.
+Auth rejections return **JSON bodies** via `common::auth_middleware` —
+never bare status codes.
 
 **401 Unauthorized** - Missing/invalid token:
 ```json
@@ -287,8 +286,7 @@ write ⊃ {read}
 
 > **Trust model**: the internal routes share the
 > public listener, and Keycloak puts `barbican` in `aud` for every user with
-> any Barbican role. They used to accept any valid token (D9), so a `read`
-> user could call `publish/complete`. They now require the `citadel` role,
+> any Barbican role. These routes therefore require the `citadel` role,
 > and Keycloak role assignment is the trust boundary: grant `citadel` to
 > Citadel's service account and nothing else. See
 > [architecture decision 12](architecture.md#12-dedicated-citadel-role-for-the-internal-routes).
@@ -300,19 +298,15 @@ Only in the router. `create_app` puts each route group behind
 `common::auth::roles::READERS` (`read`, `write`), changes with `WRITERS`
 (`write`), the internal routes with `[INTERNAL_ROLE]` (`citadel`). `admin`
 always passes. Handlers do not check roles, so a route cannot exist without
-a role set chosen in the router. None of this is configurable: the removed
-`BARBICAN_REQUIRED_ROLES` is a startup error if set.
-
-Previously one configurable list (`BARBICAN_REQUIRED_ROLES`, default
-`read,write`, any role passes) guarded all user routes and no handler checked
-for `write`, so a `read`-only user could create, publish and delete inboxes.
+a role set chosen in the router. None of this is configurable; setting
+`BARBICAN_REQUIRED_ROLES` is a startup error.
 See [common: Roles per route](../../../common/src/docs/auth.md#roles-per-route-commonauthroles).
 
 ---
 
 ## Inbox Ownership
 
-An inbox belongs to the user who created it ([architecture decision 13](architecture.md#13-inbox-ownership-designgoals-f11)).
+An inbox belongs to the user who created it ([architecture decision 13](architecture.md#13-inbox-ownership-design_goals-f11)).
 Roles decide *which routes* a caller may use; ownership decides *which
 inboxes*:
 
@@ -393,9 +387,6 @@ BARBICAN_CITADEL_CLIENT_SECRET=...  # env var; in Kubernetes via env.valueFrom.s
   refresh) is a development-only alternative; it is rejected when
   production mode (i.e. unless `CI_TESTING` is set), as is configuring neither mode. Setting both modes, or
   an ID without a secret (or vice versa), is a startup error.
-
-> **Changed:** previously `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` was read once
-> at startup, so every Citadel call failed with 401 once that token expired.
 
 See [Configuration → Citadel service token](configuration.md#citadel-service-token).
 
@@ -553,7 +544,7 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 | `BARBICAN_KEYCLOAK_URL` | `http://localhost:8080` | Keycloak base URL including any path prefix (e.g. `.../auth` for Keycloak < 17); trailing `/` trimmed |
 | `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
 | `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` (requires an audience mapper on the Keycloak client) |
-| ~~`BARBICAN_REQUIRED_ROLES`~~ | — | **Removed**: roles are fixed per route ([Where Roles Are Checked](#where-roles-are-checked)); setting it is a startup error |
+| `BARBICAN_REQUIRED_ROLES` | *(must be unset)* | Roles are fixed per route ([Where Roles Are Checked](#where-roles-are-checked)); setting it is a startup error |
 | `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
 | `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval (minimum 60) |
 | `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak is unreachable (≥ refresh interval) |
@@ -568,14 +559,8 @@ state with `common::build_auth_state(&auth_config, "barbican")`.
 Malformed numbers are a startup error naming the variable. Derived values:
 issuer `{URL}/realms/{realm}`, JWKS `{URL}/realms/{realm}/protocol/openid-connect/certs`.
 
-> **Removed:** `BARBICAN_KEYCLOAK_CLIENT_SECRET` (required at startup but never
-> used) and the unprefixed `KEYCLOAK_URL`, `KEYCLOAK_REALM`,
-> `KEYCLOAK_CLIENT_ID`, `REQUIRED_ROLES`, `ALLOWED_ALGORITHMS`,
-> `JWKS_REFRESH_SECS`, `TOKEN_LEEWAY_MS` (previously what the auth layer
-> actually read). See [Configuration](configuration.md#keycloak-authentication).
-
-> `BARBICAN_INTERNAL_ROLES` does not exist; the state-transition endpoints
-> require the fixed `citadel` role (or `admin`). See
+> The state-transition endpoints require the fixed `citadel` role (or
+> `admin`), which is not configurable. See
 > [Role-Based Access Control](#role-based-access-control).
 
 ### Example Configuration

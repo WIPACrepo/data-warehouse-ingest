@@ -278,9 +278,9 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out` (it used to come out as `timedout`).
+`status` is the snake_case [`JobStatus`](state-machine.md#job-statuses), as stored: `queued`, `running`, `completed`, `failed`, `cancelling`, `cancelled`, `timed_out`.
 
-`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report. (Earlier versions never stored it.)
+`progress` is the latest report from `citadel-job` (`POST /api/v1/job/progress`), stored while the job is `queued`/`running`/`cancelling`; it is `null` until the first report.
 
 **Errors:**
 - `404` — job not found
@@ -377,7 +377,7 @@ X-Citadel-Signature: v1=<hex>
 
 `X-Citadel-Signature` is `v1=` + hex HMAC-SHA256, keyed with the job's own key, over `"v1\n" + METHOD + "\n" + PATH + "\n" + hex(SHA-256(body))`. The job key is `hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, where the master is Citadel's `CITADEL_JOB_CALLBACK_SECRET_FILE`; job pods only ever receive their own key ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)).
 
-**Authentication** (D11, see [Job Route Security](authentication.md#job-route-security)) — the route is **not** behind the user JWT layer; one of:
+**Authentication** (see [Job Route Security](authentication.md#job-route-security)) — the route is **not** behind the user JWT layer; one of:
 
 - **Admin JWT**: `Authorization: Bearer <jwt>` with Citadel `admin`. `timestamp`, `nonce` and `X-Citadel-Signature` are not required. Invalid/expired/malformed token → `401 auth_error`; valid token without `admin` → `403 forbidden`. A present `Authorization` header is authoritative: there is no fall-through to the signature path.
 - **Worker (no `Authorization` header)**: `X-Citadel-Signature` + `timestamp` + `nonce` (steps 1–3 below). Missing `timestamp`/`nonce` → `401 auth_error`.
@@ -409,7 +409,7 @@ X-Citadel-Signature: v1=<hex>
 6. On `completed` + `!success` and on `failed`: sets `Failed` and records a `JobError` with `result.error`'s code and message when present (otherwise `job_execution_failed`). Codes Barbican should show the user (`too_many_interruptions` and the take-over codes `foreign_owner`, `hard_link`, `special_file`, `inbox_not_a_directory`, `ownership_failed`, `ownership_not_taken`) are also sent as the inbox's `*_failure` code instead of `publish_failed`/`delete_failed`
 7. On `timed_out`: sets `TimedOut`
 8. On `interrupted` (the worker stopped on SIGTERM): `Cancelled` with error code `cancelled` if the job is `cancelling`. Otherwise the cluster stopped the pod (drain, eviction, preemption) and Kubernetes starts a replacement: the job stays `running` and an `interrupted` entry is recorded; the fourth one removes the Job and ends it `failed` with `too_many_interruptions`
-9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback (P1.2/D1)
+9. Finally **forwards the terminal state to Barbican** (`publish_complete`/`publish_failure`/`delete_complete`/`delete_failure`) so the inbox leaves `publishing`/`deleting`; forward failures are logged + metered (`citadel_barbican_api_errors_total`) but never fail the callback
 
 **Response (200 OK):**
 ```json

@@ -65,7 +65,7 @@ citadel/src/docs/
 │   ├── Token Validation
 │   ├── JWKS Management
 │   ├── Role-Based Access Control
-│   ├── Job Route Security (admin JWT or per-job signature, D11)
+│   ├── Job Route Security (admin JWT or per-job signature)
 │   ├── Outbound: Citadel → Barbican Service Token
 │   └── Security Considerations
 │
@@ -156,7 +156,7 @@ citadel/src/docs/
 - **Configuration** → See [`configuration.md`](configuration.md) and [`development.md`](development.md#running-locally)
 - **Recursive Transfer** → See [`recursive-transfer.md`](recursive-transfer.md) and [`architecture.md`](architecture.md#key-design-decisions)
 - **Symlink Security** → See [`symlink-limitations.md`](symlink-limitations.md) and [`security-considerations.md`](security-considerations.md)
-- **Barbican's view of this integration** → [`barbican/src/docs/citadel-integration.md`](../../barbican/src/docs/citadel-integration.md)
+- **Barbican's view of this integration** → [`barbican/src/docs/citadel-integration.md`](../../../barbican/src/docs/citadel-integration.md)
 - **Architecture Decisions** → [`architecture.md`](architecture.md#key-design-decisions)
 
 ## Documentation Standards

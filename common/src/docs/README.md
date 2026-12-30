@@ -30,8 +30,8 @@ Welcome to the `common` crate documentation. This directory contains guides and 
 
 `common` is a **library crate** (not a service). It holds the types and utilities shared by both services in the data warehouse ingestion system:
 
-- [**Barbican**](../../barbican/src/docs/README.md) — user-facing frontend that manages inbox metadata
-- [**Citadel**](../../citadel/src/docs/README.md) — backend that controls protected data areas
+- [**Barbican**](../../../barbican/src/docs/README.md) — user-facing frontend that manages inbox metadata
+- [**Citadel**](../../../citadel/src/docs/README.md) — backend that controls protected data areas
 
 Both services depend on `common` via the workspace (`common = { path = "common" }`), so the shared inbox model, storage abstraction, error handling, and infrastructure utilities are defined **once** and reused.
 
@@ -175,8 +175,8 @@ A typical user flow exercises both services and the shared model, even though th
 
 ## Additional Resources
 
-- [Barbican Documentation](../../barbican/src/docs/README.md) - Frontend service docs
-- [Citadel Documentation](../../citadel/src/docs/README.md) - Backend service docs
+- [Barbican Documentation](../../../barbican/src/docs/README.md) - Frontend service docs
+- [Citadel Documentation](../../../citadel/src/docs/README.md) - Backend service docs
 - [Data Model](models.md) - Shared inbox types
 - [Infrastructure](infrastructure.md) - Shared utilities
 - [Authentication](auth.md) - JWT/Keycloak configuration (D10)

@@ -120,7 +120,7 @@ pub enum InboxStatus {
 - `Deleting` — Citadel is cleaning up the inbox directory.
 - `Deleted` — cleanup complete.
 
-> The authoritative transition rules live in [Barbican's state machine](../../barbican/src/docs/state-machine.md). `common` defines the *vocabulary*; Barbican enforces the *rules*.
+> The authoritative transition rules live in [Barbican's state machine](../../../barbican/src/docs/state-machine.md). `common` defines the *vocabulary*; Barbican enforces the *rules*.
 
 ### Serialization
 
@@ -217,6 +217,6 @@ Refer to `common/src/tests/models_tests.rs` for round-trip serialization tests.
 
 - [README.md](README.md) - Main index
 - [infrastructure.md](infrastructure.md) - The `InboxStore` trait and `MongoInboxStore` that persist these models
-- [barbican/src/docs/state-machine.md](../../barbican/src/docs/state-machine.md) - Authoritative state transitions
-- [citadel/src/docs/state-machine.md](../../citadel/src/docs/state-machine.md) - Citadel's view of shared statuses
-- [barbican/src/docs/api-reference.md](../../barbican/src/docs/api-reference.md) - Request/response bodies
+- [barbican/src/docs/state-machine.md](../../../barbican/src/docs/state-machine.md) - Authoritative state transitions
+- [citadel/src/docs/state-machine.md](../../../citadel/src/docs/state-machine.md) - Citadel's view of shared statuses
+- [barbican/src/docs/api-reference.md](../../../barbican/src/docs/api-reference.md) - Request/response bodies

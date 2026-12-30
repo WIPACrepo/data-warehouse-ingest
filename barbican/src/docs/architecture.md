@@ -94,8 +94,8 @@ barbican/src/
 ├── main.rs                  # Application entry point, server startup, metrics server
 ├── lib.rs                   # Library exports, router configuration, AppState
 ├── config.rs                # Service env config (no auth fields; auth = common::AuthConfig, D10)
-├── db.rs                    # ensure_inbox_indexes (unique warehouse_path, P1.5)
-├── metrics.rs               # BarbicanMetrics (inboxes_total gauge, api_requests counter, P4.3)
+├── db.rs                    # ensure_inbox_indexes (unique warehouse_path)
+├── metrics.rs               # BarbicanMetrics (inboxes_total gauge, api_requests counter)
 │
 ├── clients/                 # External service clients
 │   ├── mod.rs               # Module exports
@@ -112,7 +112,7 @@ barbican/src/
 │   ├── health.rs            # GET /health
 │   ├── ready.rs             # GET /ready (pings MongoDB via InboxStore::ping)
 │   └── transition/          # Internal action endpoints (called only by Citadel)
-│       ├── mod.rs           # apply_versioned_update (P1.1), check_start_replay (D-B1.4), apply_trigger_failure (create, D2)
+│       ├── mod.rs           # apply_versioned_update, check_start_replay (D-B1.4), apply_trigger_failure (create)
 │       ├── create.rs        # /create/start, /progress, /complete, /failure
 │       ├── publish.rs       # /publish/start, /progress, /complete, /failure
 │       └── delete.rs        # /delete/start, /progress, /complete, /failure
@@ -127,7 +127,7 @@ barbican/src/
 └── tests/                   # Unit/integration tests
     ├── mod.rs               # Test module exports
     ├── main_tests.rs        # Health endpoint tests
-    ├── metrics_tests.rs     # Barbican metrics tests (P4.3)
+    ├── metrics_tests.rs     # Barbican metrics tests
     ├── config_tests.rs      # Config defaults, overrides, malformed-number errors
     ├── citadel_client_tests.rs # CitadelClient service token: Bearer sent, 401 refresh/retry
     ├── integration_tests.rs # Handler tests
@@ -195,7 +195,6 @@ Citadel → Barbican  (*/start, */progress, */complete, */failure)
     ↓
   200 + updated inbox
 
-
 Client → Barbican  (POST /inbox/{id}/publish, DELETE /inbox/{id})
     ↓
   Read-only fast checks (no write)
@@ -207,7 +206,7 @@ Client → Barbican  (POST /inbox/{id}/publish, DELETE /inbox/{id})
 ```
 
 Create (`POST /inbox`) inserts the inbox as `active`, triggers Citadel
-without waiting (D2), and returns 202.
+without waiting, and returns 202.
 
 ---
 
@@ -236,7 +235,7 @@ without waiting (D2), and returns 202.
 ### 3. Automatic Citadel Triggers
 
 **Decision**: Barbican automatically triggers Citadel operations for inbox lifecycle events.
-Create is fire-and-forget (D2); publish and delete wait for Citadel (see 10).
+Create is fire-and-forget; publish and delete wait for Citadel (see 10).
 
 **Rationale**:
 - External clients only need to interact with one service
@@ -267,8 +266,7 @@ Create is fire-and-forget (D2); publish and delete wait for Citadel (see 10).
 
 **Decision**: Citadel authenticates to Barbican using a service account JWT,
 obtained by Keycloak client-credentials (`CITADEL_BARBICAN_CLIENT_ID`/
-`_CLIENT_SECRET`) and refreshed by `common::ServiceTokenProvider`. (Earlier
-Citadel sent no token, so every state-transition call was rejected.)
+`_CLIENT_SECRET`) and refreshed by `common::ServiceTokenProvider`.
 
 **Rationale**:
 - Consistent authentication mechanism
@@ -288,9 +286,8 @@ passes it to `AppState::new(store, config, auth_state, citadel_token)`.
 
 **Rationale**:
 - Every service validates JWTs identically (one parser, one validator)
-- Each service keeps its own namespace (`BARBICAN_*`), fixing the earlier bug
-  where the documented `BARBICAN_*` names were ignored and the unprefixed
-  `KEYCLOAK_*` names were what was actually read
+- Each service keeps its own namespace (`BARBICAN_*`), so two services in one
+  environment cannot share or shadow each other's settings
 - Misconfiguration fails at startup with a message naming the variable,
   instead of panicking inside `AppState::new`
 
@@ -308,13 +305,12 @@ so the call is retried once. `main.rs` loads the source with
 wraps it in an `Arc<ServiceTokenProvider>` passed to `CitadelClient::new`.
 
 **Rationale**:
-- The previous design read `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` once at
-  startup, so every trigger failed with 401 once that token expired.
+- Tokens expire while Barbican runs, so one read at startup is not enough.
 - The same mechanism serves Citadel → Barbican, so both directions behave
   identically.
 - A secret in an environment variable maps directly to a Kubernetes Secret
   (`env.valueFrom.secretKeyRef`); rotation is a pod restart.
-- The static token file remains for development only (re-read on every
+- The static token file is for development only (re-read on every
   refresh) and is rejected in production mode (unless `CI_TESTING` is set).
 
 See [Configuration](configuration.md#citadel-service-token).
@@ -327,8 +323,8 @@ environment; `Config::from_env()` overlays `BARBICAN_*` variables via
 `BARBICAN_CITADEL_API_RETRY_MAX` or `BARBICAN_PROMETHEUS_PORT` is a startup
 error naming the variable (`main.rs` logs it and exits 1).
 
-**Rationale**: a typo previously fell back to the default silently; tests
-can build a `Config` without being affected by the process environment.
+**Rationale**: a typo must not silently select the default; tests can
+build a `Config` without being affected by the process environment.
 
 ### 10. Citadel Owns the Start of Every Operation (D-B1.1–D-B1.4)
 
@@ -339,8 +335,7 @@ can build a `Config` without being affected by the process environment.
 - **D-B1.2** Publish and delete wait for Citadel: Barbican returns Citadel's
   outcome (202 + `job_id`, or its 404/409/422/429/503; 502 when Citadel cannot
   be reached). The *transfer* stays asynchronous; only "the job has started"
-  is synchronous. This replaces the D2 fire-and-forget pattern for publish and
-  delete; create keeps D2.
+  is synchronous. Create is fire-and-forget (decision 3).
 - **D-B1.3** The Citadel call runs in a spawned task that Barbican awaits, so
   a client disconnect (which drops the handler future) cannot cut it off
   part-way.
@@ -348,20 +343,19 @@ can build a `Config` without being affected by the process environment.
   a different job gets 409.
 
 **Rationale**:
-- Barbican used to set `publishing`/`deleting` before triggering Citadel,
-  whose `*/start` then required `ready` and returned 422: every publish and
-  delete started through Barbican failed. One owner per state
-  change removes the conflict, and matches create, where the inbox already
-  waited in `active` for Citadel's `create/start`.
+- One owner per state change: if Barbican also wrote
+  `publishing`/`deleting`, Citadel's `*/start` would find the inbox in the
+  wrong state. It also matches create, where the inbox waits in `active` for
+  Citadel's `create/start`.
 - With a synchronous trigger, a full Citadel queue (429) or a refusal
-  reaches the user, and the inbox stays as it was. Under fire-and-forget the
-  user got 202 and the inbox was then marked `failed`, which for publish is
-  permanent.
+  reaches the user, and the inbox stays as it was. With fire-and-forget the
+  user would get 202 and the inbox would then be marked `failed`, which for
+  publish is permanent.
 - Idempotent `*/start` lets Citadel safely resend after a timeout.
 
 **Rejected alternative**: let `*/start` also accept `publishing`/`deleting`
 while no job is recorded. Two writers for one state change, a temporary 429
-would still make the D2 fallback mark the inbox `failed`, and the stale
+would still make the create-style fallback mark the inbox `failed`, and the stale
 `current_job_id` kept by that fallback would block a later delete.
 
 See [Citadel Integration](citadel-integration.md#who-changes-the-inbox-state-d-b11)
@@ -374,10 +368,8 @@ once in `common::api` and used by both sides (request and response types for
 the triggers and the `*/{start,progress,complete,failure}` actions, and the
 `ErrorBody` every error uses).
 
-**Rationale**: Each service used to define its own copy. Barbican's copy of
-Citadel's trigger response (`{job_id, message}`) matched nothing Citadel
-sent, so every successful trigger failed to parse, and a stub
-in the unit tests hid it. A shared type makes such a mismatch a compile
+**Rationale**: with one copy per service the two can drift apart, and unit
+tests against a stub do not notice. A shared type makes a mismatch a compile
 error; contract tests in `common` pin the JSON format. See
 [common: API wire types](../../../common/src/docs/api.md).
 
@@ -388,14 +380,13 @@ require the Barbican client role `citadel` (`barbican::INTERNAL_ROLE`) or
 `admin`. Only Citadel's service account is granted `citadel`. The role name
 is fixed in code, like `admin`, and grants nothing on the user API.
 
-This replaces D9's "any valid Bearer token" rule for these routes. The
-shared `common::auth_middleware` now fails closed: an empty role list admits
+The shared `common::auth_middleware` fails closed: an empty role list admits
 `admin` only.
 
 **Rationale**: Keycloak puts `barbican` in `aud` for every user with any
-Barbican role, and the internal routes share the public listener. Under D9 an
-ordinary `read` user could call `publish/complete` and fabricate inbox state
-. A role reuses the existing middleware and needs no
+Barbican role, and the internal routes share the public listener. If any
+valid token were enough, an ordinary `read` user could call
+`publish/complete` and fabricate inbox state. A role reuses the existing middleware and needs no
 deployment change.
 
 **Rejected alternative**: a separate, cluster-internal listener. It would
@@ -469,11 +460,11 @@ two different directories and never conflicts. The inbox's destination is
 the resolved name stored at create (`BARBICAN_DEFAULT_DESTINATION` when the
 request names none).
 
-**Rationale**: before, only the exact string was unique. Two open inboxes
-could be nested, so whichever published second either failed at commit or
-(if it was the inner one) wrote into the other's tree while that inbox was
-still open; a user could also block a dataset's publish by claiming a path
-inside it first. Allowing nesting under published data is an explicit
+**Rationale**: uniqueness of the exact string is not enough. If two open
+inboxes could be nested, whichever published second would either fail at
+commit or (if it was the inner one) write into the other's tree while that
+inbox was still open; a user could also block a dataset's publish by claiming
+a path inside it first. Allowing nesting under published data is an explicit
 product choice; namespaces (per group from a token claim, or admin-managed
 prefixes) were considered and not adopted.
 
@@ -544,9 +535,9 @@ the unique index.
 - **Input Sanitization**: All string inputs validated
 - **Path Traversal Prevention**: warehouse-path containment is enforced by
   **Citadel** (the job's destination path + `validate_warehouse_path`),
-  not by Barbican (D9/D11)
+  not by Barbican
 - **Rate Limiting**: not implemented in Barbican (edge proxy recommended);
-  queue saturation is 429 at Citadel (D8)
+  queue saturation is 429 at Citadel
 
 ---
 
