@@ -29,7 +29,6 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use chrono::{DateTime, Utc};
 use mongodb::bson::oid::ObjectId;
-use rand::Rng;
 use sha2::{Digest, Sha512};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1370,7 +1369,7 @@ fn temp_dir_prefix(warehouse_path: &Path) -> String {
 /// `{leaf}.citadel-transfer-{ms}-{random}`.
 pub(crate) fn temp_transfer_dir_name(warehouse_path: &Path) -> PathBuf {
     let timestamp = Utc::now().timestamp_millis();
-    let random: u32 = rand::rng().random();
+    let random: u32 = rand::random();
     sibling(
         warehouse_path,
         format!(
