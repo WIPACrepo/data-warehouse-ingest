@@ -148,7 +148,7 @@ Boundaries:
 
 | Area | Requirement |
 |------|-------------|
-| Kubernetes | Version **≥ 1.26** (`podFailurePolicy`, `DisruptionTarget`) |
+| Kubernetes | Version **≥ 1.33** (the API version that `k8s-openapi` targets, see the workspace `Cargo.toml`) |
 | Storage | Inbox and protected areas on shared storage whose clients may chown (CephFS; **not** NFS with `root_squash`), **ReadWriteMany**, described by the volume catalog in `CITADEL_KUBE_JOB_VOLUMES_FILE` (`hostPath` with `type: Directory`, `nfs`, `persistentVolumeClaim` in the job namespace, `cephfs` or `csi`), with the inbox (at `CITADEL_INBOX_BASE_PATH`, absolute), the destinations and the link sources as places on it; the Citadel pod mounts every catalog volume at its mount path. Optional read-only `link_sources` are the only places external symlinks may point to and must hold only content every inbox owner may publish; their volume sources must not overlap inbox or destination storage (not checked) |
 | Job pods | `CITADEL_KUBE_CALLBACK_BASE_URL` (how pods reach Citadel); Citadel's service account may `create`, `patch` and `delete` `secrets` in the job namespace (one Secret per job holding its key); `CITADEL_INBOX_ATOMIC_TRANSFER=true`; the job namespace must admit the take-ownership init container (uid 0, `CHOWN` + `FOWNER` + `DAC_READ_SEARCH`) |
 | Citadel pod | Runs as the service uid/gid (`CITADEL_SERVICE_UID`/`_GID`), `allowPrivilegeEscalation: true`, capabilities `drop: ALL`, `add: CHOWN` (for the setuid helper); image built with `citadel-mkinbox` mode `4755`; ConfigMap at `/etc/citadel/mkinbox.conf` with `inbox_base` = `CITADEL_INBOX_BASE_PATH`; inbox base owned by the service uid, mode `0711` |
@@ -594,8 +594,8 @@ express several places on one mount, `hostPath` or NFS); a whole pod template
 
 - Overlap between volume *sources* is not checked, only paths. A link source
   whose storage contains the inbox base or a destination exposes that data.
-- Read-only mounts are not recursive (`recursiveReadOnly` needs Kubernetes
-  ≥ 1.30; `k8s-openapi` targets 1.28).
+- Read-only mounts are not recursive (Citadel does not set
+  `recursiveReadOnly`).
 - Destination names must match between the services; a name only Barbican knows
   fails the inbox at create.
 - Any user may publish to any destination. Entries are objects, so allowed

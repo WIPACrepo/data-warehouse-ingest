@@ -195,8 +195,8 @@ never deleted. On Kubernetes, link-only volumes are mounted **read-only** in
 the job's main container only, never in the take-over init container; a
 volume that is also the inbox's or the job's own destination's is mounted
 once, read-write. Read-only mounts are not recursive: filesystems mounted
-below a link-source volume's host path stay writable (`recursiveReadOnly`
-needs Kubernetes >= 1.30; `k8s-openapi` targets 1.28).
+below a link-source volume's host path stay writable (Citadel does not
+set `recursiveReadOnly`).
 
 ## Other Edge Cases
 

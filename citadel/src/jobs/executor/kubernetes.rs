@@ -832,6 +832,30 @@ mod namespace_tests {
     use super::*;
     use mongodb::bson::oid::ObjectId;
 
+    /// A client for an HTTPS API server can be created. rustls panics here if
+    /// the enabled crate features leave no single crypto provider.
+    #[tokio::test]
+    async fn test_https_client_is_created() {
+        let kubeconfig = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(
+            kubeconfig.path(),
+            r#"
+apiVersion: v1
+kind: Config
+clusters: [{name: c, cluster: {server: "https://127.0.0.1:6443"}}]
+users: [{name: u, user: {token: t}}]
+contexts: [{name: x, context: {cluster: c, user: u}}]
+current-context: x
+"#,
+        )
+        .unwrap();
+        let config = CitadelConfig {
+            kube_config_path: Some(kubeconfig.path().to_path_buf()),
+            ..storage_config()
+        };
+        KubernetesExecutor::new(config).await.unwrap();
+    }
+
     /// The configured CITADEL_KUBE_NAMESPACE flows into the K8s job spec.
     #[test]
     fn test_configured_namespace_flows_into_spec() {

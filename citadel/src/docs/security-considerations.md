@@ -334,8 +334,7 @@ recorded in [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions).
    disjoint from inbox and destination storage at the source level.
    Read-only mounts do not cover filesystems mounted below a link-source
    volume's host path, which stay writable in the job pod
-   (`recursiveReadOnly` needs Kubernetes >= 1.30; `k8s-openapi` targets
-   1.28).
+   (Citadel does not set `recursiveReadOnly`).
 7. **Destination names must match** between Barbican
    (`BARBICAN_DESTINATIONS`) and Citadel; a name only Barbican knows fails
    the inbox at create (Citadel answers 400). Per-destination access

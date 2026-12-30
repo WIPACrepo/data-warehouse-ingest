@@ -28,8 +28,12 @@ hex = "0.4"
 hmac = "0.13"
 jsonwebtoken = "9.3"
 jwks = "0.4"
-k8s-openapi = { version = "0.21", features = ["v1_28"] }
-kube = { version = "0.88", features = ["runtime", "client"] }
+# `kube` uses `k8s-openapi` internally: both must resolve to one version.
+k8s-openapi = { version = "0.29", features = ["v1_33"] }
+# Not the default features: they select `ring`, and rustls panics at client
+# creation because other dependencies enable `aws-lc-rs`. With this feature,
+# kube installs `aws-lc-rs` as the process default.
+kube = { version = "5.2", default-features = false, features = ["runtime", "client", "rustls-tls", "aws-lc-rs"] }
 maplit = "1.0"
 mockall = "0.13"
 mongodb = "3.5.1"
