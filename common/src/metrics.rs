@@ -1,10 +1,17 @@
 //! Prometheus metrics helpers
+//!
+//! The HTTP metrics helpers here build without any optional feature. The auth
+//! metrics live in `crate::auth::metrics` (feature `auth`) and are re-exported
+//! below so `common::metrics::AUTH_REGISTRY` etc. keep resolving.
 
 use axum::{Router, routing::get};
 use axum_prometheus::metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
 use axum_prometheus::{AXUM_HTTP_REQUESTS_DURATION_SECONDS, utils::SECONDS_DURATION_BUCKETS};
 
 use crate::error::AppError;
+
+#[cfg(feature = "auth")]
+pub use crate::auth::metrics::*;
 
 /// Create a standalone metrics router that serves `/metrics`
 pub fn metrics_app() -> Router {
