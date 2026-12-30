@@ -225,8 +225,8 @@ File rules (startup error otherwise):
 > or published and in-progress data, to symlinks. Keep link-source storage
 > disjoint from inbox and destination storage at the source level. Also,
 > read-only mounts are **not recursive**: filesystems mounted below a
-> link-source volume's host path stay writable (`recursiveReadOnly` needs
-> Kubernetes >= 1.30; Citadel's `k8s-openapi` targets 1.28).
+> link-source volume's host path stay writable (Citadel does not set
+> `recursiveReadOnly`).
 
 Deployment requirements:
 

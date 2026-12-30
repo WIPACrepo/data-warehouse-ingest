@@ -28,9 +28,12 @@ updates:
       interval: weekly
     groups:
       # These share the `digest` traits (`Hmac<Sha256>` in citadel), so they
-      # must move together, including breaking updates. Keep this group first:
-      # a dependency joins the first group that it matches.
+      # must move together, including breaking updates. Keep such groups
+      # before `cargo`: a dependency joins the first group that it matches.
       digest:
         patterns: ["sha2", "hmac"]
+      # `kube` uses `k8s-openapi` internally; two versions do not build.
+      kubernetes:
+        patterns: ["kube", "k8s-openapi"]
       cargo:
         update-types: ["minor", "patch"]
