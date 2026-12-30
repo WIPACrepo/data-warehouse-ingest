@@ -12,11 +12,6 @@
 //! - [`citadel-integration.md`](docs/citadel-integration.md) - Backend service coordination
 //! - [`configuration.md`](docs/configuration.md) - Environment variables and settings
 //! - [`development.md`](docs/development.md) - Building, testing, and extending
-//!
-//! # Design Documents
-//!
-//! - [`01-design-plan.md`](docs/01-design-plan.md) - Complete architecture specification
-//! - [`02-completion-report.md`](docs/02-completion-report.md) - Implementation status
 
 // This module exists primarily to provide documentation references.
 // See the docs/ directory for comprehensive documentation.

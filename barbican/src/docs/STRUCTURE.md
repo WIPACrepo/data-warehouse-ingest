@@ -17,13 +17,6 @@ This directory contains comprehensive documentation for the Barbican crate, orga
 | [`configuration.md`](configuration.md) | 15 KB | Environment variables and settings |
 | [`development.md`](development.md) | 15 KB | Building, testing, and extending Barbican |
 
-### Design Documents
-
-| File | Size | Purpose |
-|------|------|---------|
-| [`01-design-plan.md`](01-design-plan.md) | 30 KB | Complete architecture and API specification |
-| [`02-completion-report.md`](02-completion-report.md) | 7.9 KB | Implementation status and verification |
-
 ### Module Files
 
 | File | Purpose |
@@ -91,8 +84,6 @@ barbican/src/docs/
 │   ├── Adding Features
 │   └── Debugging
 │
-├── 01-design-plan.md            # Original design specification
-├── 02-completion-report.md      # Implementation status
 └── mod.rs                       # Rust module documentation
 ```
 
@@ -120,8 +111,7 @@ barbican/src/docs/
 ### For Architects
 
 1. Read [`architecture.md`](architecture.md) for system design
-2. Review [`01-design-plan.md`](01-design-plan.md) for original specifications
-3. Study [`state-machine.md`](state-machine.md) for lifecycle design
+2. Study [`state-machine.md`](state-machine.md) for lifecycle design
 
 ## Cross-References
 
@@ -134,8 +124,6 @@ barbican/src/docs/
 
 ### Design Documents
 
-- **Original Plan** → [`01-design-plan.md`](01-design-plan.md)
-- **Implementation Status** → [`02-completion-report.md`](02-completion-report.md)
 - **Architecture Decisions** → [`architecture.md`](architecture.md#key-design-decisions)
 
 ## Documentation Standards

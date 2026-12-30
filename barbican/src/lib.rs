@@ -142,7 +142,7 @@ impl AppState {
     ) -> Self {
         // Without a client, create stays `active` and publish/delete return
         // 503 (handlers/trigger.rs), so make a construction failure loud.
-        // Failing startup instead is a separate decision (HANDOFF.md).
+        // Failing startup instead is a separate decision.
         let citadel_client = match CitadelClient::new(&config, citadel_token) {
             Ok(client) => Some(client),
             Err(e) => {

@@ -16,13 +16,6 @@ Welcome to the Barbican crate documentation. This directory contains comprehensi
 | [Configuration](configuration.md) | Environment variables and settings |
 | [Development Guide](development.md) | Building, testing, and extending Barbican |
 
-### Design Documents
-
-| Document | Description |
-|----------|-------------|
-| [Design Plan](01-design-plan.md) | Complete architecture and API specification |
-| [Completion Report](02-completion-report.md) | Implementation status and verification |
-
 ---
 
 ## Quick Start
@@ -140,8 +133,6 @@ See [State Machine](state-machine.md) for all valid transitions.
 
 ## Additional Resources
 
-- [Design Plan](01-design-plan.md) - Historical design (pre-review)
-- [Completion Report](02-completion-report.md) - Historical completion report (pre-review)
 - [Common Crate Documentation](../../../common/src/docs/README.md) - Shared types and utilities
 - [Citadel Documentation](../../../citadel/src/docs/README.md) - Backend service specification
 
