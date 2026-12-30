@@ -15,7 +15,7 @@
 //! (`stop`, `stop_reason`): Citadel re-reads the inbox and asks the job to
 //! stop when it is confirmed to be no longer `publishing`
 //! ([`crate::jobs::metadata_poll`]). Job pods therefore need no MongoDB
-//! access (architecture decision 13). The decision does not depend on whether
+//! access (DESIGN_GOALS DD-13). The decision does not depend on whether
 //! forwarding to Barbican worked.
 
 use axum::{Extension, Json, extract::State, http::StatusCode};

@@ -1,4 +1,4 @@
-//! Per-job callback keys and request signatures (architecture decision 25).
+//! Per-job callback keys and request signatures (DESIGN_GOALS DD-33).
 //!
 //! A job pod proves **which job it is** with a key only that job has:
 //!

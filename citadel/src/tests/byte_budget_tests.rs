@@ -1,4 +1,4 @@
-//! Byte budget of a publish (architecture decision 26): the smaller of the
+//! Byte budget of a publish (DESIGN_GOALS DD-21): the smaller of the
 //! global cap and the declared size plus tolerance, checked early from the
 //! scan and enforced on the bytes actually written.
 

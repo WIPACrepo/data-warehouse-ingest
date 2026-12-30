@@ -5,7 +5,7 @@
 
 use crate::config::CitadelConfig;
 use crate::error::{AppError, Result};
-// Request bodies are the shared wire types in `common::api` (D-B1.5), so
+// Request bodies are the shared wire types in `common::api` (DD-8), so
 // Citadel sends exactly what Barbican's handlers decode.
 use common::api::{
     CreateCompleteRequest, CreateFailureRequest, DeleteCompleteRequest, DeleteFailureRequest,
@@ -433,7 +433,7 @@ impl PostError {
 /// Map a non-2xx Barbican status to a typed error and a retry class.
 ///
 /// Typed errors let Citadel's handlers pass 404/409/422 through to their own
-/// caller (D-B1.2) instead of turning every refusal into a 502.
+/// caller (DD-5) instead of turning every refusal into a 502.
 pub(crate) fn classify_status(status: reqwest::StatusCode, detail: String) -> PostError {
     use reqwest::StatusCode as S;
     let rejected = |error| PostError {

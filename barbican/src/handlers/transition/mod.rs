@@ -76,7 +76,7 @@ pub(crate) async fn apply_versioned_update(
     Ok(())
 }
 
-/// Outcome of the `*/start` replay check (D-B1.4).
+/// Outcome of the `*/start` replay check (DD-7).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StartReplay {
     /// The inbox is already in `target` with this `job_id`: the earlier
@@ -124,7 +124,7 @@ pub(crate) fn check_start_replay(
 /// succeeded) is logged and swallowed.
 ///
 /// Publish and delete do not use this: their trigger is synchronous
-/// (D-B1.2), Barbican never moves the inbox before Citadel does, and a failed
+/// (DD-5), Barbican never moves the inbox before Citadel does, and a failed
 /// trigger leaves the inbox in its original state.
 pub(crate) async fn apply_trigger_failure(
     store: &Arc<dyn InboxStore>,

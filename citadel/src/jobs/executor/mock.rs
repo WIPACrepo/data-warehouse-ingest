@@ -120,7 +120,7 @@ impl MockExecutor {
                 "CITADEL_PROGRESS_UPDATE_INTERVAL_SECS".to_string(),
                 self.config.progress_update_interval_secs.to_string(),
             ),
-            // No MongoDB settings (architecture decision 13), as in a pod.
+            // No MongoDB settings (DESIGN_GOALS DD-13), as in a pod.
         ];
 
         // Forward the protected base path and inbox security settings so the

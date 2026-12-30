@@ -3,7 +3,7 @@
 //! Parsing lives here so every service validates JWTs identically, but each
 //! service owns its own environment-variable namespace: the service passes a
 //! prefix (e.g. `"BARBICAN"`) and this module reads `{PREFIX}_KEYCLOAK_URL`,
-//! `{PREFIX}_KEYCLOAK_REALM`, etc. See `common/src/docs/auth.md` (decision D10).
+//! `{PREFIX}_KEYCLOAK_REALM`, etc. See `common/src/docs/auth.md` (DD-28).
 
 use serde::Deserialize;
 use std::collections::HashSet;

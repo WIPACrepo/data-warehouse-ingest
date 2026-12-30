@@ -1,5 +1,5 @@
 //! `citadel-mkinbox`: give a new inbox directory to its user (DESIGN_GOALS
-//! F11, Citadel architecture decision 24).
+//! F11, DD-26).
 //!
 //! Citadel runs as its unprivileged service account. It creates
 //! `{inbox_base}/{id}` itself (mode `0700`), then runs this small helper,

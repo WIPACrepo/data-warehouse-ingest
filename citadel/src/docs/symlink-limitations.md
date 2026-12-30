@@ -1,7 +1,7 @@
 # Symlink Limitations & Edge Cases
 
 Known limitations, edge cases, and attack vectors around symlink handling in
-the recursive transfer, and how each is mitigated (or consciously accepted).
+the recursive transfer, and how each is handled.
 See [Recursive Transfer](recursive-transfer.md) for the happy-path design and
 [Security Considerations](security-considerations.md) for the full threat model.
 
@@ -19,7 +19,7 @@ See [Recursive Transfer](recursive-transfer.md) for the happy-path design and
 
 ## Platform Specificity
 
-The implementation is **Linux-only by design**:
+The implementation is **Linux-only**:
 
 - Loop detection and symlink-farm counting rely on `(st_dev, st_ino)` pairs
   via `std::os::unix::fs::MetadataExt` (`dev_ino`).
@@ -60,9 +60,8 @@ Mitigation — **two-layer external check** (both must pass to be "internal"):
 Limitation: a bind mount of the *same* filesystem onto itself (same
 `st_dev`, different mount point) is indistinguishable from a normal
 directory by `(dev, ino)` + `st_dev`. Detecting it would require comparing
-`/proc/self/mountinfo` or `statx` mount IDs — considered out of scope for
-the controlled-environment threat model (see
-[Security Considerations](security-considerations.md)).
+`/proc/self/mountinfo` or `statx` mount IDs, which is not
+done ([DD-19](../../../DESIGN_GOALS.md#dd-19-recursive-transfer-that-treats-inboxes-as-untrusted)).
 
 ## Symlink Chain Resolution
 
@@ -91,7 +90,7 @@ nesting.
 Time-of-check-to-time-of-use gaps exist by nature: the scan checks a path,
 and a worker later opens it. Submitters write directly on the filesystem and
 own their files while the inbox is open. Before the scan, the job takes
-ownership of the whole inbox (architecture decision 23), after which the
+ownership of the whole inbox ([DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)), after which the
 user cannot change it, except through a file descriptor opened for writing
 before the take-over.
 
@@ -124,8 +123,6 @@ descriptor, there is no window between check and read.
   copy changes what is published (same inode). After the take-over this is
   only possible through a descriptor opened before it. The checksum verifies the copy against what was read, not against the file's
   content at scan time. Uploads should stop once a publish starts.
-- `flock()` and `inotify` were rejected for locking/monitoring (advisory /
-  monitoring only).
 
 ## Symlink Farm Attacks
 
@@ -152,14 +149,14 @@ the canonical target is under an **allowed root**, under none of the
 forbidden areas (the inbox base, `/etc/citadel` and `/run/citadel`), and no
 component of its path contains `.citadel-`
 (`storage::transfer::ExternalPolicy`, checked by the integrity scan and the
-copy; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
-[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+copy; [DD-22](../../../DESIGN_GOALS.md#dd-22-external-symlinks-only-into-allowed-roots),
+[DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 Roots come from the `link_sources` paths of `CITADEL_KUBE_JOB_VOLUMES_FILE`
 (Kubernetes) or `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (mock executor); with
 no roots, every external symlink is refused. Listing a root is a
 **security-critical** configuration change:
 
-1. **No owner check** (by decision) — the job reads as the service account,
+1. **No owner check** — the job reads as the service account,
    not as the inbox owner. Anything under a root that the service account
    can read can be published by **any** user who links to it, whether or
    not that user could read it. Only list roots whose content every inbox
@@ -185,7 +182,7 @@ no roots, every external symlink is refused. Listing a root is a
    data is still refused by the **`.citadel-` rule**: any path component
    containing `.citadel-` (another publish's temporary directory or commit
    marker, or this job's own output) is refused, wherever the root points.
-6. **Volume sources are not checked** (by decision) — only paths are
+6. **Volume sources are not checked** — only paths are
    compared. A link-source volume whose underlying storage contains the
    inbox base or a destination (e.g. a `hostPath` of `/data`) exposes other
    users' inboxes, or published and in-progress data, through its mount
@@ -228,4 +225,4 @@ needs Kubernetes >= 1.30; `k8s-openapi` targets 1.28).
 - **Inode reuse**: `(dev, ino)` tracking is per-transfer; an inode recycled
   *during* the transfer (file deleted + recreated) could in theory collide
   with an earlier identity. This would require modification after the
-  take-over, which only root can do (accepted risk, see TOCTOU).
+  take-over, which only root can do.

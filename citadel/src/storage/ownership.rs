@@ -1,5 +1,5 @@
 //! Taking ownership of an inbox before a publish or delete (DESIGN_GOALS
-//! F11, Citadel architecture decision 23).
+//! F11, DD-25).
 //!
 //! While an inbox is open, its owner (the user) owns the files they upload.
 //! When a publish or delete starts, the job first makes the whole inbox tree
@@ -89,8 +89,7 @@
 //!   limits from `PATH_MAX`.
 //! - A file descriptor the user opened for writing **before** the take-over
 //!   survives it; the copy of such a file can be torn while its checksum
-//!   verifies (accepted risk, see `docs/security-considerations.md`,
-//!   *Accepted Risks* 1a).
+//!   verifies (accepted risk, see DESIGN_GOALS DD-25).
 //! - Only the classic mode bits are fixed. On POSIX ACLs, `chmod 0700` sets
 //!   the mask to `---`, which disables every named user/group entry; other
 //!   ACL models (NFSv4) are not handled.

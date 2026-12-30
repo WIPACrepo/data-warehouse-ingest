@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             error!("Invalid service URL: {}", e);
             e
         })?;
-    // Global byte cap per publish (decision 26): required in production.
+    // Global byte cap per publish (DD-21): required in production.
     config
         .validate_byte_cap(common::config::testing_mode_from_env())
         .map_err(|e| {
@@ -92,7 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
 
     // Set up JWKS cache and auth components
-    // Reads CITADEL_KEYCLOAK_*, CITADEL_ALLOWED_ALGORITHMS, ... (decision D10).
+    // Reads CITADEL_KEYCLOAK_*, CITADEL_ALLOWED_ALGORITHMS, ... (DD-28).
     let auth_config = AuthConfig::from_env_prefixed("CITADEL").map_err(|e| {
         error!("Failed to load auth config: {}", e);
         e

@@ -16,7 +16,7 @@ use crate::handlers::compensate::{Operation, codes, compensate};
 use crate::handlers::job_start::{is_definite_rejection, run_detached};
 use common::Claims;
 
-// Request/response bodies are the shared wire types (D-B1.5).
+// Request/response bodies are the shared wire types (DD-8).
 use common::api::{CreateInboxRequest, CreateStartedResponse};
 
 pub async fn create_inbox(
@@ -30,7 +30,7 @@ pub async fn create_inbox(
     // Roles are checked by the router (`create_app`).
     let object_id =
         ObjectId::parse_str(&inbox_id).map_err(|_| AppError::InboxNotFound(inbox_id.clone()))?;
-    // Barbican's destination names must match ours (decision 28).
+    // Barbican's destination names must match ours (DD-23).
     if !state.config.destinations.contains_key(&params.destination) {
         return Err(AppError::ValidationError(format!(
             "unknown destination '{}'",
@@ -57,7 +57,7 @@ pub async fn create_inbox(
     }
 
     // Barbican create/start → directory → create/complete, in a task that
-    // survives a client disconnect (D-B1.3).
+    // survives a client disconnect (DD-6).
     run_detached(create_steps(state, object_id, inbox_id, inbox.owner)).await
 }
 

@@ -8,7 +8,7 @@ Data warehouse ingestion services.
 
 ## Quick Navigation
 
-System-wide design goals, requirements and known gaps:
+System-wide design goals, requirements, design decisions and known gaps:
 [DESIGN_GOALS.md](DESIGN_GOALS.md).
 
 | Component | Documentation | API Reference | Architecture |
@@ -36,103 +36,19 @@ Both services share the `common` crate via workspace dependencies.
 
 ## Build & Development
 
-### Workspace Structure
-
-```toml
-[workspace]
-members = ["citadel", "barbican", "common", "e2e"]
-resolver = "3"
-```
-
-### Rust Version
-
-Requires **Rust 1.85+** — all crates use `edition = "2024"`, which mandates
-`resolver = "3"` in the workspace root.
-
-### Building
+Requires **Rust 1.85+** (every crate uses edition 2024). MongoDB is needed at
+runtime and for the integration tests; Kubernetes for Citadel's job executor in
+production.
 
 ```bash
-# Build all crates
-cargo build --workspace
-
-# Build specific crate
-cargo build -p barbican
-cargo build -p citadel
-cargo build -p common
-
-# Build Citadel binaries separately
-cargo build -p citadel --bin citadel
-cargo build -p citadel --bin citadel-job
+cargo build                         # all crates
+cargo test                          # no services needed
+cargo test-integration --workspace  # needs MongoDB
 ```
 
-### Testing
-
-```bash
-# Run unit + integration tests (uses the `test-integration` alias from .cargo/config.toml)
-cargo test-integration
-cargo test-integration --workspace   # runs all crates with the integration-tests feature
-
-# Equivalent explicit form
-cargo test -p citadel --features integration-tests
-cargo test -p common --features integration-tests   # implies test-utils (needed for the InboxBuilder fixtures)
-
-# Citadel compensation integration test only (MongoDB)
-cargo test -p citadel --test compensation --features integration-tests
-
-# Barbican + Citadel end-to-end tests only (MongoDB)
-cargo test -p e2e --features integration-tests
-
-# common on its own (CI runs both)
-cargo check -p common --no-default-features
-cargo test -p common                       # auth tests skipped: no feature enabled
-cargo test -p common --features test-utils # + auth and signed-token tests
-```
-
-> Auth-config tests use `AuthConfig::from_lookup` with an in-memory map, so they
-> never mutate the process environment. Signed-token tests generate a 2048-bit
-> RSA key at runtime (no key is stored in the repo), adding a few seconds per
-> test binary.
-
-### Feature Flags
-
-- `common`:
-  - `auth` (enables JWT authentication, service-to-service tokens and auth
-    metrics: `jsonwebtoken`, `prometheus`, `once_cell`)
-  - no feature (default): models, storage trait, errors, DB, logging and
-    HTTP metrics; builds with `--no-default-features`
-  - `test-utils` (enables `auth` plus the `test_utils` module: builders,
-    fixtures, runtime RSA signing key / signed test tokens / mock Keycloak,
-    and `MockInboxStore`; turns on the optional `mockall`, `rsa` and `base64`
-    dependencies)
-  - `integration-tests` (implies `test-utils`; gates the MongoDB tests in
-    `common/tests/` via `#![cfg(feature = "integration-tests")]`)
-- `citadel`:
-  - `integration-tests` (bare **marker** feature — gates `#[cfg(feature =
-    "integration-tests")]` tests in `tests/`; it does not enable anything else)
-  - Like Barbican, also declares `common` as a dev-dependency with
-    `test-utils` (signed test JWTs, mock Keycloak in unit tests).
-- `e2e`:
-  - `integration-tests` (bare marker feature; gates `tests/publish_delete.rs`).
-    Without it the crate compiles to nothing, so plain `cargo test` skips it.
-- `barbican`:
-  - `integration-tests` (bare marker feature, so `cargo test-integration
-    --workspace` resolves for every crate).
-  - Depends on `common` with `auth` (normal dep) plus an additional `common`
-    **dev-dependency** with `test-utils`. Cargo unifies the feature during test
-    compilation, so `cargo test -p barbican` compiles Barbican's unit tests
-    (which use `common::test_utils` builders + `common::MockInboxStore`)
-    **without needing an explicit `--features test-utils`** — per AGENTS.md,
-    tests run under plain `cargo test`.
-  - The normal dependency (`auth` only) keeps `mockall`, `rsa` and `base64`
-    **out of the Barbican production graph**: `MockInboxStore` is generated
-    only under `cfg(any(test, feature = "test-utils"))` and `mockall` is an
-    optional dependency of `common`. Check with
-    `cargo tree -p barbican --edges normal`.
-
-### Dependencies
-
-- **MongoDB** — required for integration tests (CI provides a `mongo:8.0` service container) and at runtime.
-- **Kubernetes** — required for the Citadel job executor in production.
+Setup, single-crate commands, feature flags, code style, the container image
+and contributing: [Development Guide](common/src/docs/development.md). Test
+utilities and conventions: [Testing Guide](common/src/docs/testing.md).
 
 ## Architecture
 
@@ -191,7 +107,7 @@ the data warehouse, the publish action will instruct the Citadel to proceed.
 Barbican waits until Citadel has **started** the publish job, then answers
 `202` with the job id; the inbox is then `publishing`. If Citadel refuses
 (e.g. its queue is full: `429`), that error is returned and the inbox is
-unchanged.
+unchanged ([call sequence](common/src/docs/service-integration.md#operation-flows)).
 
 The transfer itself is asynchronous and takes some time. The inbox status is
 updated as it progresses.
@@ -246,50 +162,11 @@ Key environment variables by service:
 
 ### Authentication Variables
 
-Both services load Keycloak/JWT settings through the shared parser
-`common::AuthConfig::from_env_prefixed(prefix)` (decision D10), using their own
-prefix `{P}` = `BARBICAN` or `CITADEL`:
-
-| Variable | Default | Notes |
-|----------|---------|-------|
-| `{P}_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Base URL **including** any path prefix (e.g. `https://kc.example.com/auth` for Keycloak < 17); trailing `/` trimmed; `https` required outside testing mode |
-| `{P}_KEYCLOAK_REALM` | `data-warehouse` | |
-| `{P}_KEYCLOAK_CLIENT_ID` | `barbican` / `citadel` | Expected `aud`; requires a Keycloak audience mapper |
-| `{P}_ALLOWED_ALGORITHMS` | `RS256` | Any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`; anything else is a startup error |
-| `{P}_JWKS_REFRESH_SECS` | `60` | Minimum 60 |
-| `{P}_JWKS_MAX_STALE_SECS` | `86400` | Last good keys usable this long while Keycloak is unreachable; ≥ refresh interval |
-| `{P}_TOKEN_LEEWAY_MS` | `5000` | Maximum 60000 |
-| `CI_TESTING` | unset | Any non-empty value = testing mode (localhost Keycloak default, optional/static service tokens). Unset = production mode |
-
-Issuer is `{URL}/realms/{realm}`; JWKS is
-`{URL}/realms/{realm}/protocol/openid-connect/certs`. Malformed numbers fail
-startup with an error naming the variable. Full details:
-[Authentication](common/src/docs/auth.md).
-
-Service-to-service Bearer tokens (`common::ServiceTokenSource`, caller `{P}`,
-peer `{Q}`; Citadel uses `CITADEL_BARBICAN_*`, Barbican `BARBICAN_CITADEL_*`):
-
-| Variable | Notes |
-|----------|-------|
-| `{P}_{Q}_CLIENT_ID` | Caller's Keycloak client; client-credentials grant at the caller's realm |
-| `{P}_{Q}_CLIENT_SECRET` | From the environment (Kubernetes: `env.valueFrom.secretKeyRef`); never logged |
-| `{P}_{Q}_SERVICE_TOKEN_FILE` | Testing mode only; rejected in production mode |
-
-Set ID and secret together, or the file, not both. In production mode
-client credentials are required. See
-[Service-to-service tokens](common/src/docs/auth.md#service-to-service-tokens).
-
-## Testing
-
-- Unit tests: `cargo test`
-- `common` alone: `cargo test -p common` (add `--features test-utils` for the auth tests)
-- Integration tests: `cargo test-integration` (alias defined in `.cargo/config.toml`; requires MongoDB)
-- Integration tests for one crate: `cargo test -p common --features integration-tests`
-  (`integration-tests` implies `test-utils` in `common`)
-- Test utilities and `MockInboxStore`: available in `common` only under
-  `cfg(test)` or with the `test-utils` feature
-
-See [Testing Guide](common/src/docs/testing.md).
+Both services read the same Keycloak and service-token settings, each under its
+own prefix (`BARBICAN_`, `CITADEL_`):
+[variables](common/src/docs/auth.md#environment-variables),
+[service tokens](common/src/docs/auth.md#service-to-service-tokens),
+[production and testing mode](common/src/docs/auth.md#run-mode-production-by-default).
 
 ## CI/CD
 
@@ -309,7 +186,8 @@ The CI pipeline (`.github/workflows/ci.yaml`) runs:
 
 ## Contributing
 
-See [AGENTS.md](AGENTS.md) for development conventions.
+See [AGENTS.md](AGENTS.md) for development conventions and the
+[Development Guide](common/src/docs/development.md#contributing) for the process.
 
 ## Additional Resources
 
@@ -319,4 +197,5 @@ See [AGENTS.md](AGENTS.md) for development conventions.
 - [Citadel Security Considerations](citadel/src/docs/security-considerations.md)
 - [Citadel Symlink Limitations](citadel/src/docs/symlink-limitations.md)
 - [Common Data Model](common/src/docs/models.md)
-- [Common Authentication (D10)](common/src/docs/auth.md)
+- [Common Authentication](common/src/docs/auth.md)
+- [Barbican ↔ Citadel Integration](common/src/docs/service-integration.md)

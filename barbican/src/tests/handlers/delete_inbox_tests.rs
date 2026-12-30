@@ -31,7 +31,7 @@ mod tests {
             .returning(move |_| Ok(Some(inbox.clone())));
 
         // No update_one expectation: Barbican must not write the inbox; Citadel
-        // moves it through `delete/start` (D-B1.1).
+        // moves it through `delete/start` (DD-4).
         let citadel = crate::test_utils::citadel_stub::start_stub_citadel(
             StatusCode::ACCEPTED,
             crate::test_utils::citadel_stub::job_started_body("delete", "job-42"),

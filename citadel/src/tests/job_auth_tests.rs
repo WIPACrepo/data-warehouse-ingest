@@ -104,7 +104,7 @@ async fn test_signed_job_request_accepted() {
     }
 }
 
-/// Architecture decision 25: a job cannot act for another job. A request
+/// DESIGN_GOALS DD-33: a job cannot act for another job. A request
 /// about job-1 signed with job-2's key (what a compromised job-2 pod has) is
 /// refused, as are a key under another master and a missing signature.
 #[tokio::test]

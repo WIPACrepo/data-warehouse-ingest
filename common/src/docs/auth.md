@@ -1,19 +1,24 @@
 # Authentication (JWT / Keycloak)
 
-This document covers the `auth` feature of `common`: how Barbican and Citadel load their Keycloak/JWT settings, how the shared middleware state is built, and why it is designed this way (decision **D10**).
+This document covers the `auth` feature of `common`, which does all JWT work for both services: what a token must contain, how it is checked and refused, how the Keycloak settings are loaded, and how roles and service tokens work. Which roles each route needs is in [Barbican authentication](../../../barbican/src/docs/authentication.md) and [Citadel authentication](../../../citadel/src/docs/authentication.md). The reasons behind the design are in [DD-28](../../../DESIGN_GOALS.md#dd-28-shared-auth-parsing-with-a-prefix-per-service) – [DD-36](../../../DESIGN_GOALS.md#dd-36-keep-the-last-good-signing-keys-during-an-outage).
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Access Tokens](#access-tokens)
+- [Token Validation](#token-validation)
+- [Rejections](#rejections)
 - [Loading Configuration](#loading-configuration)
 - [Environment Variables](#environment-variables)
 - [Derived URLs: Issuer and JWKS](#derived-urls-issuer-and-jwks)
+- [Run Mode](#run-mode-production-by-default)
 - [Validation Rules](#validation-rules)
+- [JWKS Cache](#jwks-cache)
 - [Building the Middleware State](#building-the-middleware-state)
 - [Role Checks](#role-checks)
 - [Service-to-service tokens](#service-to-service-tokens)
-- [Design Decision D10](#design-decision-d10)
-- [Leeway Units](#leeway-units)
+- [Operational Recommendations](#operational-recommendations)
+- [Troubleshooting](#troubleshooting)
 - [See also](#see-also)
 
 ---
@@ -34,6 +39,99 @@ All JWT handling lives in `common/src/auth/` behind the `auth` Cargo feature (wh
 | `error.rs` | `AuthError` (incl. `TokenRequestFailed` → `503`), `ConfigError` |
 
 The main types are re-exported from the crate root (e.g. `common::AuthConfig`, `common::build_auth_state`, `common::ServiceTokenProvider`).
+
+```
+Client ──1. authenticate──────────▶ Keycloak
+Client ◀─2. access token (JWT)───── Keycloak
+Client ──3. request + Bearer JWT──▶ Service ──4. signing keys (JWKS, cached)──▶ Keycloak
+                                    Service: 5. validate token, 6. check roles
+Client ◀─7. response─────────────── Service
+```
+
+---
+
+## Access Tokens
+
+Send the token in the `Authorization: Bearer <token>` header. `{service}` is
+the lowercase service name (`barbican` or `citadel`).
+
+Header:
+
+```json
+{ "alg": "RS256", "typ": "JWT", "kid": "key-identifier" }
+```
+
+Payload (claims):
+
+```json
+{
+  "typ": "Bearer",
+  "sub": "user-123",
+  "iss": "https://kc.example.com/realms/data-warehouse",
+  "aud": ["barbican", "account"],
+  "exp": 1640000000,
+  "iat": 1639996400,
+  "preferred_username": "alice",
+  "resource_access": { "barbican": { "roles": ["read", "write"] } }
+}
+```
+
+| Claim | Requirement |
+|-------|-------------|
+| `alg` (header) | In `{P}_ALLOWED_ALGORITHMS`; `none` and `HS*` are always refused |
+| `kid` (header) | Names a key in Keycloak's JWKS |
+| `typ` | `Bearer`: an access token, not an ID or refresh token |
+| `iss` | Equals `{P}_KEYCLOAK_URL/realms/{P}_KEYCLOAK_REALM` |
+| `aud` | A string or a list that contains `{P}_KEYCLOAK_CLIENT_ID`; needs an audience mapper in Keycloak |
+| `exp` | In the future (leeway `{P}_TOKEN_LEEWAY_MS`) |
+| `nbf` | Optional; if present, not in the future (same leeway) |
+| `resource_access.{service}.roles` | Contains a role the route accepts, or `admin`. Roles of other clients do not count |
+
+Barbican also needs identity claims to create an inbox
+([Inbox Ownership](../../../barbican/src/docs/authentication.md#inbox-ownership)).
+
+An automated client gets its token with the client-credentials grant of its
+own Keycloak service account:
+
+```http
+POST /realms/data-warehouse/protocol/openid-connect/token
+Host: kc.example.com
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=client_credentials&client_id=my-service&client_secret=...
+```
+
+The response has `access_token` and `expires_in` (seconds).
+
+---
+
+## Token Validation
+
+`JwtValidator::validate` checks, in this order:
+
+1. The header decodes; `alg` is not `none` or `HS*` and is in the allow-list.
+2. `kid` is present and is found in the [JWKS cache](#jwks-cache).
+3. The key can be used with its algorithm. `ES256` needs curve `P-256`, `ES384` needs `P-384`. A JWK without `alg` gets one from its type and curve (`RSA` → `RS256`, `EC` P-256/P-384 → `ES256`/`ES384`, `OKP` → `EdDSA`). Only keys without `use`, or with `use: sig`, are used.
+4. Signature, `exp`, `nbf`, `iss` and `aud`.
+5. `typ` is `Bearer`.
+
+`jsonwebtoken` takes the leeway in **seconds**: `AuthConfig::leeway_secs()` converts `{P}_TOKEN_LEEWAY_MS`, rounding up (5000 ms → 5 s, 1500 ms → 2 s).
+
+---
+
+## Rejections
+
+Both services answer with the shared error body
+([infrastructure.md](infrastructure.md#error-handling)):
+
+| Status | `error` | `message` | When |
+|--------|---------|-----------|------|
+| `401` | `auth_error` | `Missing or invalid Authorization header` | No `Bearer` token |
+| `401` | `auth_error` | `Token expired`, `Invalid issuer`, `Invalid audience`, `Missing key ID`, `Unknown key ID`, `Algorithm not allowed`, or `Invalid token` | The token failed validation; details are only in the log |
+| `403` | `forbidden` | `Missing required role for service '{service}'` | Valid token without an accepted role |
+| `503` | `service_unavailable` | Generic, with a log reference | The service cannot check tokens now: the JWKS is unavailable, or the named key is published in a form that cannot be used. A different token would not help |
+
+`AuthError::is_server_side` alone decides between `401` and `503`; `From<&AuthError> for StatusCode` uses the same mapping.
 
 ---
 
@@ -71,7 +169,7 @@ let auth_config = common::AuthConfig::from_lookup("CITADEL", |name| map.get(name
 | `{P}_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated allow-list, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA` (`SUPPORTED_ALGORITHMS`). |
 | `{P}_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60`. |
 | `{P}_JWKS_MAX_STALE_SECS` | `86400` | How long the last good JWKS may be used while Keycloak's JWKS endpoint is unreachable; must be ≥ `{P}_JWKS_REFRESH_SECS`. See [JWKS Cache](#jwks-cache). |
-| `{P}_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`; maximum `60000`. Converted to whole seconds, rounding up; see [Leeway Units](#leeway-units). |
+| `{P}_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`; maximum `60000`. Converted to whole seconds, rounding up; see [Token Validation](#token-validation). |
 | `CI_TESTING` (global, unprefixed) | unset | **Testing mode** when set to any non-empty value; otherwise production mode. See [Run Mode](#run-mode-production-by-default). |
 
 List values are split on `,`, trimmed, and empty entries dropped. Numeric values that fail to parse produce a `ConfigError::InvalidValue` naming the full variable, e.g. `CITADEL_JWKS_REFRESH_SECS must be a non-negative integer, got 'abc'`.
@@ -141,7 +239,7 @@ Services treat a `ConfigError` as fatal at startup.
 | No keys, or keys older than the stale limit | `503 service_unavailable` (`JwksNotAvailable`). |
 | Keycloak stalls | Fetches time out: 5 s to connect, 10 s in total. |
 
-**Security trade-off of the stale limit:** while Keycloak is unreachable, a key that was removed from Keycloak (e.g. because it was compromised) stays accepted until the limit. Lower `{P}_JWKS_MAX_STALE_SECS` to shorten that window, at the cost of failing authentication sooner during an outage.
+While Keycloak is unreachable, a key that was removed from Keycloak (e.g. because it was compromised) stays accepted until the limit. Lower `{P}_JWKS_MAX_STALE_SECS` to shorten that window, at the cost of failing authentication sooner during an outage ([DD-36](../../../DESIGN_GOALS.md#dd-36-keep-the-last-good-signing-keys-during-an-outage)).
 
 ## Building the Middleware State
 
@@ -160,11 +258,9 @@ let auth_state = common::build_auth_state(&auth_config, "citadel");
 
 ## Role Checks
 
-`auth_middleware` validates the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of the route group's `required_roles`, or `admin`. Rejections are JSON `AppError` bodies: `401 auth_error` for token problems (expired, not yet valid (`nbf`), bad signature, wrong `iss`/`aud`, missing/unknown `kid`, algorithm not allowed, or not an access token: the `typ` claim must be `Bearer`, which refuses Keycloak ID and refresh tokens signed with the same keys; only JWKS keys without `use` or with `use: sig` verify tokens), `403 forbidden`, or `503 service_unavailable` for server-side problems (JWKS unavailable, or the named key is published in a form that cannot be used: unsupported key type/curve/algorithm, or an EC curve that does not match the key's algorithm). One mapping decides 401 vs 503: `AuthError::is_server_side`, shared with `From<AuthError> for StatusCode`.
+`auth_middleware` [validates](#token-validation) the Bearer token, then requires that the token's client roles for `service_name` (`resource_access.{service_name}.roles`) contain any of the route group's `required_roles`, or `admin`. It then inserts the `Claims` into the request extensions. Failures are listed in [Rejections](#rejections).
 
-EC keys: `ES256` needs curve `P-256`, `ES384` needs `P-384`. A JWK without `alg` gets one from its type and curve (`RSA` → `RS256`, `EC` P-256/P-384 → `ES256`/`ES384`, `OKP` → `EdDSA`).
-
-The decision is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only.
+The check is the public `is_authorized(claims, service, required_roles)`. It **fails closed**: an empty `required_roles` list admits `admin` only.
 
 ### Roles per route (`common::auth::roles`)
 
@@ -189,7 +285,7 @@ let write_routes = Router::new().route("/api/v1/inbox", post(create)).layer(auth
 
 Routers with the same path and different methods merge (`axum` merges the method routers), so one path can have a read and a write method with different roles.
 
-**Decision:** roles are checked in one place, the router, where a new route cannot be added without choosing its roles. One configurable "any listed role passes" list per service cannot tell read from write, and extra checks in handlers can be forgotten or disagree with the router. Configurable role *names* were considered and not adopted: nothing needs them, and fixed names keep the router the single source of truth. Setting `{P}_REQUIRED_ROLES` is a startup error rather than ignored, because whoever set it believes it restricts access.
+Role names are not configurable. Setting `{P}_REQUIRED_ROLES` is a startup error ([DD-29](../../../DESIGN_GOALS.md#dd-29-roles-are-fixed-per-route-in-the-router)).
 
 Handlers keep their `Extension<Claims>` extractor even where they do not read it: a route mounted without the auth layer then fails (500) instead of serving the request unauthenticated.
 
@@ -203,8 +299,8 @@ a `models::InboxOwner { username, uid, gid }`: ids may be JSON numbers,
 numeric strings, or a one-element list of either; missing, non-numeric,
 ids outside the `common::ids::IdRange` or reserved (`nobody`, 65535,
 `(uid_t)-1`) are an `IdentityError` naming the claim. The same range rule is
-applied by the setuid helper and Citadel's take-over step. Barbican uses it for inbox ownership (Barbican authentication,
-"Inbox Ownership").
+applied by the setuid helper and Citadel's take-over step. Barbican uses it for
+[inbox ownership](../../../barbican/src/docs/authentication.md#inbox-ownership).
 
 ---
 
@@ -272,30 +368,32 @@ env:
 
 - **Audience mapper**: the peer validates `aud` against its own `{Q}_KEYCLOAK_CLIENT_ID` (`aud` may be a string or a list; it must contain the client ID, and Keycloak often adds `account` too), so the caller's client needs an audience mapper that adds the **peer's client ID** to `aud` (Citadel's token must contain `barbican`; Barbican's must contain `citadel`).
 - **Issuer**: the token is issued by the caller's realm (`token_url()`), so both services must use the same Keycloak URL and realm for the peer's `iss` check to pass.
-- **Roles**: the `barbican` client's service account needs the Citadel client role `write`. Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it.
+- **Service accounts**: enable *Service accounts* (client credentials) on the caller's client.
+- **Roles**: the `barbican` client's service account needs the Citadel client role `write`. Citadel's service account needs the Barbican client role `citadel`, and nothing else should hold it: any holder can rewrite inbox state ([DD-30](../../../DESIGN_GOALS.md#dd-30-a-dedicated-role-for-barbicans-internal-routes)).
+- **Secret rotation**: the secret is read once at startup, so a new secret needs a pod restart.
 
 ---
 
-## Design Decision D10
+## Operational Recommendations
 
-**Decision:** one shared auth-config parser in `common`, reading service-owned, prefixed environment variables.
-
-| Aspect | Choice | Rationale |
-|--------|--------|-----------|
-| Parser | Single `AuthConfig::from_lookup` in `common` | Both services validate tokens identically, and the settings that are parsed are the ones the validator uses. |
-| Namespace | `{SERVICE}_*` prefix chosen by the service | Barbican and Citadel can run in one environment (or one `.env`) with different realms, clients or roles without collisions; every other service setting is already prefixed. |
-| Path prefix | Part of `{P}_KEYCLOAK_URL`, not hard-coded | Keycloak 17+ has no `/auth` context path, older versions do. Making the prefix part of the base URL supports both. |
-| Testability | `from_lookup` takes a closure | Tests need not mutate process-global env vars, which would race under parallel `cargo test`. |
-| Roles | Not configuration (see [Roles per route](#roles-per-route-commonauthroles)) | One "any role passes" list cannot tell read from write. |
-| Default audience | Lowercased prefix | Matches the Keycloak client names (`barbican`, `citadel`) without extra configuration. |
-
-**Consequences:** deployments must set prefixed variables; unprefixed `KEYCLOAK_*` variables are silently ignored.
+- Keep access tokens short-lived (5–15 minutes) and send them only over TLS.
+- Keep tokens in memory; do not write them to logs or disk.
+- Rotate Keycloak's signing keys periodically. A new `kid` is picked up at once ([JWKS Cache](#jwks-cache)).
+- Neither service limits request rates per client or IP; do that at an edge proxy.
 
 ---
 
-## Leeway Units
+## Troubleshooting
 
-`jsonwebtoken::Validation::leeway` is in **seconds**. `AuthConfig::leeway_secs()` converts `{P}_TOKEN_LEEWAY_MS` to whole seconds, rounding up (5000 ms → 5 s, 1500 ms → 2 s).
+| Symptom | Check |
+|---------|-------|
+| `401` `Invalid issuer` | `iss` equals `{P}_KEYCLOAK_URL/realms/{P}_KEYCLOAK_REALM`; Keycloak < 17 needs `/auth` in the URL |
+| `401` `Invalid audience` | The client has an audience mapper that adds `{P}_KEYCLOAK_CLIENT_ID` |
+| `401` `Token expired` | The token's lifetime, and clock skew above `{P}_TOKEN_LEEWAY_MS` |
+| `401` `Invalid token` | The token is an access token (`typ: Bearer`) from the configured realm |
+| `403` | The role is a **client** role of this service, not a realm role |
+| `503` on every request | The [JWKS URL](#derived-urls-issuer-and-jwks) is reachable from the service |
+| Settings have no effect | The variables have the service prefix; unprefixed `KEYCLOAK_*` names are ignored |
 
 ---
 

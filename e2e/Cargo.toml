@@ -2,7 +2,7 @@
 name = "e2e"
 version = "0.0.0"
 edition = "2024"
-# Test-only crate: cross-service tests for Barbican + Citadel (D-B1.6).
+# Test-only crate: cross-service tests for Barbican + Citadel (DD-9).
 # Neither service depends on the other; only this crate sees both.
 publish = false
 

@@ -9,9 +9,11 @@
 //! - [`README.md`](docs/README.md) - Main index with overview and quick start
 //! - [`overview.md`](docs/overview.md) - How `common` fits into the architecture
 //! - [`models.md`](docs/models.md) - Shared data model (inboxes, statuses, progress)
-//! - [`api.md`](docs/api.md) - Barbican ↔ Citadel wire types (`common::api`, D-B1.5)
+//! - [`api.md`](docs/api.md) - Barbican ↔ Citadel wire types (`common::api`, DD-8)
 //! - [`infrastructure.md`](docs/infrastructure.md) - Shared utilities (config, db, error, metrics, middleware)
-//! - [`auth.md`](docs/auth.md) - JWT/Keycloak auth: prefixed `AuthConfig`, `build_auth_state` (D10)
+//! - [`auth.md`](docs/auth.md) - JWT/Keycloak auth: prefixed `AuthConfig`, `build_auth_state` (DD-28)
+//! - [`service-integration.md`](docs/service-integration.md) - The Barbican ↔ Citadel contract
+//! - [`development.md`](docs/development.md) - Workspace setup, build, test, contributing
 //! - [`testing.md`](docs/testing.md) - Test utilities and conventions
 //!
 //! # Related Documentation

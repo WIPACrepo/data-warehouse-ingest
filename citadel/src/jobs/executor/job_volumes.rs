@@ -1,5 +1,5 @@
 //! Job storage from an operator file (`CITADEL_KUBE_JOB_VOLUMES_FILE`,
-//! architecture decision 28).
+//! DESIGN_GOALS DD-23).
 //!
 //! Citadel's own terms are **places**: the inbox base, each **destination**
 //! (where publishes land) and each **link source** (where external symlinks

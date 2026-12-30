@@ -1,6 +1,6 @@
 //! A stub Citadel HTTP server for Barbican tests.
 //!
-//! Publish and delete wait for Citadel's answer (D-B1.2), so handler tests
+//! Publish and delete wait for Citadel's answer (DD-5), so handler tests
 //! need something on the other end. The stub answers every trigger
 //! (`POST /api/v1/inbox/{id}/{create,publish,delete}`) with a fixed status and
 //! JSON body, and records the request paths it saw.

@@ -71,7 +71,7 @@
 //! #[tokio::main]
 //! async fn main() {
 //!     let config = Config::from_env().expect("Failed to load configuration");
-//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_KEYCLOAK_REALM, ... (D10)
+//!     // Reads BARBICAN_KEYCLOAK_URL, BARBICAN_KEYCLOAK_REALM, ... (DD-28)
 //!     let auth_config = AuthConfig::from_env_prefixed("BARBICAN")
 //!         .expect("Failed to load auth configuration");
 //!     let client = Client::with_uri_str(&config.mongodb_uri)
@@ -142,7 +142,7 @@ impl AppState {
     ) -> Self {
         // Without a client, create stays `active` and publish/delete return
         // 503 (handlers/trigger.rs), so make a construction failure loud.
-        // Failing startup instead is a separate decision.
+        // Barbican still starts (DESIGN_GOALS DD-5).
         let citadel_client = match CitadelClient::new(&config, citadel_token) {
             Ok(client) => Some(client),
             Err(e) => {
@@ -296,7 +296,7 @@ pub fn create_app(state: Arc<AppState>) -> Router {
 /// Serve the application on the given address
 ///
 /// `auth_config` is loaded by the caller with
-/// `AuthConfig::from_env_prefixed("BARBICAN")` (decision D10);
+/// `AuthConfig::from_env_prefixed("BARBICAN")` (DD-28);
 /// `citadel_token` with
 /// `ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)`.
 pub async fn serve(

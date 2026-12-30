@@ -12,10 +12,10 @@ This directory contains comprehensive documentation for the Barbican crate, orga
 | [`architecture.md`](architecture.md) | 14 KB | System architecture, component diagram, module structure |
 | [`api-reference.md`](api-reference.md) | 7.4 KB | Complete HTTP API endpoint documentation |
 | [`state-machine.md`](state-machine.md) | 12 KB | Inbox lifecycle, states, and transition rules |
-| [`authentication.md`](authentication.md) | 15 KB | JWT validation, roles, and security |
-| [`citadel-integration.md`](citadel-integration.md) | 16 KB | Backend service coordination and triggers |
+| [`authentication.md`](authentication.md) | 7 KB | Roles per route, inbox ownership, service accounts |
+| [`citadel-integration.md`](citadel-integration.md) | 15 KB | Triggers, retries and error mapping towards Citadel |
 | [`configuration.md`](configuration.md) | 15 KB | Environment variables and settings |
-| [`development.md`](development.md) | 15 KB | Building, testing, and extending Barbican |
+| [`development.md`](development.md) | 11 KB | Running, testing, and extending Barbican |
 
 ### Module Files
 
@@ -40,7 +40,8 @@ barbican/src/docs/
 │   ├── Component Flow
 │   ├── Module Structure
 │   ├── Data Flow
-│   └── Key Design Decisions
+│   ├── Scalability Considerations
+│   └── Security Architecture
 │
 ├── api-reference.md             # API documentation
 │   ├── External Endpoints
@@ -57,11 +58,9 @@ barbican/src/docs/
 │   └── Optimistic Locking
 │
 ├── authentication.md            # Security
-│   ├── JWT Authentication
-│   ├── Token Validation
-│   ├── JWKS Management
 │   ├── Role-Based Access Control
-│   └── Service Accounts (Citadel ↔ Barbican client-credentials tokens)
+│   ├── Inbox Ownership
+│   └── Service Accounts, Startup Wiring
 │
 ├── citadel-integration.md       # Backend coordination
 │   ├── Automatic Triggers
@@ -71,18 +70,17 @@ barbican/src/docs/
 │
 ├── configuration.md             # Settings
 │   ├── Required Configuration
-│   ├── Environment Variables (service: Config; auth: AuthConfig, D10;
+│   ├── Environment Variables (service: Config; auth: AuthConfig;
 │   │   Citadel token: ServiceTokenSource)
 │   ├── Citadel service token
 │   ├── Example Configurations
 │   └── Validation Rules
 │
 ├── development.md               # Developer guide
-│   ├── Building & Running
+│   ├── Running Locally
 │   ├── Testing
-│   ├── Code Style
 │   ├── Adding Features
-│   └── Debugging
+│   └── Deployment
 │
 └── mod.rs                       # Rust module documentation
 ```
@@ -124,31 +122,14 @@ barbican/src/docs/
 
 ### Design Documents
 
-- **Architecture Decisions** → [`architecture.md`](architecture.md#key-design-decisions)
+- **Shared behaviour** (auth, integration contract, tooling) → [common docs](../../../common/src/docs/README.md)
+- **Design decisions** → [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions)
 
 ## Documentation Standards
 
-### Markdown Format
-
-- Use ATX-style headers (`#`, `##`, `###`)
-- Include table of contents for documents > 50 lines
-- Use fenced code blocks with language specification
-- Include relative links to other documentation files
-- Add "See also" sections at the end of each document
-
-### Code Examples
-
-- Show complete, working examples when possible
-- Include error handling
-- Use realistic data values
-- Annotate complex sections with comments
-
-### Diagrams
-
-- Use ASCII art for simple flow diagrams
-- Include state transition diagrams
-- Show component relationships
-- Provide sequence diagrams for interactions
+Format, review process and the rule for what belongs in `common` are the same
+for every crate: see
+[common: Documentation Standards](../../../common/src/docs/STRUCTURE.md#documentation-standards).
 
 ## Maintaining Documentation
 
@@ -156,37 +137,9 @@ barbican/src/docs/
 
 - Adding new endpoints → Update [`api-reference.md`](api-reference.md)
 - Changing configuration → Update [`configuration.md`](configuration.md)
-- modify state machine → Update [`state-machine.md`](state-machine.md) and [`api-reference.md`](api-reference.md)
-- Modifying state machine.md)
+- Modifying the state machine → Update [`state-machine.md`](state-machine.md) and [`api-reference.md`](api-reference.md)
 - Adding features → Update [`development.md`](development.md) and relevant docs
 - Changing architecture → Update [`architecture.md`](architecture.md)
-
-### Review Process
-
-1. Make changes to relevant documentation file
-2. Update README.md if adding new files
-3. Run `cargo doc --package barbican` to verify Rustdoc links
-4. Test any code examples
-5. Update cross-re references if needed
-
-## Generating Documentation
-
-### Rust Documentation
-
-```bash
-# Generate HTML documentation
-cargo doc --package barbican --no-deps
-
-# Open in browser
-cargo doc --package barbican --no-deps --open
-```
-
-### Markdown Documentation
-
-The markdown files in this directory can be:
-- Viewed directly in GitHub/GitLab
-- Converted to HTML with pandoc
-- Included in a larger documentation site
 
 ## Version Information
 
@@ -197,4 +150,4 @@ The markdown files in this directory can be:
 
 ---
 
-*For questions or issues with documentation, please refer to the project's CONTRIBUTING.md or open an issue in the repository.*
+*For questions or issues with documentation, please refer to the project's AGENTS.md or open an issue in the repository.*

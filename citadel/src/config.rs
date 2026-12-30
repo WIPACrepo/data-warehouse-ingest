@@ -7,7 +7,7 @@ use thiserror::Error;
 #[derive(Debug, Clone)]
 pub struct InboxConfig {
     /// Roots that symlinks pointing outside an inbox may resolve into
-    /// (architecture decision 27). Empty: every external symlink is refused.
+    /// (DESIGN_GOALS DD-22). Empty: every external symlink is refused.
     /// With the Kubernetes executor these are the link-source mount paths of
     /// `CITADEL_KUBE_JOB_VOLUMES_FILE`; otherwise
     /// `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` (comma-separated).
@@ -23,7 +23,7 @@ pub struct InboxConfig {
     pub pre_transfer_integrity_scan: bool,
     /// Most bytes one publish may write into the warehouse
     /// (`CITADEL_INBOX_MAX_TOTAL_BYTES`). Required in production mode;
-    /// `None` (unlimited) only in testing mode. Architecture decision 26.
+    /// `None` (unlimited) only in testing mode. DESIGN_GOALS DD-21.
     pub max_total_bytes: Option<u64>,
     /// Headroom over an inbox's declared size, in percent
     /// (`CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT`, default 10).
@@ -225,7 +225,7 @@ pub struct CitadelConfig {
     pub mongodb_inbox_collection: String,
 
     // Keycloak / JWT settings are *not* parsed here: they are loaded by
-    // `common::AuthConfig::from_env_prefixed("CITADEL")` (decision D10), which
+    // `common::AuthConfig::from_env_prefixed("CITADEL")` (DD-28), which
     // reads `CITADEL_KEYCLOAK_*`, `CITADEL_ALLOWED_ALGORITHMS`, etc.
 
     // Job execution
@@ -234,7 +234,7 @@ pub struct CitadelConfig {
     pub kube_namespace: String,
     /// Job pod volumes (`CITADEL_KUBE_JOB_VOLUMES_FILE`): the inbox and
     /// warehouse volumes and the read-only link sources. Required with the
-    /// Kubernetes executor. Architecture decision 27.
+    /// Kubernetes executor. DESIGN_GOALS DD-22.
     pub kube_job_volumes: Option<crate::jobs::executor::job_volumes::JobVolumes>,
     /// Base URL job pods use to reach Citadel's job routes, e.g.
     /// `http://citadel.data-warehouse.svc.cluster.local:8081`
@@ -256,7 +256,7 @@ pub struct CitadelConfig {
     pub job_callback_secret_file: PathBuf,
 
     // Warehouse protection
-    /// Where publishes land, by destination name (architecture decision 28):
+    /// Where publishes land, by destination name (DESIGN_GOALS DD-23):
     /// the job volumes file's `destinations` with Kubernetes, else
     /// `CITADEL_DESTINATIONS` (`name=/path,...`; default
     /// `warehouse=./data/protected`). Must match Barbican's names.
@@ -364,7 +364,7 @@ impl Default for CitadelConfig {
             // Barbican call, (2 + 1) x 5 s + 1 s + 2 s backoff ~= 18 s, stays
             // well inside Barbican's 30 s trigger timeout
             // (BARBICAN_CITADEL_API_TIMEOUT_SECS): Barbican waits for
-            // Citadel's start sequence on publish/delete (D-B1.2).
+            // Citadel's start sequence on publish/delete (DD-5).
             barbican_api_retry_max: 2,
             barbican_api_retry_backoff_ms: 1000,
             barbican_api_timeout_secs: 5,
@@ -859,7 +859,7 @@ impl CitadelConfig {
             |a: &std::path::Path, b: &std::path::Path| a.starts_with(b) || b.starts_with(a);
         let reserved: Vec<(String, PathBuf)> = [
             // Destinations are not reserved: an operator may list one as a
-            // link source (decision 28); in-progress entries are refused by
+            // link source (DD-23); in-progress entries are refused by
             // the transfer's `.citadel-` rule.
             (
                 "CITADEL_INBOX_BASE_PATH".to_string(),

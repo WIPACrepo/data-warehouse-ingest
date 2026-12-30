@@ -26,7 +26,7 @@ pub struct PublishInboxResponse {
 /// Handler to publish an inbox
 ///
 /// Takes no request body. Runs read-only fast checks, then triggers Citadel
-/// synchronously (D-B1.2, see `handlers/trigger.rs`). Citadel moves the inbox
+/// synchronously (DD-5, see `handlers/trigger.rs`). Citadel moves the inbox
 /// `Ready → Publishing` through `publish/start`; Barbican does not write the
 /// inbox here. Returns `202 Accepted` once the transfer job is submitted.
 pub async fn publish_inbox(
@@ -67,7 +67,7 @@ pub async fn publish_inbox(
         ));
     }
 
-    // Citadel performs the Ready -> Publishing transition (D-B1.1); the checks
+    // Citadel performs the Ready -> Publishing transition (DD-4); the checks
     // above only avoid a round trip for requests that cannot succeed.
     let started = trigger_job(&state, TriggerOp::Publish, &id).await?;
 

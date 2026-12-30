@@ -12,12 +12,12 @@ This directory contains comprehensive documentation for the Citadel crate, organ
 | [`architecture.md`](architecture.md) | ~30.5 KB | System architecture, component diagram, module structure |
 | [`api-reference.md`](api-reference.md) | ~20.8 KB | Complete HTTP API endpoint documentation |
 | [`state-machine.md`](state-machine.md) | ~16.0 KB | Job lifecycle, statuses, and inbox state coordination |
-| [`authentication.md`](authentication.md) | ~23.2 KB | JWT validation, roles, job-route security, Barbican service token |
-| [`barbican-integration.md`](barbican-integration.md) | ~18.4 KB | Frontend service coordination |
+| [`authentication.md`](authentication.md) | ~14 KB | Roles per route, job-route security, Barbican service token |
+| [`barbican-integration.md`](barbican-integration.md) | ~17 KB | Barbican API client, retries, breaker, compensation |
 | [`configuration.md`](configuration.md) | ~26.1 KB | Environment variables and settings |
-| [`development.md`](development.md) | ~16.1 KB | Building, testing, and extending Citadel |
+| [`development.md`](development.md) | ~14 KB | Running, testing, and extending Citadel |
 | [`recursive-transfer.md`](recursive-transfer.md) | ~22.4 KB | Recursive transfer engine, symlink safety, atomic commit, error collection |
-| [`symlink-limitations.md`](symlink-limitations.md) | ~9.5 KB | Symlink edge cases, bind mounts, TOCTOU, accepted risks |
+| [`symlink-limitations.md`](symlink-limitations.md) | ~9.5 KB | Symlink edge cases, bind mounts, TOCTOU, limits |
 | [`security-considerations.md`](security-considerations.md) | ~18.7 KB | Threat model, hardening guide, incident response, compliance |
 
 ### Module Files
@@ -43,7 +43,9 @@ citadel/src/docs/
 │   ├── Component Flow
 │   ├── Module Structure
 │   ├── Data Flow
-│   └── Key Design Decisions
+│   ├── Implementation Status
+│   ├── Scalability Considerations
+│   └── Security Architecture
 │
 ├── api-reference.md             # API documentation
 │   ├── Inbox Endpoints
@@ -61,16 +63,12 @@ citadel/src/docs/
 │   └── Failure Handling
 │
 ├── authentication.md            # Security
-│   ├── JWT Authentication
-│   ├── Token Validation
-│   ├── JWKS Management
 │   ├── Role-Based Access Control
 │   ├── Job Route Security (admin JWT or per-job signature)
 │   ├── Outbound: Citadel → Barbican Service Token
-│   └── Security Considerations
+│   └── Hardening Status, Startup Wiring
 │
 ├── barbican-integration.md      # Frontend coordination
-│   ├── Coordination Model
 │   ├── Barbican API Client
 │   ├── Authentication to Barbican
 │   ├── Retry Strategy
@@ -84,11 +82,11 @@ citadel/src/docs/
 │   └── Validation Rules
 │
 ├── development.md               # Developer guide
-│   ├── Building & Running
+│   ├── Binaries, Running Locally
+│   ├── citadel-job Worker
 │   ├── Testing
-│   ├── Code Style
 │   ├── Adding Features
-│   └── Debugging
+│   └── Deployment
 │
 ├── recursive-transfer.md        # Transfer engine
 │   ├── Symlink Handling
@@ -109,6 +107,7 @@ citadel/src/docs/
 │   ├── Threat Model
 │   ├── Symlink Attack Vectors
 │   ├── Mitigations
+│   ├── Known Limitations
 │   ├── Configuration Hardening Guide
 │   ├── Observability & Audit Logging
 │   └── Incident Response
@@ -143,7 +142,7 @@ citadel/src/docs/
 ### For Architects
 
 1. Read [`architecture.md`](architecture.md) for system design
-2. Study the key design decisions in [`architecture.md#key-design-decisions`](architecture.md#key-design-decisions)
+2. Study the [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions)
 3. Study [`state-machine.md`](state-machine.md) for lifecycle design
 
 ## Cross-References
@@ -154,35 +153,17 @@ citadel/src/docs/
 - **Job Lifecycle** → See [`state-machine.md`](state-machine.md) and [`api-reference.md`](api-reference.md#job-endpoints)
 - **Barbican Coordination** → See [`barbican-integration.md`](barbican-integration.md) and [`architecture.md`](architecture.md#component-flow)
 - **Configuration** → See [`configuration.md`](configuration.md) and [`development.md`](development.md#running-locally)
-- **Recursive Transfer** → See [`recursive-transfer.md`](recursive-transfer.md) and [`architecture.md`](architecture.md#key-design-decisions)
+- **Recursive Transfer** → See [`recursive-transfer.md`](recursive-transfer.md) and [`architecture.md`](architecture.md#data-flow)
 - **Symlink Security** → See [`symlink-limitations.md`](symlink-limitations.md) and [`security-considerations.md`](security-considerations.md)
 - **Barbican's view of this integration** → [`barbican/src/docs/citadel-integration.md`](../../../barbican/src/docs/citadel-integration.md)
-- **Architecture Decisions** → [`architecture.md`](architecture.md#key-design-decisions)
+- **Shared behaviour** (auth, integration contract, tooling) → [common docs](../../../common/src/docs/README.md)
+- **Design decisions** → [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions)
 
 ## Documentation Standards
 
-### Markdown Format
-
-- Use ATX-style headers (`#`, `##`, `###`)
-- Include table of contents for documents > 50 lines
-- Use fenced code blocks with language specification
-- Include relative links to other documentation files
-- Add "See also" sections at the end of each document
-- Use **"Planned"** callouts to distinguish planned behavior from the current implementation
-
-### Code Examples
-
-- Show complete, working examples when possible
-- Include error handling
-- Use realistic data values
-- Annotate complex sections with comments
-
-### Diagrams
-
-- Use ASCII art for simple flow diagrams
-- Include state transition diagrams
-- Show component relationships
-- Provide sequence diagrams for interactions
+Format, review process and the rule for what belongs in `common` are the same
+for every crate: see
+[common: Documentation Standards](../../../common/src/docs/STRUCTURE.md#documentation-standards).
 
 ## Maintaining Documentation
 
@@ -197,33 +178,6 @@ citadel/src/docs/
 - Changing route authentication (`create_app`, `middleware/job_auth.rs`) or the Barbican service token → Update [`authentication.md`](authentication.md), [`api-reference.md`](api-reference.md), and [`configuration.md`](configuration.md)
 - Changing compensation (`handlers/compensate.rs`) → Update [`barbican-integration.md`](barbican-integration.md#compensation) and [`state-machine.md`](state-machine.md)
 - Changing security posture / hardening defaults → Update [`security-considerations.md`](security-considerations.md) and [`configuration.md`](configuration.md)
-
-### Review Process
-
-1. Make changes to relevant documentation file
-2. Update `README.md` if adding new files
-3. Run `cargo doc --package citadel` to verify Rustdoc links
-4. Test any code examples
-5. Update cross-references if needed
-
-## Generating Documentation
-
-### Rust Documentation
-
-```bash
-# Generate HTML documentation
-cargo doc --package citadel --no-deps
-
-# Open in browser
-cargo doc --package citadel --no-deps --open
-```
-
-### Markdown Documentation
-
-The markdown files in this directory can be:
-- Viewed directly in GitHub/GitLab
-- Converted to HTML with pandoc
-- Included in a larger documentation site
 
 ## Version Information
 

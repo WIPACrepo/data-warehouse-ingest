@@ -1,26 +1,16 @@
 # API Wire Types (`common::api`)
 
 The JSON bodies exchanged between Barbican and Citadel, defined once and used
-by both services (decision **D-B1.5**).
+by both services ([DD-8](../../../DESIGN_GOALS.md#dd-8-one-definition-of-every-wire-type)).
 
 ## Table of Contents
 
-- [Why This Module Exists](#why-this-module-exists)
 - [The Rule](#the-rule)
 - [Type Reference](#type-reference)
 - [Contract Tests](#contract-tests)
 - [Changing a Wire Type](#changing-a-wire-type)
 
 ---
-
-## Why This Module Exists
-
-Barbican and Citadel are deployed separately and talk over HTTP. If each
-defined its own copy of the request and response bodies, the copies could
-drift apart, and a unit-test stub returning the shape its own side expects
-would hide it.
-
-With one shared definition, a mismatch is a compile error.
 
 ## The Rule
 
@@ -45,8 +35,8 @@ With one shared definition, a mismatch is a compile error.
 | `POST /api/v1/inbox/{id}/publish` | `{}` | 202 `JobStartedResponse { job_id, inbox_id, status, job_type, message }` |
 | `POST /api/v1/inbox/{id}/delete` | `{}` | 202 `JobStartedResponse` |
 
-`JobStartedResponse.message` is `#[serde(default)]`, so a Citadel that
-predates the field still parses.
+`JobStartedResponse.message` is `#[serde(default)]`: a response without it
+still parses.
 
 ### Citadel → Barbican (state-transition actions)
 
@@ -68,11 +58,8 @@ Every action returns `200` with the updated `InboxDB`
 Counters on progress and failure requests default to `0` when missing.
 `PublishCompleteRequest.protected_path` is accepted but not used by Barbican.
 
-**Why some types are shared and others are not.** Progress for create and
-publish has exactly the same shape, so one type serves both. The three
-failure types differ in their optional counters, so each keeps its own type;
-merging them into one superset type would make every endpoint accept fields
-that mean nothing to it.
+Create and publish progress share one type; the three failure types are
+separate because their optional counters differ.
 
 ### Both directions: errors
 

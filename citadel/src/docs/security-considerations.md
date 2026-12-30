@@ -13,7 +13,7 @@ response for the recursive transfer engine
 - [Mitigations](#mitigations-summary)
 - [Filesystem Requirements](#filesystem-requirements)
 - [Job Callback Replay Protection](#job-callback-replay-protection)
-- [Accepted Risks](#accepted-risks)
+- [Known Limitations](#known-limitations)
 - [Configuration Hardening Guide](#configuration-hardening-guide)
 - [Observability & Audit Logging](#observability--audit-logging)
 - [Incident Response](#incident-response)
@@ -65,8 +65,8 @@ an external target is allowed only under an allowed root, outside the
 inbox base, `/etc/citadel` and `/run/citadel`, and with no path component
 containing `.citadel-` (in-progress publishes and commit markers); no roots
 means every external symlink is refused (`ExternalSymlinkNotAllowed`, audit
-event `ExternalSymlinkRejected`; [architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file),
-[decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+event `ExternalSymlinkRejected`; [DD-22](../../../DESIGN_GOALS.md#dd-22-external-symlinks-only-into-allowed-roots),
+[DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 A destination, the job's own included, is readable only when a link source
 covers it.
 External sources are never deleted even when allowed. See
@@ -89,7 +89,7 @@ target) between the scan and the copy, e.g. replace `sub/a.txt` with a
 symlink to a file outside the inbox. Submitters write directly on the
 filesystem and own their files while the inbox is open.
 
-**Primary mitigation (DESIGN_GOALS F11, architecture decision 23):** before
+**Primary mitigation (DESIGN_GOALS F11, [DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)):** before
 any scan, the job takes ownership of the whole inbox for the service
 account (init container, `storage::ownership`). Each directory is chowned
 **and** made `0700` before it is listed (a chown alone keeps group/other
@@ -102,7 +102,7 @@ possible through a file descriptor the user opened for writing **before**
 the take-over and still holds (residual risk: the content of that file
 may change during the copy, and the published copy can be torn while its
 checksum verifies; it cannot be swapped for another file). See
-[Accepted Risks](#accepted-risks), 1a.
+[Known Limitations](#known-limitations), 2.
 
 **Second line:** the copy opens only the file the
 scan approved (`open_verified_source`). The scan records each file's
@@ -182,7 +182,7 @@ untouched); an existing *empty* directory is removed and replaced.
 | Symlink-farm inode reference counting | `count_symlink_reference` |
 | Pre-transfer integrity scan (fail fast) | `pre_transfer_integrity_scan` |
 | Disk space check with 10% buffer (`statvfs`) | `check_disk_space` |
-| Byte budget per publish (global cap + declared size), enforced on bytes actually written | `ByteBudget`, `TransferCounters::reserve_bytes` (decision 26) |
+| Byte budget per publish (global cap + declared size), enforced on bytes actually written | `ByteBudget`, `TransferCounters::reserve_bytes` ([DD-21](../../../DESIGN_GOALS.md#dd-21-a-byte-budget-per-publish)) |
 | Take ownership of the inbox before work (init container; foreign owners, hard links and special files refused) | `storage::ownership` (F11) |
 | Copy only the scanned file (`O_NOFOLLOW` + `fstat` `(dev, ino)` check) | `open_verified_source` |
 | Warehouse containment validation | `validate_warehouse_path` |
@@ -199,21 +199,22 @@ Job pods process untrusted user content, so they get as little as possible:
 
 | Credential | Job pod has it? | Notes |
 |------------|-----------------|-------|
-| MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response (architecture decision 13). |
-| Per-job key | Yes, its own only (per-job Secret `citadel-job-{job_id}-key`, read-only volume) | Signs the job's callback and progress requests; valid for its own job only. Derived from Citadel's master secret, which is never mounted into job pods ([architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)). |
+| MongoDB URI | **No** | The publish bail-out is decided by Citadel and returned in the progress response ([DD-13](../../../DESIGN_GOALS.md#dd-13-citadel-is-a-jobs-only-coordination-channel)). |
+| Per-job key | Yes, its own only (per-job Secret `citadel-job-{job_id}-key`, read-only volume) | Signs the job's callback and progress requests; valid for its own job only. Derived from Citadel's master secret, which is never mounted into job pods ([DD-33](../../../DESIGN_GOALS.md#dd-33-each-job-signs-with-its-own-key)). |
 | Kubernetes API token | **No** (`automountServiceAccountToken: false`) | Neither container calls the API. Pods also run with seccomp `RuntimeDefault`; the image's default user is `1000:1000`, not root |
 
-## Inbox Take-Over (DESIGN_GOALS F11)
+## Inbox Take-Over
 
-The privileged part of a job is one init container (architecture decision
-23):
+The privileged part of a job is one init container ([DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)):
 
 | Control | Detail |
 |---------|--------|
 | Privileges | uid 0, capabilities `drop: ALL`, `add: [CHOWN, FOWNER, DAC_READ_SEARCH]`; no privilege escalation; read-only root filesystem |
 | Inputs | only `INBOX_PATH`, `INBOX_OWNER_UID`, service ids, job id/type; no job key, no MongoDB URI; mounts only the inbox volume and the report `emptyDir` |
 | Walk | top-down and descriptor-based: each directory is chowned and made `0700` (relative to its frozen parent's descriptor, `AT_SYMLINK_NOFOLLOW`), then opened `O_DIRECTORY \| O_NOFOLLOW`, checked against the listing's `(dev, ino)`, and listed; publish files become `0600`; symlinks are changed, never followed |
-| Refused on publish | `foreign_owner` (owned by someone other than the inbox owner or service), `hard_link` (`nlink > 1`), `special_file` (FIFO, socket, device), `inbox_not_a_directory` |
+| Refused on publish | `invalid_file_name` (not UTF-8, or a control character), `foreign_owner` (owned by someone other than the inbox owner or service), `hard_link` (`nlink > 1`), `special_file` (FIFO, socket, device), `inbox_not_a_directory` |
+| Delete | takes over every directory; leaves such entries alone (unlinking needs only the directory) |
+| Rerun | entries already owned by the service account pass |
 | Audit | refusals are logged on the `citadel::security_audit` target with the job id and code; the job records the code and Barbican receives it |
 | Result | always exit 0; verdict in `/run/citadel/ownership.json` (mode `0644`); a missing report fails the job with `ownership_not_taken` |
 
@@ -223,7 +224,7 @@ users' files recursively).
 
 ## Inbox Creation Helper (`citadel-mkinbox`)
 
-The only setuid binary in the image (architecture decision 24). It must
+The only setuid binary in the image ([DD-26](../../../DESIGN_GOALS.md#dd-26-a-setuid-helper-gives-new-inboxes-to-their-users)). It must
 not let a compromised Citadel process hand out directories it should not:
 
 | Threat | Control |
@@ -254,11 +255,11 @@ be checked first.
 | `rename` within one directory is atomic | atomic commit | a crash could leave a half-visible destination |
 | `protected_hardlinks` (or equivalent) on clients where users run | hard-link refusal at take-over | a user could hard-link files they do not own into an inbox before the take-over |
 
-**NFS** (supported as a destination's catalog volume, decision 28): only without `root_squash`;
+**NFS** (supported as a destination's catalog volume, [DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)): only without `root_squash`;
 attribute caching can delay owner and mode changes seen by other clients.
 **Lustre/GPFS**: not verified.
 
-**Job pod volumes** (Kubernetes, [decision 28](architecture.md#28-destinations-and-a-volume-catalog)):
+**Job pod volumes** (Kubernetes, [DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)):
 `hostPath` catalog volumes need the job namespace's Pod Security exemption
 (already needed for the take-over init container's capabilities), and must
 set `type: Directory` so a node without the shared filesystem fails the pod.
@@ -285,13 +286,16 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
 
 **Fresh credentials per send.** `citadel-job` mints a new `timestamp` (`Utc::now()`) and UUID v4 `nonce` for **every** send attempt — each callback attempt (initial + 2 retries) and each progress attempt (up to 3) — via `build_callback_request` / `build_progress_request` in [`job_main.rs`](../job_main.rs). A retry therefore never looks like a replay, and the 300 s window bounds only in-flight delay, not job duration.
 
-**Residual risk:** a captured request cannot be replayed verbatim: while its nonce row is live it is rejected as reused, and the row lives until `timestamp + 300 s`, exactly when the timestamp leaves the acceptance window. Because `timestamp` and `nonce` are inside the signed body, they cannot be swapped on a captured request. An attacker who holds a job's key can mint new requests for that job only; only the master (held by Citadel alone) yields keys for every job. Keys never travel in requests, only signatures; TLS / in-cluster network policy still protect the request contents. Rotating the master invalidates running jobs' keys; the poller then settles those jobs (architecture decision 19). Any holder of a Citadel `admin` JWT can also report job results; protect that role accordingly.
+**Residual risk:** a captured request cannot be replayed verbatim: while its nonce row is live it is rejected as reused, and the row lives until `timestamp + 300 s`, exactly when the timestamp leaves the acceptance window. Because `timestamp` and `nonce` are inside the signed body, they cannot be swapped on a captured request. An attacker who holds a job's key can mint new requests for that job only; only the master (held by Citadel alone) yields keys for every job. Keys never travel in requests, only signatures; TLS / in-cluster network policy still protect the request contents. Rotating the master invalidates running jobs' keys; the poller then settles those jobs ([DD-16](../../../DESIGN_GOALS.md#dd-16-missed-callbacks-are-settled-from-evidence)). Any holder of a Citadel `admin` JWT can also report job results; protect that role accordingly.
 
-## Accepted Risks
+## Known Limitations
+
+What the controls above do not cover. Why these limits are accepted is
+recorded in [Design Decisions](../../../DESIGN_GOALS.md#8-design-decisions).
 
 1. **Ownership does not stop root.** A root-level actor is out of scope.
-1a. **Writes through descriptors opened before the take-over (not
-   mitigated).** Permissions are checked at `open()`, so a file the user
+2. **Writes through descriptors opened before the take-over**
+   ([DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)). Permissions are checked at `open()`, so a file the user
    opened for writing (or `mmap`ed shared) before the take-over stays
    writable after the chown and `chmod 0600`. If they write while the job
    copies that file:
@@ -304,36 +308,24 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
      (`open_verified_source` checks `(dev, ino)`), and nothing outside the
      inbox is reached.
 
-   This is accepted for now (a deliberate decision, not an oversight). It
-   cannot be fully prevented on a shared filesystem. `flock()` (advisory,
-   bypassable), `inotify` (monitoring, not prevention) and read leases
-   (`F_SETLEASE`, local filesystems only) were rejected. **Candidate
-   mitigation** if this needs closing: in the copy worker, `fstat` the
-   already-open source descriptor before and after the copy and fail the
-   transfer (with its own code, forwarded to Barbican) when size, `mtime` or
-   `ctime` (nanoseconds) changed. Compare only the file's own before/after
-   values, never against clock time (CephFS clients set timestamps from
-   their own clocks). Known blind spots: NFS attribute caching can hide a
-   write from another client, and writes through a shared `mmap` update
-   `mtime` only on write-back. Meanwhile, users should close all handles to
-   their files before publishing.
-2. **Hard links** (see vector 4). A publish **refuses** any
+   Users should close all handles to their files before publishing.
+3. **Hard links** (see vector 4). A publish **refuses** any
    non-directory with more than one link (`hard_link`): taking ownership of
    it would also take the other link's file. This also rejects legitimate
    hard links inside one inbox; users must upload separate copies. A delete
    leaves such entries alone and just unlinks them.
-3. **Same-filesystem bind mounts** are not distinguishable from ordinary
+4. **Same-filesystem bind mounts** are not distinguishable from ordinary
    directories by `(dev, ino)`/`st_dev` (see
    [Bind Mount Detection](symlink-limitations.md#bind-mount-detection)).
    Requires mount-table inspection to rule out.
-4. **External content under allowed roots** is fully in scope of the
-   transfer, with **no owner check** (by decision): anything under a root
+5. **External content under allowed roots** is fully in scope of the
+   transfer, with **no owner check** ([DD-22](../../../DESIGN_GOALS.md#dd-22-external-symlinks-only-into-allowed-roots)): anything under a root
    that the service account can read can be published by any user who links
    to it (see [risks](symlink-limitations.md#risks-of-allowed-external-symlink-roots)). Adding a root must be a reviewed configuration
    change, and only roots whose content every inbox owner may publish
    belong on the list.
-5. **Job volume sources are not checked for overlap; read-only mounts are
-   not recursive** (by decision, [architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+6. **Job volume sources are not checked for overlap; read-only mounts are
+   not recursive** ([DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
    The job volumes file's mount and place paths are checked, its volume
    sources are not: a link source whose underlying storage contains the
    inbox base or a destination (e.g. a `hostPath` of `/data`) exposes other
@@ -344,7 +336,7 @@ The transfer result reaches Citadel via `citadel-job` → `POST /api/v1/job/call
    volume's host path, which stay writable in the job pod
    (`recursiveReadOnly` needs Kubernetes >= 1.30; `k8s-openapi` targets
    1.28).
-6. **Destination names must match** between Barbican
+7. **Destination names must match** between Barbican
    (`BARBICAN_DESTINATIONS`) and Citadel; a name only Barbican knows fails
    the inbox at create (Citadel answers 400). Per-destination access
    control is not implemented: any user may publish into any destination.
@@ -387,7 +379,7 @@ CITADEL_INBOX_MAX_PATH_LENGTH=4096
 - Never raise `MAX_SYMLINK_DEPTH`/`MAX_SYMLINK_REFERENCES` above 10 without
   review — they are farm defenses.
 - Keep link-source volumes disjoint from inbox and destination storage at
-  the source level (not checked; Accepted Risk 5).
+  the source level (not checked; Known Limitation 6).
 - Ensure the job user owns the inbox base and cannot write a destination
   path's *parent* (temp transfer dirs are created as siblings of the
   warehouse path).

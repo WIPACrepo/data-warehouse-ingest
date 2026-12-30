@@ -17,7 +17,7 @@ This document covers the test utilities in `common` and the testing conventions 
 
 ## Overview
 
-The workspace convention (from the root `AGENTS.md`) is:
+The workspace convention (from the root [`AGENTS.md`](../../../AGENTS.md)) is:
 
 - Each crate gets its own `src/tests/` directory.
 - Test utilities live in `src/tests/test_utils/`.
@@ -49,7 +49,7 @@ pub mod helpers;
 |---------|---------|
 | *(none)* | Models, `InboxStore`, errors, DB, logging, HTTP metrics; checked in CI with `cargo check -p common --no-default-features` |
 | `auth` | JWT validation, service tokens, auth metrics (`jsonwebtoken`, `prometheus`, `once_cell`) |
-| `test-utils` | `auth` + `test_utils` module + `MockInboxStore` (`mockall`) + `auth_mock` (`rsa`, `base64`) |
+| `test-utils` | `auth` + `test_utils` module + `MockInboxStore` (`mockall`) + `auth_mock` (`rsa`, `p384`, `base64`) |
 | `integration-tests` | `test-utils` + the MongoDB tests in `common/tests/` |
 
 ### Running `common`'s tests

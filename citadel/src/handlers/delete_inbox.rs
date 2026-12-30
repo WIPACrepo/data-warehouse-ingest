@@ -3,7 +3,7 @@
 //! Validates the request, then runs the shared start sequence in
 //! [`crate::handlers::job_start`]: job row → queue limit (`429`) →
 //! Barbican `delete/start` → executor submit, in a task that survives a
-//! client disconnect (D-B1.3). Barbican's 404/409/422 are passed through.
+//! client disconnect (DD-6). Barbican's 404/409/422 are passed through.
 
 use axum::{
     Json,

@@ -3,8 +3,8 @@
 //! A cancel is a **request**: the job moves to
 //! `cancelling`, the executor is asked to stop it, and the response is
 //! `202 Accepted`. The job's own callback decides the outcome; the
-//! job-status poller finishes cancels that never report. See Citadel
-//! architecture decision 17.
+//! job-status poller finishes cancels that never report. See
+//! DESIGN_GOALS DD-15.
 
 use axum::{
     Json,

@@ -6,11 +6,11 @@
 //! 1. inserts the `JobDB` row,
 //! 2. enforces the per-type queue limit → `429`,
 //! 3. calls Barbican `*/start` (`Ready → Publishing`, `Ready|Failed →
-//!    Deleting`; Citadel owns this edge, D-B1.1),
+//!    Deleting`; Citadel owns this edge, DD-4),
 //! 4. submits the job to the executor,
 //! 5. records the executor id.
 //!
-//! # Disconnect safety (D-B1.3)
+//! # Disconnect safety (DD-6)
 //!
 //! When a client disconnects, hyper drops the handler future, which cancels
 //! it at its current `.await`. Stopping between steps 3 and 4 would leave the
@@ -284,7 +284,7 @@ async fn start_job_inner(
     }
 
     // 3. Barbican `*/start`: the only place the inbox enters
-    // Publishing/Deleting (D-B1.1).
+    // Publishing/Deleting (DD-4).
     let start_result = match op {
         JobOp::Publish { .. } => {
             state
@@ -327,8 +327,8 @@ async fn start_job_inner(
         return Err(e);
     }
 
-    // 4. Submit to the executor with the job's own callback key (architecture
-    // decision 25). The job is not running if this fails, so it is safe to
+    // 4. Submit to the executor with the job's own callback key
+    // (DESIGN_GOALS DD-33). The job is not running if this fails, so it is safe to
     // compensate: inbox → failed via Barbican, job → failed.
     let submitted = match job_key(&state, &job.job_id).await {
         Ok(key) => state.executor.submit(&job, &key).await,

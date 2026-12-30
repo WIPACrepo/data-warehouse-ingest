@@ -13,7 +13,7 @@ pub struct Config {
     pub mongodb_inbox_collection: String,
 
     // Keycloak authentication is *not* parsed here: it is loaded by
-    // `common::AuthConfig::from_env_prefixed("BARBICAN")` (decision D10), which
+    // `common::AuthConfig::from_env_prefixed("BARBICAN")` (DD-28), which
     // reads `BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, etc.
 
     // Citadel Integration. The Bearer token for Citadel is configured via

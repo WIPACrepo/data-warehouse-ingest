@@ -20,4 +20,8 @@ See `README.md` for a project overview.
 
 ## Documentation
 
-Detailed documentation for each crate is written in `src/docs`. Documentation is a first-class output, and should be considered just as valuable as code. Document all design decisions and other important features.
+Detailed documentation for each crate is written in `src/docs`. Documentation is a first-class output, and should be considered just as valuable as code. Document all important features there, describing the code as it is.
+
+Document each fact in one place and link to it. What both services share (authentication, wire types, the data model, the contract between the services, tooling) belongs in `common/src/docs`; a service's docs cover only what is specific to it.
+
+Design decisions (what was chosen, why, and what was rejected) are recorded only in `DESIGN_GOALS.md`, section 8. Crate docs and code comments link to them by number (`DD-n`).

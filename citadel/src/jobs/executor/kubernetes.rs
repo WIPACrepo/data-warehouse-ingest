@@ -29,7 +29,7 @@ pub(crate) fn job_key_secret_name(job_id: &str) -> String {
     format!("citadel-job-{job_id}-key")
 }
 
-/// The per-job key Secret (architecture decision 25). Its owner reference to
+/// The per-job key Secret (DESIGN_GOALS DD-33). Its owner reference to
 /// the Job is added after the Job exists (the Job's uid is needed).
 fn job_key_secret(namespace: &str, job_id: &str, job_key: &str) -> Secret {
     let mut labels = BTreeMap::new();
@@ -108,7 +108,7 @@ impl KubernetesExecutor {
     ) -> Result<K8sJob> {
         let job_name = format!("citadel-job-{}", job.job_id);
 
-        // Shared storage (decision 27). `CitadelConfig::validate_job_storage`
+        // Shared storage (DD-22). `CitadelConfig::validate_job_storage`
         // already requires the volumes file at startup; this guards configs
         // built in code.
         let job_volumes = config.kube_job_volumes.as_ref().ok_or_else(|| {
@@ -116,7 +116,7 @@ impl KubernetesExecutor {
                 "CITADEL_KUBE_JOB_VOLUMES_FILE is not set; cannot mount job storage".to_string(),
             )
         })?;
-        // Exactly the volumes this job needs (decision 28): inbox and own
+        // Exactly the volumes this job needs (DD-23): inbox and own
         // destination read-write, link sources read-only.
         let destination = match &job.job_type {
             crate::jobs::types::JobType::PublishInbox { destination, .. } => {
@@ -220,8 +220,8 @@ impl KubernetesExecutor {
                 value_from: None,
             },
             // No MongoDB settings: the job has no database access; Citadel
-            // decides the bail-out in its progress response (architecture
-            // decision 13).
+            // decides the bail-out in its progress response
+            // (DESIGN_GOALS DD-13).
         ];
         // INBOX_PATH / WAREHOUSE_PATH are Citadel's own paths; the shared
         // volumes are mounted at the same paths below.
@@ -283,7 +283,7 @@ impl KubernetesExecutor {
         let mut container = container;
         let mut volumes = vec![
             Volume {
-                // This job's own key (architecture decision 25), created by
+                // This job's own key (DESIGN_GOALS DD-33), created by
                 // `submit` just before the Job. Files are root-owned, so
                 // they must be world-readable for the service uid; only this
                 // pod mounts them.
@@ -576,7 +576,7 @@ fn ownership_report_path() -> String {
 ///
 /// It is the job's only privileged step: uid 0 with just `CHOWN` (change
 /// owners), `FOWNER` (set `0700`/`0600` on what it just gave the service
-/// account, before listing it: architecture decision 23) and `DAC_READ_SEARCH`
+/// account, before listing it: DESIGN_GOALS DD-25) and `DAC_READ_SEARCH`
 /// (list the user's `0700` directories; read only, it grants no write
 /// access). No privilege escalation, read-only
 /// root filesystem, no callback secret, no MongoDB settings: it only sees
@@ -1060,7 +1060,7 @@ pub(crate) mod storage_tests {
         assert!(!env.contains_key("WAREHOUSE_PATH"));
     }
 
-    /// Architecture decision 25: the pod mounts only its own job's key
+    /// DESIGN_GOALS DD-33: the pod mounts only its own job's key
     /// Secret and is told where the key is; the master callback secret is
     /// not mounted.
     #[test]
@@ -1195,7 +1195,7 @@ pub(crate) mod storage_tests {
         assert_eq!(seccomp.type_, "RuntimeDefault");
     }
 
-    /// Decision 28: a publish mounts its own destination's volumes
+    /// DD-23: a publish mounts its own destination's volumes
     /// read-write and no other destination; its paths come from that
     /// destination. An unknown destination is an error.
     #[test]
@@ -1241,7 +1241,7 @@ pub(crate) mod storage_tests {
         assert!(KubernetesExecutor::create_job_spec_static(&config, "ns", &job, "t").is_err());
     }
 
-    /// Decision 27: link sources are mounted read-only at their paths in the
+    /// DD-22: link sources are mounted read-only at their paths in the
     /// main container only, and their paths reach the job as the allowed
     /// external-symlink roots. The init container sees only the inbox.
     #[test]

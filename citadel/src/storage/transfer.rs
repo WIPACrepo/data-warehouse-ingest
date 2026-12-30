@@ -17,7 +17,7 @@
 //! - Symlinks to directories are followed and recursed into.
 //! - Symlink loops are detected using (dev, ino) active-chain tracking.
 //! - Symlinks resolving outside the inbox are rejected, except into an
-//!   allowed root (`ExternalPolicy`, architecture decision 27).
+//!   allowed root (`ExternalPolicy`, DESIGN_GOALS DD-22).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -151,7 +151,7 @@ pub const MAX_TOTAL_BYTES_EXCEEDED_CODE: &str = "max_total_bytes_exceeded";
 /// Error code for a publish over its declared size (forwarded to Barbican).
 pub const DECLARED_SIZE_EXCEEDED_CODE: &str = "declared_size_exceeded";
 
-/// The most bytes one publish may write (architecture decision 26): the
+/// The most bytes one publish may write (DESIGN_GOALS DD-21): the
 /// smaller of the global cap and the inbox's declared size plus the
 /// tolerance. Counted as bytes actually written, so symlinked duplicates,
 /// sparse files (written densely) and files growing during the copy all
@@ -546,8 +546,8 @@ async fn resolve_symlink_chain(
     }
 }
 
-/// Where a symlink pointing outside the inbox may resolve to (architecture
-/// decision 27): under one of the allowed roots, and under none of the
+/// Where a symlink pointing outside the inbox may resolve to
+/// (DESIGN_GOALS DD-22): under one of the allowed roots, and under none of the
 /// forbidden areas (the inbox base, i.e. other users' inboxes; the
 /// warehouse; Citadel's own paths). Roots and areas are canonicalized once
 /// per transfer, so a root that is itself a symlink into the warehouse
@@ -572,7 +572,7 @@ impl ExternalPolicy {
         let mut forbidden = Vec::new();
         let reserved = crate::config::RESERVED_JOB_PATHS.iter().map(PathBuf::from);
         // Destinations, this job's own included, are readable when listed
-        // as link sources (decision 28); `allows` refuses in-progress entries.
+        // as link sources (DD-23); `allows` refuses in-progress entries.
         for area in [config.inbox_base_path.clone()].into_iter().chain(reserved) {
             forbidden.push(fs::canonicalize(&area).await.unwrap_or(area));
         }
@@ -1128,7 +1128,7 @@ impl<'a> Collector<'a> {
                     // the target's content, and the manifest/cleanup then
                     // reference the symlink itself (inside the inbox) rather
                     // than the resolved target — which may live outside the
-                    // inbox when it lies under an allowed root (decision 27).
+                    // inbox when it lies under an allowed root (DD-22).
                     let source = CopySource {
                         path: entry_path,
                         expected: resolved_id,
@@ -1714,7 +1714,7 @@ pub async fn transfer_files_with_metrics(
     let inbox_meta = tokio::fs::symlink_metadata(&inbox_canonical).await?;
     let inbox_root_id = dev_ino(&inbox_meta);
 
-    // Where external symlinks may point (decision 27), for scan and copy.
+    // Where external symlinks may point (DD-22), for scan and copy.
     let external = ExternalPolicy::for_config(config).await;
 
     // Step 3: Pre-transfer integrity scan (optional).
@@ -1744,7 +1744,7 @@ pub async fn transfer_files_with_metrics(
         (0, 0)
     };
 
-    // Step 3b: Byte budget (architecture decision 26). The scan's total is a
+    // Step 3b: Byte budget (DESIGN_GOALS DD-21). The scan's total is a
     // lower bound (a directory reached through several symlinks is counted
     // once but copied each time), so this is only the early check; the copy
     // loop enforces the budget on the bytes actually written.

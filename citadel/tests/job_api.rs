@@ -131,7 +131,7 @@ async fn report(
     answer
 }
 
-/// Architecture decision 13: the bail-out decision comes back in the progress
+/// DESIGN_GOALS DD-13: the bail-out decision comes back in the progress
 /// response (the job pod has no MongoDB access). Only a confirmed status
 /// other than `publishing` stops a publish; a missing inbox does not; a
 /// delete job is never stopped this way.

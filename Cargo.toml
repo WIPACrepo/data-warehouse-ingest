@@ -14,7 +14,7 @@ axum-prometheus = "0.10.0"
 axum-test = "18.7.0"
 chrono = { version = "0.4", features = ["serde"] }
 common = { path = "common" }
-# Service crates, referenced only by the test-only `e2e` crate (D-B1.6).
+# Service crates, referenced only by the test-only `e2e` crate (DD-9).
 barbican = { path = "barbican" }
 citadel = { path = "citadel" }
 futures = "0.3"

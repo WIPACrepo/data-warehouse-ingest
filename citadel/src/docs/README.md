@@ -11,13 +11,14 @@ Welcome to the Citadel crate documentation. This directory contains comprehensiv
 | [Architecture](architecture.md) | System overview, component diagram, and module structure |
 | [API Reference](api-reference.md) | Complete endpoint documentation with request/response examples |
 | [State Machine](state-machine.md) | Job lifecycle, statuses, and inbox state coordination |
-| [Authentication](authentication.md) | JWT validation, roles, job-route (callback) security, Barbican service token |
+| [Authentication](authentication.md) | Roles per route, job-route (callback) security, Barbican service token |
 | [Barbican Integration](barbican-integration.md) | Frontend service coordination from the Citadel side |
 | [Configuration](configuration.md) | Environment variables and settings |
 | [Development Guide](development.md) | Building, testing, and extending Citadel |
 | [Recursive Transfer](recursive-transfer.md) | Transfer engine, symlink safety, atomic commit, error collection |
-| [Symlink Limitations](symlink-limitations.md) | Edge cases, bind mounts, TOCTOU, accepted risks |
+| [Symlink Limitations](symlink-limitations.md) | Edge cases, bind mounts, TOCTOU, limits |
 | [Security Considerations](security-considerations.md) | Threat model, hardening guide, incident response, compliance |
+| [Common docs](../../../common/src/docs/README.md) | Shared with Barbican: tokens, data model, wire types, integration contract, tooling |
 
 ---
 
@@ -41,7 +42,7 @@ Citadel consists of **two binaries** built from the same crate:
 - Run file transfers asynchronously as jobs, via a pluggable executor
 - Notify the file catalog of newly controlled files
 - Notify the Long Term Archive (LTA) of data that should be archived
-- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or a `citadel-job` request signed with that job's own key (architecture decision 25)
+- Authenticate user API calls via Keycloak JWTs with role-based authorization; job routes accept an `admin` JWT or a `citadel-job` request signed with that job's own key ([DD-33](../../../DESIGN_GOALS.md#dd-33-each-job-signs-with-its-own-key))
 - Authenticate to Barbican with a Keycloak client-credentials service token
 
 **Core Design Principles:**
@@ -106,14 +107,14 @@ citadel/src/
 ├── metrics.rs           # Prometheus metrics registry and collectors
 ├── middleware/          # Re-exports (auth lives in common::auth)
 │   ├── auth.rs          # Re-exports common::auth_middleware / ClaimsExtractor
-│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature (decision 25)
+│   ├── job_auth.rs      # Job-route auth: admin JWT or per-job signature
 │   └── logging.rs       # Request logging middleware
 ├── handlers/            # HTTP handlers (create/publish/delete inbox, job CRUD, callback, progress, health)
 │                        #   + compensate.rs (best-effort *_failure after a post-start failure)
 │                        #   + job_start.rs (shared publish/delete start sequence, run detached)
 ├── jobs/
 │   ├── types.rs         # JobType, JobStatus, JobProgress, JobExecutorInfo
-│   ├── job_key.rs       # per-job key derivation + request signing (decision 25)
+│   ├── job_key.rs       # per-job key derivation + request signing
 │   └── executor/
 │       ├── mod.rs       # JobExecutor trait
 │       ├── kubernetes.rs# K8s executor: job spec + submit/cancel/status

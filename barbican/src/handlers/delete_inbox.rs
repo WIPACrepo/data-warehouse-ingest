@@ -26,7 +26,7 @@ pub struct DeleteInboxResponse {
 /// Handler to delete an inbox by ID (soft delete)
 ///
 /// Runs a read-only fast check, then triggers Citadel synchronously
-/// (D-B1.2, see `handlers/trigger.rs`). Citadel moves the inbox
+/// (DD-5, see `handlers/trigger.rs`). Citadel moves the inbox
 /// `Ready|Failed → Deleting` through `delete/start`; Barbican does not write
 /// the inbox here. Returns `202 Accepted` once the delete job is submitted.
 pub async fn delete_inbox(
@@ -45,7 +45,7 @@ pub async fn delete_inbox(
         )));
     }
 
-    // Citadel performs the -> Deleting transition (D-B1.1); the check above
+    // Citadel performs the -> Deleting transition (DD-4); the check above
     // only avoids a round trip for requests that cannot succeed.
     let started = trigger_job(&state, TriggerOp::Delete, &id).await?;
 

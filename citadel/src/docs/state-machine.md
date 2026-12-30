@@ -100,13 +100,13 @@ For a visual of the *inbox* state machine (owned by Barbican), see [Barbican Sta
 
 ### Queued → Running
 
-Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers/publish_inbox.rs`](../handlers/publish_inbox.rs) and [`handlers/delete_inbox.rs`](../handlers/delete_inbox.rs). Steps 1–7 run in a detached task, so a client disconnect cannot stop them part-way (D-B1.3).
+Where: [`handlers/job_start.rs`](../handlers/job_start.rs), called by [`handlers/publish_inbox.rs`](../handlers/publish_inbox.rs) and [`handlers/delete_inbox.rs`](../handlers/delete_inbox.rs). Steps 1–7 run in a detached task, so a client disconnect cannot stop them part-way.
 
 1. `JobDB::new` creates the record with `status = Queued`
 2. `jobs_collection.insert_one(&job)`
 3. Quota check: `count_documents` over `[queued, running, cancelling]` jobs of the same type; at/above `CITADEL_QUEUE_PUBLISH_RATE_LIMIT` (10) / `CITADEL_QUEUE_DELETE_RATE_LIMIT` (20) → roll back the JobDB and return `429 Too Many Requests`
-4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens, D-B1.1). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
-5. `app_state.executor.submit(&job, &job_key)` (key derived from the master, [architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key)) returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures-compensation))
+4. Barbican inbox transition to `publishing` / `deleting` (`*/start`; the only place this happens). A definite rejection (404/409/422) removes the job row and returns Barbican's status; an ambiguous failure moves the job **Queued → Failed** via compensation
+5. `app_state.executor.submit(&job, &job_key)` (key derived from the master, [DD-33](../../../DESIGN_GOALS.md#dd-33-each-job-signs-with-its-own-key)) returns an `executor_id` — on failure the job goes **Queued → Failed** via compensation (see [Job Submission Failures](#job-submission-failures-compensation))
 6. `record_running`: `Queued → Running` + `executor.executor_id`, only if the job is still as inserted (`{job_id, version, status: queued}`), with `$inc version`. If a fast job's callback (or a cancel) already moved it on, its status is kept and only a missing executor id is filled in
 7. A failure in step 6 is only logged; the request still returns `202` because the job is already running (a job left `queued` is cancelled by the poller after 5 minutes)
 
@@ -164,7 +164,7 @@ Each tick, for every `running` job the poller asks the executor (`ExecutorJobSta
 | `NotFound` (K8s removed the Job after its 1 h TTL, or Citadel restarted with the mock executor) | from storage: committed → `Completed`, otherwise `Failed` | `job_lost` |
 
 **Storage evidence** (`storage_shows_success`; Citadel mounts the same storage as the job pods):
-- publish: `{destination path}/{warehouse_path}` exists (the job's destination, decision 28). With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
+- publish: `{destination path}/{warehouse_path}` exists (the job's destination, [DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)). With `atomic_transfer` (default) it appears only at commit; without it the inbox must also be empty or gone.
 - delete: the inbox directory is gone.
 
 ### Barbican self-heal (`barbican_synced_at`)
@@ -188,7 +188,7 @@ Kubernetes replaces a pod the cluster stopped (`podFailurePolicy`: `Ignore` on t
 Where: [`handlers/cancel_job.rs`](../handlers/cancel_job.rs), the callback
 ([`handlers/job_callback.rs`](../handlers/job_callback.rs)) and the poller
 ([`polling/job_status.rs`](../polling/job_status.rs) `finalize_cancelling_jobs`).
-See [architecture decision 17](architecture.md#17-cancel-is-a-request-the-job-reports-the-outcome).
+See [DD-15](../../../DESIGN_GOALS.md#dd-15-a-cancel-is-a-request-the-job-reports-the-outcome).
 
 1. A `running` job can be cancelled, and so can a `queued` job older than `STALE_QUEUED_AFTER_SECS` (300 s: its start sequence never finished). A fresh `queued` job → `409`, retry. The poller also cancels stale `queued` jobs by itself (`cancel_stale_queued_jobs`, error code `stale_queued`), instead of waiting for the 24 h timeout
 2. `Cancelling` + `cancel_requested_at`, version-checked; the executor is asked to stop the job (K8s Job and pods deleted; mock SIGTERM). Response `202`
@@ -246,13 +246,7 @@ Citadel calls `InboxTransitioner` methods ([`integrations/barbican.rs`](../integ
 
 ### Shared Inbox Statuses (from `common`)
 
-The `common` crate defines the inbox status set used by both services:
-
-```rust
-pub enum InboxStatus {
-    Active, Creating, Ready, Publishing, Published, Failed, Deleting, Deleted,
-}
-```
+The statuses are the shared [`InboxStatus`](../../../common/src/docs/models.md#inboxstatus) values.
 
 The authoritative transition rules are documented in [Barbican's State Machine](../../../barbican/src/docs/state-machine.md). Citadel's responsibility is to request transitions through the API and honor the responses: `404`/`409`/`422` fail the operation immediately and are returned to Citadel's caller unchanged.
 
@@ -269,7 +263,7 @@ The transfer engine distinguishes *failure modes* that map to job outcomes:
 | Sub-threshold errors | fewer than `max_errors_before_fail` errors (e.g. one broken symlink, threshold 5) | `Failed` (all errors reported) | nothing committed | untouched |
 | Threshold failure | Nth error collected (cancellation token fires) | `Failed` | rolled back (no partial data) | untouched |
 | Structural failure | loop / depth / count / path-length limit | `Failed` | rolled back | untouched |
-| Pre-transfer failure | integrity scan, disk space, warehouse validation, lock | `Failed` (nothing copied) | empty | untouched |
+| Pre-transfer failure | integrity scan, disk space, warehouse validation | `Failed` (nothing copied) | empty | untouched |
 
 **Cancellation mechanism**: a single `CancellationToken` shared by the
 producer and all copy workers; any threshold-reaching error cancels it and

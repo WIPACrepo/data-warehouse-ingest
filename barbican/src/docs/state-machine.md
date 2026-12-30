@@ -28,18 +28,8 @@ Barbican manages inbox lifecycle through a well-defined state machine. Each inbo
 
 ## Inbox States
 
-```rust
-pub enum InboxStatus {
-    Active,      // Metadata created, waiting for physical creation
-    Creating,    // Physical directory being created by Citadel
-    Ready,       // Physical directory ready, accepting file uploads
-    Publishing,  // Files being transferred to protected warehouse
-    Published,   // Transfer complete, files in protected area
-    Failed,      // Operation failed, requires intervention
-    Deleting,    // Cleanup operation in progress
-    Deleted,     // Cleanup complete,, metadata 100% complete
-}
-```
+The states are the shared [`InboxStatus`](../../../common/src/docs/models.md#inboxstatus) values. Barbican
+owns the rules below.
 
 ### State Descriptions
 
@@ -58,7 +48,7 @@ pub enum InboxStatus {
 
 ## State Transition Diagram
 
-One line per operation. Every `*/start` is called by **Citadel** (D-B1.1);
+One line per operation. Every `*/start` is called by **Citadel**;
 `*/complete` and `*/failure` are Citadel callbacks too.
 
 ```
@@ -99,14 +89,14 @@ In words:
 | Delete Inbox | Ready, Failed | Deleting (set by Citadel's `delete/start`) | `DELETE /api/v1/inbox/{id}` |
 | Publish Inbox | Ready | Publishing (set by Citadel's `publish/start`) | `POST /api/v1/inbox/{id}/publish` |
 
-Publish and delete wait for Citadel (D-B1.2): when Barbican answers `202`,
+Publish and delete wait for Citadel: when Barbican answers `202`,
 the inbox is already `publishing`/`deleting`. On any error the inbox is
 unchanged. Create answers `202` with the inbox `active`; Citadel moves it on
 in the background.
 
 ### Who Changes the State
 
-**Citadel performs every step into an in-progress state** (D-B1.1), by
+**Citadel performs every step into an in-progress state**, by
 calling Barbican's `*/start` while it handles the trigger. Barbican's user
 handlers never write `creating`, `publishing` or `deleting`.
 
@@ -116,7 +106,7 @@ handlers never write `creating`, `publishing` or `deleting`.
 | `publish/start` | Ready | Publishing | Citadel handles the publish trigger (from Barbican or a direct client) |
 | `delete/start` | Ready, Failed | Deleting | Citadel handles the delete trigger (from Barbican or a direct client) |
 
-#### `*/start` Is Idempotent (D-B1.4)
+#### `*/start` Is Idempotent
 
 Citadel may resend `*/start` after a timeout. So that a resend does not fail
 a start that already happened:
@@ -148,14 +138,9 @@ Citadel calls these endpoints to report progress and completion:
 
 ## Action-Based Transitions
 
-### Why Action-Based?
-
-Barbican uses **action-based** transitions rather than direct state updates for several reasons:
-
-1. **Business Logic Validation**: Actions encode business rules (e.g., "can't publish while creating")
-2. **Audit Trail**: Each action is logged with context (job ID, progress, errors)
-3. **Idempotency**: Actions can be safely retried without side effects
-4. **Clear Semantics**: `/create/complete` is clearer than `PUT /status=ready`
+Inbox state changes only through actions, which carry their context (job id,
+progress, error); there is no endpoint that sets a status directly
+([DD-2](../../../DESIGN_GOALS.md#dd-2-state-changes-are-actions-with-one-vocabulary)).
 
 ### Action Pattern
 
@@ -194,16 +179,7 @@ All actions follow the pattern: `{operation}/{action}`
 
 ### Version Field
 
-All inbox documents include a `version` field for optimistic locking:
-
-```rust
-pub struct InboxDB {
-    pub _id: ObjectId,
-    pub version: u32,  // Optimistic locking
-    pub status: InboxStatus,
-    // ... other fields
-}
-```
+Every inbox document has a `version` counter ([`InboxDB`](../../../common/src/docs/models.md#inboxdb)).
 
 ### Update Pattern
 

@@ -10,7 +10,6 @@ This document explains how the `common` crate fits into the data warehouse inges
 - [Module-by-Module Overview](#module-by-module-overview)
 - [How the Services Consume `common`](#how-the-services-consume-common)
 - [Dependencies & Policy](#dependencies--policy)
-- [Design Principles](#design-principles)
 - [See also](#see-also)
 
 ---
@@ -49,7 +48,7 @@ Even though `common` is shared, it intentionally stays out of the business rules
 | JWT validation, auth config parsing, role middleware | **`common`** (feature `auth`) | `common/src/auth/` |
 | Auth env-var namespace (`BARBICAN_*` / `CITADEL_*`) and route-level role policy | **Each service** | `barbican/src/main.rs`, `citadel/src/main.rs`, `barbican/src/lib.rs` |
 
-The rule of thumb: **if both services need it, it belongs in `common`; if only one service needs it, it belongs in that service.** This is why, for example, JWT validation and auth-config parsing live in `common/src/auth/` (both services need identical behavior), while each service chooses its own env-var prefix and decides which routes require which roles (decision D10, see [auth.md](auth.md)).
+What both services need is in `common`; what only one service needs is in that service ([DD-37](../../../DESIGN_GOALS.md#dd-37-common-holds-only-what-both-services-need)). JWT validation and auth-config parsing are in `common/src/auth/`; each service chooses its env-var prefix and which routes require which roles (see [auth.md](auth.md)).
 
 ---
 
@@ -84,7 +83,7 @@ or below it, a published inbox below it), `conflict_message`,
 `ancestor_paths` and `descendant_regex` (an anchored, escaped prefix regex).
 Barbican validates, canonicalises and checks conflicts at create; Citadel validates at publish and
 builds the job's target `{destination path}/{relative}` for the inbox's
-destination (Citadel architecture decision 28).
+destination ([DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 
 ### 2. The Storage Abstraction
 
@@ -137,7 +136,7 @@ Documented in [testing.md](testing.md).
 common/src/
 ├── lib.rs               # Public API surface (re-exports the shared types)
 ├── adapters.rs          # MongoInboxStore: MongoDB InboxStore implementation
-├── api.rs               # Barbican ↔ Citadel wire types + ErrorBody (D-B1.5)
+├── api.rs               # Barbican ↔ Citadel wire types + ErrorBody
 ├── auth/                # (feature `auth`) AuthConfig, build_auth_state, JWKS, validator, middleware,
 │                        #   service_token (peer Bearer tokens), metrics (auth Prometheus metrics)
 ├── config.rs            # logging_setup, shutdown_signal
@@ -219,23 +218,9 @@ Because `` `common` `` defines a single `InboxDB` type and both services connect
 
 Features (none on by default): `auth`; `test-utils` (= `auth` + mocks/keygen); `integration-tests` (implies `test-utils`, gates `common/tests/`). The crate builds with `--no-default-features` and `cargo test -p common` runs standalone; CI checks both.
 
-Per the workspace `AGENTS.md`:
+Dependency and test conventions: [development.md](development.md) and [testing.md](testing.md).
 
-- Package versions are set in the workspace `Cargo.toml`, then referenced from workspace packages/libraries.
-- Each crate keeps its own `src/tests/` directory with `test_utils/`.
-- Integration tests requiring services (e.g., MongoDB) live in `tests/` and are gated behind the `integration-tests` feature flag.
-
-> **Policy note:** `common` should not pull in service-specific logic (filesystem operations, job executors). JWT handling is shared by both services and therefore lives here, but behind the optional `auth` feature; test-only crates (`mockall`, `rsa`, `p384`, `base64`) are optional and only enabled by `test-utils`. Keeping the dependency surface small keeps the shared library easy to reason about and fast to compile.
-
----
-
-## Design Principles
-
-1. **Single Source of Truth** — the inbox model and status set exist in exactly one place.
-2. **Abstraction over Infrastructure** — code depends on `InboxStore`, not MongoDB, enabling fast unit tests.
-3. **Consistent Error Contract** — `AppError` maps every failure to an HTTP status uniformly.
-4. **Ownership by Need** — shared concerns live here; single-service concerns live in the service.
-5. **Leverage the Workspace** — deps are shared; `common` is just another workspace member, not a published crate.
+`common` contains no service-specific logic (filesystem operations, job executors). JWT handling is behind the optional `auth` feature; the test-only crates (`mockall`, `rsa`, `p384`, `base64`) are enabled only by `test-utils` ([DD-37](../../../DESIGN_GOALS.md#dd-37-common-holds-only-what-both-services-need)).
 
 ---
 
@@ -245,7 +230,9 @@ Per the workspace `AGENTS.md`:
 - [models.md](models.md) - The shared data model
 - [api.md](api.md) - Barbican ↔ Citadel wire types
 - [infrastructure.md](infrastructure.md) - Shared utilities
+- [service-integration.md](service-integration.md) - How the two services work together
+- [development.md](development.md) - Workspace guide
 - [testing.md](testing.md) - Test utilities and conventions
-- [auth.md](auth.md) - Authentication configuration (D10)
+- [auth.md](auth.md) - Authentication configuration
 - [Barbican Documentation](../../../barbican/src/docs/README.md) - Frontend service
 - [Citadel Documentation](../../../citadel/src/docs/README.md) - Backend service

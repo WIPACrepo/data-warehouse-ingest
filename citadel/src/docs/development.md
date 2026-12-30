@@ -1,109 +1,32 @@
 # Development Guide
 
-Guide for building, testing, and extending the Citadel service.
+How to run, test and extend Citadel. Setup, build commands, code style, common
+problems, the container image and the contribution process are the same for
+every crate: see the [Workspace Development Guide](../../../common/src/docs/development.md).
 
 ## Table of Contents
 
-- [Prerequisites](#prerequisites)
-- [Building the Project](#building-the-project)
+- [Binaries](#binaries)
 - [Running Locally](#running-locally)
 - [`citadel-job` Worker](#citadel-job-worker)
 - [Testing](#testing)
 - [Code Style](#code-style)
 - [Adding New Features](#adding-new-features)
-- [Debugging](#debugging)
-- [Common Issues](#common-issues)
 - [Deployment](#deployment)
 
 ---
 
-## Prerequisites
+## Binaries
 
-### Required Tools
-
-- **Rust 1.85+ / edition 2024** (see workspace [`Cargo.toml`](../../Cargo.toml))
-- **Cargo** (included with Rust)
-- **MongoDB** (for a live server / integration tests)
-- **Keycloak** (for JWT authentication testing)
-- **Git** (version control)
-
-### Optional Tools
-
-- **Docker** (containerized development)
-- **kubectl** (Kubernetes development — only needed for the K8s executor)
-- **cargo-watch** (automatic recompilation)
-- **rust-analyzer** (IDE support)
-
-### Development Environment Setup
+| Binary | Purpose |
+|--------|---------|
+| `citadel` | HTTP service |
+| `citadel-job` | One-shot transfer worker |
+| `citadel-mkinbox` | Setuid helper that gives a new inbox directory to its user |
 
 ```bash
-# Clone the repository
-git clone https://github.com/your/data-warehouse-ingest.git
-cd data-warehouse-ingest
-
-# Rust toolchain
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# Verify
-cargo --version
-rustc --version
-```
-
----
-
-## Building the Project
-
-### Workspace Structure
-
-```
-data-warehouse-ingest/
-├── Cargo.toml          # Workspace configuration
-├── citadel/            # Citadel crate (this crate)
-│   ├── Cargo.toml
-│   └── src/
-├── barbican/           # Barbican crate (frontend)
-│   ├── Cargo.toml
-│   └── src/
-├── common/             # Shared library (incl. `common::api` wire types)
-│   ├── Cargo.toml
-│   └── src/
-└── e2e/                # Test-only crate: Barbican + Citadel end-to-end tests
-    ├── Cargo.toml
-    └── tests/
-```
-
-### Build Commands
-
-```bash
-# Build the whole workspace
-cargo build
-
-# Build only citadel (both binaries)
-cargo build --package citadel
-
-# Build a specific binary
-cargo build --package citadel --bin citadel
-cargo build --package citadel --bin citadel-job
-
-# Check for compilation errors (fast)
-cargo check --package citadel
-
-# Generate Rustdoc
-cargo doc --package citadel --no-deps
-```
-
-### Build Output
-
-The crate produces two binaries:
-
-```
-target/
-├── debug/
-│   ├── citadel          # HTTP service
-│   └── citadel-job      # Transfer worker
-└── release/
-    ├── citadel
-    └── citadel-job
+cargo build --package citadel                       # all of them
+cargo build --package citadel --bin citadel-job     # one
 ```
 
 ---
@@ -166,13 +89,6 @@ curl http://127.0.0.1:9090/metrics
 curl -i http://127.0.0.1:8081/api/v1/jobs
 ```
 
-### Auto-Reload During Development
-
-```bash
-cargo install cargo-watch
-cargo watch -x 'run --package citadel --bin citadel'
-```
-
 ---
 
 ## `citadel-job` Worker
@@ -184,7 +100,7 @@ cargo watch -x 'run --package citadel --bin citadel'
 mkdir -p /tmp/citadel-test/inbox
 echo "hello" > /tmp/citadel-test/inbox/a.txt
 
-# The job's own key (decision 25): HMAC-SHA256(master, "citadel job key v1\0" || JOB_ID), hex.
+# The job's own key: HMAC-SHA256(master, "citadel job key v1\0" || JOB_ID), hex.
 # Same as citadel::jobs::job_key::derive_job_key(master, job_id).
 printf 'citadel job key v1\0%s' test-1 \
   | openssl dgst -sha256 -hmac "$(cat ./dev/callback-secret)" | awk '{print $NF}' \
@@ -205,7 +121,7 @@ CITADEL_TRANSFER_CHUNK_SIZE_MB=16 \
 
 The worker:
 1. Loads config from the environment (including `CITADEL_PROTECTED_BASE_PATH`, its destination path set per job by the executor, and the `CITADEL_INBOX_*` security settings)
-2. Runs `storage::transfer::transfer_files` (lock → integrity scan → recursive symlink-safe collect → parallel copy+verify → atomic commit → delete sources)
+2. Runs `storage::transfer::transfer_files` (integrity scan → recursive symlink-safe collect → parallel copy+verify → atomic commit → delete sources)
 3. Sends a callback with the result, signed with its key (`X-Citadel-Signature`)
 4. Exits `0` on success / `1` on failure
 
@@ -213,29 +129,16 @@ The worker:
 
 ## Testing
 
-### Test Structure
-
-Per the workspace [`AGENTS.md`](../../../AGENTS.md):
-- Each crate gets its own `src/tests/` directory
-- Test utilities live in `src/tests/test_utils/`
-- Tests mirror the source structure
-- Integration tests requiring services (e.g., MongoDB) live in `tests/` and are gated behind the `integration-tests` feature
-
 ### Running Tests
 
 ```bash
-# All tests in the crate
-cargo test --package citadel
-
-# Lib tests only
-cargo test --package citadel --lib
-
-# Integration tests (requires MongoDB, Keycloak, etc.)
-cargo test --package citadel --features integration-tests
-
-# With output
-cargo test --package citadel -- --nocapture
+cargo test --package citadel                                # no services needed
+cargo test --package citadel --features integration-tests   # needs MongoDB
 ```
+
+Test layout, shared utilities and other options are in
+[common: Testing](../../../common/src/docs/testing.md) and
+[common: Running Tests](../../../common/src/docs/development.md#running-tests).
 
 ### Current State
 
@@ -269,11 +172,7 @@ cargo test -p citadel --test compensation --features integration-tests
 
 ### Cross-Service (End-to-End) Tests
 
-Tests that drive Barbican and Citadel together live in the test-only [`e2e/`](../../../e2e/README.md) crate, so neither service has to depend on the other. They need MongoDB:
-
-```bash
-cargo test -p e2e --features integration-tests
-```
+See the test-only [`e2e/`](../../../e2e/README.md) crate.
 
 ### Transfer Test Suite
 
@@ -338,31 +237,10 @@ model and the runbook for investigating a real violation.
 
 ## Code Style
 
-### Formatting & Linting
+The [workspace rules](../../../common/src/docs/development.md#code-style) apply. In Citadel also:
 
-```bash
-cargo fmt --package citadel
-cargo fmt --package citadel -- --check
-cargo clippy --package citadel -- -D warnings
-```
-
-### Style Guidelines
-
-1. **Use `tracing` for logging**:
-   ```rust
-   tracing::info!(job_id = %job.job_id, "Submitting job");
-   ```
-2. **Handle errors with `thiserror`**: `common::AppError` in [`src/error.rs`](../error.rs)
-3. **Use async/await consistently** (tokio)
-4. **Document public items** with `///` doc comments
-5. **Return `crate::error::Result<T>`** from fallible operations
-6. **Write tests for all public functions**
-
-### Channel / Concurrency
-
-- Use `tokio::sync::{Semaphore, RwLock}` for shared state
-- Prefer `Arc<T>` in `AppState` (it derives `Clone`)
-- Avoid blocking I/O on the async runtime
+- Return `crate::error::Result<T>` from fallible operations (`crate::error` re-exports `common::AppError`).
+- Use `tokio::sync::{Semaphore, RwLock}` for shared state, and prefer `Arc<T>` in `AppState` (it derives `Clone`).
 
 ---
 
@@ -380,7 +258,7 @@ pub enum JobType {
 }
 ```
 
-**2. Reuse the start sequence**: add a `JobOp` variant in [`src/handlers/job_start.rs`](../handlers/job_start.rs) (job type, `job_type.type` tag, queue limit) and call `start_job(state, JobOp::MyNew, inbox_id)` from the handler. It inserts the `JobDB`, enforces the in-flight quota (D8), calls Barbican `*_start`, submits to the executor, handles start failures (rollback vs. compensation), and runs detached so a client disconnect cannot interrupt it. Add a `CITADEL_QUEUE_<TYPE>_RATE_LIMIT` setting if it needs its own limit.
+**2. Reuse the start sequence**: add a `JobOp` variant in [`src/handlers/job_start.rs`](../handlers/job_start.rs) (job type, `job_type.type` tag, queue limit) and call `start_job(state, JobOp::MyNew, inbox_id)` from the handler. It inserts the `JobDB`, enforces the in-flight quota, calls Barbican `*_start`, submits to the executor, handles start failures (rollback vs. compensation), and runs detached so a client disconnect cannot interrupt it. Add a `CITADEL_QUEUE_<TYPE>_RATE_LIMIT` setting if it needs its own limit.
 
 **3. Add a handler** in [`src/handlers/`](../handlers/) and register the route in [`src/main.rs`](../main.rs).
 
@@ -396,100 +274,11 @@ Add the field to `CitadelConfig` in [`src/config.rs`](../config.rs), a default, 
 
 ---
 
-## Debugging
-
-### Logging
-
-```bash
-# Set log level
-RUST_LOG=debug cargo run --package citadel --bin citadel
-
-# Filter by module
-RUST_LOG=citadel::handlers=debug,common::auth=trace cargo run --bin citadel
-```
-
-### Tracing Requests
-
-Use `tracing::instrument` on handlers to add spans:
-
-```rust
-use tracing::instrument;
-
-#[instrument(skip(state))]
-pub async fn create_inbox(
-    State(state): State<AppState>,
-    // ...
-) -> Result<...> {
-    // ...
-}
-```
-
-### Common Debugging Targets
-
-- **JWT 401s** → Verify Keycloak is reachable, `CITADEL_KEYCLOAK_*` is right, and JWKS URL resolves
-- **MongoDB connection** → Check `mongod` is running; `GET /ready` reports `disconnected`
-- **K8s executor not working** → Use `CITADEL_JOB_EXECUTOR=mock` locally
-- **Port already in use** → Change `CITADEL_BIND_ADDRESS` / `CITADEL_PROMETHEUS_PORT`
-
----
-
-## Common Issues
-
-### JWT Validation Failures
-
-**Problem**: "Invalid JWT" (401)
-**Solutions**:
-1. Verify Keycloak is running and reachable
-2. Check `CITADEL_KEYCLOAK_URL`, `_REALM`, `_CLIENT_ID` (the unprefixed `KEYCLOAK_*` names are not read)
-3. Ensure JWKS URL is: `{CITADEL_KEYCLOAK_URL}/realms/{realm}/protocol/openid-connect/certs` — for Keycloak < 17 set `CITADEL_KEYCLOAK_URL` to include `/auth`
-4. Verify the token isn't expired and has `aud` == `CITADEL_KEYCLOAK_CLIENT_ID`
-
-### MongoDB Connection Errors
-
-**Problem**: "/ready" returns `mongodb: disconnected`
-**Solutions**:
-1. `systemctl status mongod`
-2. Verify `CITADEL_MONGODB_URI`
-3. Check network: `telnet localhost 27017`
-
-### Compilation Errors
-
-```bash
-cargo update
-cargo clean
-cargo check --package citadel
-```
-
----
-
 ## Deployment
 
 ### Docker
 
-The repository [`Dockerfile`](../../../Dockerfile) builds both `citadel` and `citadel-job` into one image:
-
-```bash
-docker build -t citadel:latest .
-```
-
-The image tag doubles as the version for both binaries. Set `CITADEL_JOB_IMAGE` to the same tag the deployment uses.
-
-How the build is pinned (the image ships the setuid-root `citadel-mkinbox`):
-
-- **Base images** by tag and **multi-arch index digest**
-  (`FROM rust:1.97.1-trixie@sha256:...`). The index digest resolves to the
-  native image on x86 and ARM machines alike; a per-platform digest would
-  not. Look one up with `docker buildx imagetools inspect <image:tag>` (the
-  top-level `Digest`), or let Dependabot propose it.
-- **Dependencies**: every `cargo install` uses `--locked`, so the build uses
-  exactly `Cargo.lock`.
-- **Release version**: the `VERSION` build argument is applied by
-  [`scripts/set-version.py`](../../../scripts/set-version.py), which sets it
-  in the workspace's `Cargo.toml` files and their `Cargo.lock` entries (so
-  `--locked` still accepts the lock file).
-- **Updates** arrive as weekly grouped Dependabot PRs
-  ([`.github/dependabot.yml`](../../../.github/dependabot.yml)) for the base
-  image digests, GitHub Actions and Cargo dependencies.
+See [common: Container Image](../../../common/src/docs/development.md#container-image). Without a cluster, use `CITADEL_JOB_EXECUTOR=mock`.
 
 ### Kubernetes (planned)
 
@@ -508,40 +297,7 @@ curl http://127.0.0.1:9090/metrics    # Prometheus
 
 ---
 
-## Contributing
-
-### Pull Request Process
-
-1. **Fork** the repository
-2. **Create a feature branch**: `git checkout -b feature/my-feature`
-3. **Make changes** with tests
-4. **Run linter**: `cargo clippy --package citadel`
-5. **Format**: `cargo fmt`
-6. **Run tests**: `cargo test --package citadel`
-7. **Update documentation** as noted above
-8. **Submit PR** with a clear description
-
-### Commit Message Format
-
-```
-type(scope): subject
-
-body (optional)
-```
-
-**Types**: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
-
-**Example:**
-```
-docs(docs): add citadel src/docs documentation
-
-Add the full citadel/src/docs/ set (README, architecture, api-reference,
-state-machine, authentication, barbican-integration, configuration,
-development) and link it from lib.rs via the docs module.
-```
-
----
-
 *See also:*
+- [Workspace Development Guide](../../../common/src/docs/development.md) - Setup, build, style, contributing
 - [Architecture](architecture.md) - System design
 - [Configuration](configuration.md) - Environment variables

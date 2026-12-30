@@ -1,5 +1,5 @@
 //! End-to-end: Barbican → Citadel → Barbican for create, publish and delete
-//! (decisions D-B1.1–D-B1.6).
+//! (DESIGN_GOALS DD-4 – DD-9).
 //!
 //! Run with: `cargo test -p e2e --features integration-tests` (needs MongoDB;
 //! `MONGODB_URI` defaults to `mongodb://localhost:27017`).
@@ -63,7 +63,7 @@ async fn test_second_publish_is_conflict() {
 
 /// Citadel's queue is full: Barbican returns Citadel's 429 and the inbox stays
 /// `ready` (a full queue must not burn the inbox, unlike the rejected
-/// alternative in D-B1.1). No job row is left behind.
+/// alternative in DD-4). No job row is left behind.
 #[tokio::test]
 async fn test_full_publish_queue_is_429_and_inbox_stays_ready() {
     let h = Harness::start(Options {
@@ -192,7 +192,7 @@ async fn test_warehouse_path_nesting() {
     h.cleanup().await;
 }
 
-/// Destinations (architecture decision 28): the same warehouse path may be
+/// Destinations (DESIGN_GOALS DD-23): the same warehouse path may be
 /// used in two destinations; a publish into a non-default destination
 /// completes; a destination Citadel does not know (configured in Barbican
 /// only) leaves the inbox `failed` at create.

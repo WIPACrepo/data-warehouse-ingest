@@ -168,7 +168,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // `*/start` idempotency (D-B1.4)
+    // `*/start` idempotency (DD-7)
     // -----------------------------------------------------------------------
 
     /// Seed a store with one inbox and **no** `update_one` expectation, so any

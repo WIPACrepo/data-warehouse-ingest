@@ -13,7 +13,6 @@ Complete guide to configuring Barbican via environment variables.
 - [Warehouse-path containment](#warehouse-path-containment)
 - [Inbox Ownership](#inbox-ownership)
 - [Observability](#observability)
-- [Security Settings](#security-settings)
 - [Example Configurations](#example-configurations)
 
 ---
@@ -26,7 +25,7 @@ startup by three independent loaders (`barbican/src/main.rs`):
 | Loader | Source | Variables |
 |--------|--------|-----------|
 | `Config::from_env()` | `barbican/src/config.rs` | Service settings: bind address, MongoDB, Citadel client, Prometheus port |
-| `AuthConfig::from_env_prefixed("BARBICAN")` | `common/src/auth/config.rs` | Keycloak/JWT settings (`BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, ...) — decision **D10** |
+| `AuthConfig::from_env_prefixed("BARBICAN")` | `common/src/auth/config.rs` | Keycloak/JWT settings (`BARBICAN_KEYCLOAK_*`, `BARBICAN_ALLOWED_ALGORITHMS`, ...) |
 | `ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config)` | `common/src/auth/service_token.rs` | Bearer token for Barbican → Citadel calls (`BARBICAN_CITADEL_CLIENT_ID`/`_CLIENT_SECRET` or `_SERVICE_TOKEN_FILE`) |
 
 `Config::default()` returns the literal built-in defaults and reads **no**
@@ -168,91 +167,22 @@ BARBICAN_MONGODB_URI=mongodb://mongo1:27017,mongo2:27017,mongo3:27017/?replicaSe
 
 ## Keycloak Authentication
 
-Configuration for JWT authentication via Keycloak. Parsed by the shared
-`common::AuthConfig::from_env_prefixed("BARBICAN")` (decision **D10**), so
-Barbican and Citadel validate JWTs identically while each service keeps its
-own variable namespace. Barbican's `Config` has **no** auth fields.
+Barbican's `Config` has no auth fields: `common::AuthConfig::from_env_prefixed("BARBICAN")`
+reads them. The variables, their defaults, the derived issuer and JWKS URLs and
+the startup checks are in
+[common: Environment Variables](../../../common/src/docs/auth.md#environment-variables) and
+[Validation Rules](../../../common/src/docs/auth.md#validation-rules), with `{P}` = `BARBICAN`. The
+default `BARBICAN_KEYCLOAK_CLIENT_ID` is `barbican`.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `BARBICAN_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17 needs `.../auth`). Must be an `http(s)` URL; a trailing `/` is trimmed |
-| `BARBICAN_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
-| `BARBICAN_KEYCLOAK_CLIENT_ID` | `barbican` | Expected `aud` claim. Keycloak only puts the client ID in `aud` when an **audience mapper** is configured on the client |
-| `BARBICAN_REQUIRED_ROLES` | *(must be unset)* | Roles are fixed per route (`read`/`write`/`admin`, see [Authentication](authentication.md#where-roles-are-checked)). Setting it is a startup error |
-| `BARBICAN_ALLOWED_ALGORITHMS` | `RS256` | Comma-separated JWT algorithm allow-list, any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`, `ES512`) is a startup error |
-| `BARBICAN_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval in seconds (minimum `60`) |
-| `BARBICAN_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
-| `BARBICAN_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf` in milliseconds (maximum `60000`) |
-| `CI_TESTING` *(global, unprefixed)* | unset | Any non-empty value selects testing mode: `BARBICAN_KEYCLOAK_URL` may be unset and the Citadel service token may be missing or a static file. Unset = production mode ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
-
-### Startup validation
-
-`AuthConfig::from_env_prefixed` returns an error (and Barbican exits with
-status 1) when:
-
-- a numeric variable (`BARBICAN_JWKS_REFRESH_SECS`, `BARBICAN_TOKEN_LEEWAY_MS`)
-  is not a non-negative integer — the message names the variable;
-- `BARBICAN_REQUIRED_ROLES` is set;
-- `BARBICAN_ALLOWED_ALGORITHMS` is empty or contains `HS*` / `none`;
-- `BARBICAN_JWKS_REFRESH_SECS` < 60, `BARBICAN_JWKS_MAX_STALE_SECS` < `BARBICAN_JWKS_REFRESH_SECS`, or `BARBICAN_TOKEN_LEEWAY_MS` > 60000;
-- `BARBICAN_KEYCLOAK_URL` is unset in production mode, or is not an `http(s)` URL;
-- `BARBICAN_KEYCLOAK_REALM` / `BARBICAN_KEYCLOAK_CLIENT_ID` is empty, or `BARBICAN_ALLOWED_ALGORITHMS` names an unsupported algorithm;
-- `BARBICAN_CITADEL_API_URL` is not an `http(s)` URL.
-
-> The state-transition endpoints require the Barbican client role `citadel`
-> (or `admin`), fixed in code as `barbican::INTERNAL_ROLE`. Grant it only to Citadel's service account (see
-> [Authentication](authentication.md#citadel--barbican)).
-
-### Derived URLs
-
-Barbican constructs these from the base configuration (no `/auth/` segment
-is inserted — include it in `BARBICAN_KEYCLOAK_URL` if your Keycloak needs it):
-
-**Expected issuer (`iss`):**
-```
-{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}
-```
-
-**JWKS URL:**
-```
-{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}/protocol/openid-connect/certs
-```
-
-Legacy Keycloak (< 17) example: `BARBICAN_KEYCLOAK_URL=https://kc.example.com/auth`.
-
-### Example Configuration
-
-**Development:**
 ```bash
-BARBICAN_KEYCLOAK_URL=http://localhost:8080
-BARBICAN_KEYCLOAK_REALM=data-warehouse
-BARBICAN_KEYCLOAK_CLIENT_ID=barbican-dev
-BARBICAN_ALLOWED_ALGORITHMS=RS256
-BARBICAN_JWKS_REFRESH_SECS=60
-BARBICAN_TOKEN_LEEWAY_MS=5000
-```
-
-**Production** (`CI_TESTING` unset):
-```bash
-BARBICAN_KEYCLOAK_URL=https://auth.example.com
+BARBICAN_KEYCLOAK_URL=https://auth.example.com   # Keycloak < 17: https://auth.example.com/auth
 BARBICAN_KEYCLOAK_REALM=data-warehouse-prod
 BARBICAN_KEYCLOAK_CLIENT_ID=barbican-service
-BARBICAN_ALLOWED_ALGORITHMS=RS256,RS384,RS512
+BARBICAN_ALLOWED_ALGORITHMS=RS256
 BARBICAN_JWKS_REFRESH_SECS=300
+BARBICAN_JWKS_MAX_STALE_SECS=86400
+BARBICAN_TOKEN_LEEWAY_MS=5000
 ```
-
-### Security Considerations
-
-**Algorithm Whitelist:**
-- ✅ Supported (anything else is a startup error): `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`
-- ❌ Never Allow: `none`, `HS256`, `HS384`, `HS512`
-
-**Role Configuration:**
-- Use separate clients for external users and internal services
-- The state-transition endpoints require the `citadel` role; grant it only
-  to Citadel's service account (see [Authentication](authentication.md))
-- Configure an audience mapper on the Keycloak client so `aud` contains
-  `BARBICAN_KEYCLOAK_CLIENT_ID`; otherwise every token fails audience validation
 
 ---
 
@@ -263,7 +193,7 @@ Configuration for communication with the Citadel backend service.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BARBICAN_CITADEL_API_URL` | `http://citadel:8081` (testing mode only) | Citadel API base URL (its TLS gateway domain). **`https` required outside testing mode** (an on-path attacker could otherwise forge tokens via the JWKS, steal client secrets or replay service tokens). Redirects are not followed |
-| `BARBICAN_CITADEL_API_TIMEOUT_SECS` | `30` | **Total** time a trigger may wait for Citadel, retries included (5 s connect timeout per attempt). Keep it above `CITADEL_REQUEST_TIMEOUT_SECS` (25). Running out is 502 "outcome unknown", not retried ([budget](citadel-integration.md)) |
+| `BARBICAN_CITADEL_API_TIMEOUT_SECS` | `30` | **Total** time a trigger may wait for Citadel, retries included (5 s connect timeout per attempt). Keep it above `CITADEL_REQUEST_TIMEOUT_SECS` (25). Running out is a `502` and is not retried; the operation may have started ([timeout budget](../../../common/src/docs/service-integration.md#timeout-budget)) |
 | `BARBICAN_REQUEST_TIMEOUT_SECS` | `45` | Request timeout for Barbican's routes; must exceed `BARBICAN_CITADEL_API_TIMEOUT_SECS` (startup error otherwise), since publish/delete wait for Citadel |
 | `BARBICAN_CITADEL_API_RETRY_MAX` | `3` | Maximum attempts for a trigger that could not be **delivered** (connection failure). Timeouts are never retried: the trigger is not idempotent |
 | `BARBICAN_CITADEL_CLIENT_ID` | *(unset)* | Keycloak client ID for the client-credentials grant (production mode) |
@@ -274,57 +204,23 @@ Malformed numeric values are a startup error naming the variable.
 
 ### Citadel service token
 
-Citadel's inbox routes are role-gated, so every Barbican → Citadel call needs
-a Bearer token. It is supplied by a shared `common::ServiceTokenProvider`
-(`common/src/auth/service_token.rs`) built from one of two sources:
+Every Barbican → Citadel call carries a service token, configured with
+`BARBICAN_CITADEL_CLIENT_ID` and `BARBICAN_CITADEL_CLIENT_SECRET` (production)
+or `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` (testing mode only). How the token is
+fetched and cached, the startup rules, the Kubernetes Secret example and the
+Keycloak setup are in
+[common: Service-to-service tokens](../../../common/src/docs/auth.md#service-to-service-tokens), with
+`{P}` = `BARBICAN` and `{Q}` = `CITADEL`.
 
-| Mode | Variables | Behaviour |
-|------|-----------|-----------|
-| Client credentials (production) | `BARBICAN_CITADEL_CLIENT_ID` + `BARBICAN_CITADEL_CLIENT_SECRET` | `grant_type=client_credentials` POST to `{BARBICAN_KEYCLOAK_URL}/realms/{BARBICAN_KEYCLOAK_REALM}/protocol/openid-connect/token` |
-| Static file (development) | `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` | File is re-read on every refresh (an external refresher may rewrite it) |
-
-- The token is cached and refreshed 30 s before it expires (the margin is
-  capped at half the token lifetime). A static token whose `exp` cannot be
-  read is re-read every 60 s.
-- On a **401** from Citadel the client invalidates the cached token and
-  retries once; that retry does not count against
-  `BARBICAN_CITADEL_API_RETRY_MAX`.
-- In Kubernetes inject the secret from a Secret via
-  `env.valueFrom.secretKeyRef`. Rotating it requires a pod restart (the
-  variable is read once at startup).
-- Keycloak: the token must carry `citadel` in `aud` (add an audience mapper
-  to the `barbican` client), and the `barbican` service account needs the
-  `write` role (Citadel's create/publish/delete routes accept `write` or
-  `admin`). See
-  [Authentication → Service Accounts](authentication.md#service-accounts).
-
-Startup errors (exit 1):
-
-- client ID without secret, or secret without ID (empty values count as unset);
-- both client credentials and `BARBICAN_CITADEL_SERVICE_TOKEN_FILE` set;
-- production mode (`CI_TESTING` unset) with static-file mode, or with nothing configured.
-
-With nothing configured in testing mode, Barbican logs a warning
-and sends no `Authorization` header (Citadel rejects those calls).
-
-```yaml
-# Kubernetes container spec (excerpt)
-env:
-  - name: BARBICAN_CITADEL_CLIENT_ID
-    value: barbican
-  - name: BARBICAN_CITADEL_CLIENT_SECRET
-    valueFrom:
-      secretKeyRef:
-        name: barbican-keycloak-client
-        key: client-secret
-```
+With nothing configured in testing mode, Barbican logs a warning and sends no
+`Authorization` header; Citadel rejects those calls.
 
 ### Automatic Trigger Configuration
 
-Barbican automatically triggers Citadel for these operations:
-- Inbox creation (`/create/start`)
-- Inbox publishing (`/publish/start`)
-- Inbox deletion (`/delete/start`)
+Barbican automatically triggers these Citadel routes:
+- Inbox creation (`POST /api/v1/inbox/{id}/create`)
+- Inbox publishing (`POST /api/v1/inbox/{id}/publish`)
+- Inbox deletion (`POST /api/v1/inbox/{id}/delete`)
 
 ### Example Configuration
 
@@ -338,7 +234,7 @@ BARBICAN_CITADEL_SERVICE_TOKEN_FILE=./dev/citadel.jwt   # dev-only static token
 
 **Production** (`CI_TESTING` unset):
 ```bash
-BARBICAN_CITADEL_API_URL=http://citadel.data-warehouse.svc.cluster.local:8081
+BARBICAN_CITADEL_API_URL=https://citadel.example.org   # https required outside testing mode
 BARBICAN_CITADEL_API_TIMEOUT_SECS=30
 BARBICAN_CITADEL_API_RETRY_MAX=3
 BARBICAN_CITADEL_CLIENT_ID=barbican
@@ -347,16 +243,7 @@ BARBICAN_CITADEL_CLIENT_SECRET=<from a Kubernetes Secret>
 
 ### Retry Behavior
 
-Connection/timeout errors are retried with exponential backoff (an HTTP
-error status is returned immediately; a 401 first gets one token refresh, see
-above). A failure to obtain the service token fails the call without retry.
-
-```
-Attempt 1: Immediate
-Attempt 2: After 1 second
-Attempt 3: After 2 seconds
-Attempt 4: After 4 seconds (if retry_max >= 4)
-```
+See [Citadel Integration: Retry Logic](citadel-integration.md#retry-logic).
 
 ---
 
@@ -384,7 +271,7 @@ The owner's POSIX ids are read from the user's token
 | `BARBICAN_GID_CLAIM` | `gidNumber` | Claim with the user's numeric primary gid; must not be empty |
 | `BARBICAN_DESTINATIONS` | `warehouse` | Comma-separated destination names (`a-z`, `0-9`, `-`, 1–63 characters) an inbox may publish into. Must match Citadel's destinations |
 | `BARBICAN_DEFAULT_DESTINATION` | `warehouse` | Destination for a create that names none; must be one of `BARBICAN_DESTINATIONS` |
-| `BARBICAN_MAX_UID` | `65533` | Highest uid/gid accepted as an owner (≥ `BARBICAN_MIN_UID`); `nobody`/`nogroup` (65534), 65535 and `(uid_t)-1` (4294967295, which `chown` treats as "unchanged") are always refused (`common::ids`) |
+| `BARBICAN_MAX_UID` | `65533` | Highest uid/gid accepted as an owner (≥ `BARBICAN_MIN_UID`); reserved ids are always refused ([list](authentication.md#inbox-ownership)) |
 | `BARBICAN_MIN_UID` | `1000` | Lowest uid/gid accepted as an owner (≥ 1); keeps root and system accounts from owning inbox directories |
 
 ## Observability
@@ -438,57 +325,11 @@ barbican_api_requests_total{endpoint="/api/v1/inbox/{id}/publish/complete",metho
 
 ### Logging
 
-Barbican uses `tracing` for structured logging. Configure log level via:
+Log levels are set as described in
+[common: Configuration & Logging](../../../common/src/docs/infrastructure.md#configuration--logging):
 
 ```bash
 RUST_LOG=info,barbican=debug
-```
-
-**Log Levels:**
-- `error` - Critical failures only
-- `warn` - Warnings and errors
-- `info` - General operational information (default)
-- `debug` - Detailed debugging information
-- `trace` - Very verbose tracing
-
----
-
-## Security Settings
-
-### JWT Algorithm Whitelist
-
-**Critical:** Only allow asymmetric algorithms:
-
-```bash
-# ✅ Good
-BARBICAN_ALLOWED_ALGORITHMS=RS256
-BARBICAN_ALLOWED_ALGORITHMS=RS256,RS384,RS512
-BARBICAN_ALLOWED_ALGORITHMS=ES256,ES384
-
-# ❌ Never allow these
-BARBICAN_ALLOWED_ALGORITHMS=none
-BARBICAN_ALLOWED_ALGORITHMS=HS256
-```
-
-### Role Configuration
-
-**User routes**: `GET` routes accept `read` or `write`; create, delete and
-publish accept `write` only (`admin` always passes). Fixed in code, not
-configurable.
-
-**State-transition endpoints** require the fixed role `citadel` (or
-`admin`). It is not configurable.
-
-### JWKS Cache Settings
-
-`BARBICAN_JWKS_REFRESH_SECS` has a hard minimum of `60`; lower values are a
-startup error.
-```bash
-# Default / minimum
-BARBICAN_JWKS_REFRESH_SECS=60
-
-# Less frequent refresh
-BARBICAN_JWKS_REFRESH_SECS=300
 ```
 
 ---
@@ -546,7 +387,7 @@ BARBICAN_ALLOWED_ALGORITHMS=RS256,RS384,RS512
 BARBICAN_JWKS_REFRESH_SECS=300
 
 # Citadel
-BARBICAN_CITADEL_API_URL=http://citadel.data-warehouse.svc.cluster.local:8081
+BARBICAN_CITADEL_API_URL=https://citadel.example.org   # https required outside testing mode
 BARBICAN_CITADEL_API_TIMEOUT_SECS=30
 BARBICAN_CITADEL_API_RETRY_MAX=3
 BARBICAN_CITADEL_CLIENT_ID=barbican
@@ -592,7 +433,7 @@ services:
 
 Each loader validates its own settings: `Config::from_lookup`
 (`barbican/src/config.rs`), `AuthConfig::validate_with`
-(`common/src/auth/config.rs`, see [Startup validation](#startup-validation))
+(`common/src/auth/config.rs`, see [Validation Rules](../../../common/src/docs/auth.md#validation-rules))
 and `ServiceTokenSource::from_lookup` (`common/src/auth/service_token.rs`). A
 failure is logged and the process exits with status 1 — it is a log line, not
 an HTTP response:

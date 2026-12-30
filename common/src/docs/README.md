@@ -10,9 +10,11 @@ Welcome to the `common` crate documentation. This directory contains guides and 
 |----------|-------------|
 | [Overview](overview.md) | How `common` fits into the Barbican/Citadel architecture, module structure, and ownership boundary |
 | [Data Model](models.md) | Shared inbox models: `InboxDB`, `InboxStatus`, `InboxProgress`, `InboxError`, `CreateInbox` |
-| [API Wire Types](api.md) | `common::api`: every JSON body exchanged between Barbican and Citadel, plus `ErrorBody` (decision D-B1.5) |
+| [API Wire Types](api.md) | `common::api`: every JSON body exchanged between Barbican and Citadel, plus `ErrorBody` |
 | [Infrastructure](infrastructure.md) | Shared utilities: config/logging, DB access, error handling, metrics, middleware |
-| [Authentication](auth.md) | JWT/Keycloak auth (`auth` feature): prefixed `AuthConfig` env vars, `build_auth_state`, service-to-service tokens, decision D10 |
+| [Authentication](auth.md) | JWT/Keycloak auth (`auth` feature): prefixed `AuthConfig` env vars, `build_auth_state`, service-to-service tokens |
+| [Service Integration](service-integration.md) | The Barbican ↔ Citadel contract: ownership, operation flows, timeout budget, progress, failure codes |
+| [Development](development.md) | Workspace setup, build, test, style, container image, contributing |
 | [Testing](testing.md) | Test utilities (builders, fixtures, mock store) and testing conventions |
 
 ### Module Files
@@ -161,15 +163,8 @@ See [Overview](overview.md) for details.
 
 ## Common Workflow (End to End)
 
-A typical user flow exercises both services and the shared model, even though the user only talks to Barbican:
-
-1. User calls `POST /api/v1/inbox` on **Barbican**
-2. Barbican deserializes the request into `CreateInbox` (from `common`)
-3. Barbican builds an `InboxDB` and inserts it via the `InboxStore` abstraction
-4. Barbican triggers **Citadel** to create the physical directory
-5. Citadel reads the `InboxDB` metadata (same shared model) and acts on it
-6. Citadel reports progress; Barbican persists `InboxProgress` back into the same document
-7. Both sides communicate state transitions via the shared `InboxStatus` vocabulary
+How a request travels through both services is in
+[Service Integration: Operation Flows](service-integration.md#operation-flows).
 
 ---
 
@@ -179,7 +174,9 @@ A typical user flow exercises both services and the shared model, even though th
 - [Citadel Documentation](../../../citadel/src/docs/README.md) - Backend service docs
 - [Data Model](models.md) - Shared inbox types
 - [Infrastructure](infrastructure.md) - Shared utilities
-- [Authentication](auth.md) - JWT/Keycloak configuration (D10)
+- [Authentication](auth.md) - JWT/Keycloak configuration
+- [Service Integration](service-integration.md) - The Barbican ↔ Citadel contract
+- [Development](development.md) - Workspace guide
 - [Testing](testing.md) - Test utilities and conventions
 
 ---

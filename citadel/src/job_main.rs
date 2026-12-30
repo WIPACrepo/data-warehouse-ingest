@@ -18,7 +18,7 @@
 //! - `CITADEL_CALLBACK_URL` - http://localhost:8081/api/v1/job/callback
 //! - `CITADEL_JOB_KEY_FILE` - /etc/citadel/job-key/job-key: this job's own
 //!   key, used to sign every callback and progress report
-//!   (`citadel::jobs::job_key`, architecture decision 25)
+//!   (`citadel::jobs::job_key`, DESIGN_GOALS DD-33)
 //! - `CITADEL_TRANSFER_PARALLELISM` - 4
 //! - `CITADEL_TRANSFER_CHUNK_SIZE_MB` - 16
 //! - `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` - 30 (progress reports, which
@@ -53,7 +53,7 @@
 //!   Citadel confirmed the inbox is no longer `publishing`,
 //!   `citadel::jobs::metadata_poll`). The transfer is
 //!   then cancelled via a `CancellationToken`.
-//! - The job has **no MongoDB access** (architecture decision 13): Citadel's
+//! - The job has **no MongoDB access** (DESIGN_GOALS DD-13): Citadel's
 //!   HTTP API is its only coordination channel.
 //! - Progress-report failures are logged + retried with bounded backoff and
 //!   never fail the transfer; while Citadel is unreachable the job keeps
@@ -136,7 +136,7 @@ pub struct JobConfig {
     /// This job's key (`CITADEL_JOB_KEY_FILE`).
     pub job_key_file: PathBuf,
     /// The inbox's declared size (`INBOX_DECLARED_BYTES`, publish only;
-    /// absent when the inbox declared none). Architecture decision 26.
+    /// absent when the inbox declared none). DESIGN_GOALS DD-21.
     pub declared_bytes: Option<u64>,
     pub transfer_parallelism: usize,
     pub transfer_chunk_size_mb: usize,
@@ -397,7 +397,7 @@ mod tests {
     }
 
     /// The id is parsed once at startup, so a bad id fails loudly.
-    /// Architecture decision 26: the declared size arrives as
+    /// DESIGN_GOALS DD-21: the declared size arrives as
     /// `INBOX_DECLARED_BYTES` (absent: not declared), and a byte-budget
     /// failure becomes its forwarded code.
     #[test]
@@ -1301,7 +1301,7 @@ async fn execute_publish(config: &JobConfig, stop: &CancellationToken) -> Transf
             citadel::config::CitadelConfig::default()
         }
     };
-    // Byte budget (architecture decision 26). Without the global cap (e.g.
+    // Byte budget (DESIGN_GOALS DD-21). Without the global cap (e.g.
     // the defaults above) a publish outside testing mode is refused rather
     // than run unlimited.
     citadel_config.inbox.declared_size = config.declared_bytes;

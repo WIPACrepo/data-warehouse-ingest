@@ -20,6 +20,8 @@
 //! - [`models.md`](docs/models.md) - Shared data model (inboxes, statuses, progress)
 //! - [`auth.md`](docs/auth.md) - JWT/Keycloak auth: prefixed env config, validation, middleware
 //! - [`infrastructure.md`](docs/infrastructure.md) - Shared utilities (config, db, error, metrics, middleware)
+//! - [`service-integration.md`](docs/service-integration.md) - The Barbican ↔ Citadel contract
+//! - [`development.md`](docs/development.md) - Workspace setup, build, test, contributing
 //! - [`testing.md`](docs/testing.md) - Test utilities and conventions
 //!
 //! # Key Exports

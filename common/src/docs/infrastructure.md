@@ -55,10 +55,6 @@ Then handlers receive `Arc<dyn InboxStore>` (Barbican stores it in `AppState.sto
 
 `mockall` generates `MockInboxStore` with the same interface, but **only** when `common` is compiled for its own tests (`cfg(test)`) or with the `test-utils` feature (`#[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]`). `mockall` is an optional dependency enabled by `test-utils` (plus a dev-dependency for `common`'s own tests), so it is not part of either service's production dependency graph. Under those same conditions `MockInboxStore` is re-exported as `common::MockInboxStore`. See [testing.md](testing.md).
 
-### Why it matters
-
-The trait is the seam that keeps Barbican's handler logic testable in-process (mock store) while running against real MongoDB in production (`MongoInboxStore`). Adding a future storage backend means implementing the trait — handlers don't change.
-
 ---
 
 ## Error Handling

@@ -30,8 +30,8 @@ RUN cargo metadata --no-deps --format-version 1 | \
     echo "BUILDING TARGETS:" && cat .build-objs && \
     cat .build-objs | xargs -I{} cargo install --locked -j 4 --path {}
 
-# citadel-mkinbox is installed setuid root (DESIGN_GOALS F11, Citadel
-# decision 24): the Citadel service runs unprivileged and uses it only to
+# citadel-mkinbox is installed setuid root (DESIGN_GOALS F11,
+# DD-26): the Citadel service runs unprivileged and uses it only to
 # chown a new inbox directory to its user. It reads its settings from the
 # root-owned /etc/citadel/mkinbox.conf, never from its caller. Job pods run
 # with allowPrivilegeEscalation=false, where the setuid bit has no effect.

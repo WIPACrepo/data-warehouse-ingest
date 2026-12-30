@@ -61,7 +61,7 @@ CITADEL_PROMETHEUS_PORT=9090
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CITADEL_INBOX_BASE_PATH` | `./data/inboxes` | Base path for inbox directories |
-| `CITADEL_DESTINATIONS` | `warehouse=./data/protected` | **Mock executor only**: the warehouse destinations, comma-separated `name=/path` pairs ([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)). Names `a-z`, `0-9`, `-`, 1–63 characters; at least one; paths must not overlap each other or the inbox base. With `CITADEL_KUBE_JOB_VOLUMES_FILE` the destinations come from the file and setting this is a startup error. Must match Barbican's `BARBICAN_DESTINATIONS` |
+| `CITADEL_DESTINATIONS` | `warehouse=./data/protected` | **Mock executor only**: the warehouse destinations, comma-separated `name=/path` pairs ([DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)). Names `a-z`, `0-9`, `-`, 1–63 characters; at least one; paths must not overlap each other or the inbox base. With `CITADEL_KUBE_JOB_VOLUMES_FILE` the destinations come from the file and setting this is a startup error. Must match Barbican's `BARBICAN_DESTINATIONS` |
 | `CITADEL_PROTECTED_BASE_PATH` | — | **Job-internal**: set per job by the executor to the job's destination path (the transfer's containment check). Do not set it on the service; the service ignores it |
 
 Inbox directories are created as `{INBOX_BASE_PATH}/{inbox_id}`; published data lands at `{destination path}/{warehouse_path}` (leading `/` ignored), where the destination is the inbox's (`InboxDB.destination`, snapshotted on the publish job). Both executors pass exactly these paths to `citadel-job` as `INBOX_PATH` and `WAREHOUSE_PATH`, plus the destination path as `CITADEL_PROTECTED_BASE_PATH` (`jobs/executor/mod.rs::job_path_env`). Create and publish refuse an inbox whose destination Citadel does not know (400).
@@ -84,7 +84,7 @@ CITADEL_DESTINATIONS=warehouse=./data/protected,sim=./data/sim   # mock executor
 |----------|---------|-------------|
 | `CITADEL_MONGODB_URI` | `mongodb://localhost:27017` | MongoDB connection string |
 | `CITADEL_MONGODB_DATABASE` | `data_warehouse` | Database name |
-| `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` | Shared inbox collection. **Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`.** Read by Citadel only (job pods get no MongoDB settings: [architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)). Blank is a startup error |
+| `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` | Shared inbox collection. **Must match Barbican's `BARBICAN_MONGODB_INBOX_COLLECTION`.** Read by Citadel only (job pods get no MongoDB settings: [DD-13](../../../DESIGN_GOALS.md#dd-13-citadel-is-a-jobs-only-coordination-channel)). Blank is a startup error |
 
 Citadel uses three collections (`jobs` and `callback_nonces` are constants in [`src/db.rs`](../db.rs)):
 
@@ -104,37 +104,15 @@ CITADEL_MONGODB_INBOX_COLLECTION=inboxes
 
 ## Keycloak Authentication
 
-Auth parsing lives in `common` ([`common/src/auth/config.rs`](../../../common/src/auth/config.rs)) so Barbican and Citadel validate JWTs identically, but each service owns its variable prefix. `main.rs` calls `AuthConfig::from_env_prefixed("CITADEL")` and then `common::build_auth_state(&cfg, "citadel")`. `CitadelConfig` has **no** auth fields.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CITADEL_KEYCLOAK_URL` | *(required; testing mode: `http://localhost:8080`)* | Keycloak base URL **including any path prefix** (legacy Keycloak < 17: `https://host/auth`). Must be an `http(s)` URL; trailing `/` is trimmed |
-| `CITADEL_KEYCLOAK_REALM` | `data-warehouse` | Keycloak realm name |
-| `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` | Expected `aud` claim. Keycloak only includes it when the client has an **audience mapper** |
-| `CITADEL_REQUIRED_ROLES` | *(must be unset)* | Roles are fixed per route ([API reference](api-reference.md#role-based-authorization)); setting it is a startup error |
-| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` | Allowed JWT algorithms (comma-separated): any of `RS256`, `RS384`, `RS512`, `ES256`, `ES384`, `EdDSA`. Anything else (incl. `HS*`, `none`) is a startup error |
-| `CITADEL_JWKS_REFRESH_SECS` | `60` | JWKS cache refresh interval; minimum `60` |
-| `CITADEL_JWKS_MAX_STALE_SECS` | `86400` | Last good JWKS usable this long while Keycloak is unreachable; ≥ refresh interval ([details](../../../common/src/docs/auth.md#jwks-cache)) |
-| `CITADEL_TOKEN_LEEWAY_MS` | `5000` | Clock-skew leeway for `exp`/`nbf`; maximum `60000` |
-| `CI_TESTING` | *(unset)* | Global (unprefixed). Any non-empty value selects testing mode (Keycloak URL may be unset; Barbican service token may be missing or a static file). Unset = production mode ([run mode](../../../common/src/docs/auth.md#run-mode-production-by-default)) |
-
-Any validation failure, or a non-integer numeric value, aborts startup with an error naming the variable.
-
-> **Units**: `jsonwebtoken` takes leeway in seconds, so `AuthConfig::leeway_secs()` converts the millisecond value, rounding up (5000 ms → 5 s).
-
-**Derived URLs** (`AuthConfig::jwks_url()` / `issuer()`; no `/auth` prefix is added):
-
-```
-JWKS:    {CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}/protocol/openid-connect/certs
-Issuer:  {CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}
-```
+`CitadelConfig` has **no** auth fields: `common::AuthConfig::from_env_prefixed("CITADEL")` reads them. The variables, their defaults, the derived issuer and JWKS URLs and the startup checks are in [common: Environment Variables](../../../common/src/docs/auth.md#environment-variables) and [Validation Rules](../../../common/src/docs/auth.md#validation-rules), with `{P}` = `CITADEL`. The default `CITADEL_KEYCLOAK_CLIENT_ID` is `citadel`.
 
 ```bash
-CITADEL_KEYCLOAK_URL=http://localhost:8080          # legacy Keycloak: http://localhost:8080/auth
+CITADEL_KEYCLOAK_URL=https://auth.example.com      # Keycloak < 17: https://auth.example.com/auth
 CITADEL_KEYCLOAK_REALM=data-warehouse
 CITADEL_KEYCLOAK_CLIENT_ID=citadel
 CITADEL_ALLOWED_ALGORITHMS=RS256
 CITADEL_JWKS_REFRESH_SECS=60
+CITADEL_JWKS_MAX_STALE_SECS=86400
 CITADEL_TOKEN_LEEWAY_MS=5000
 ```
 
@@ -174,9 +152,9 @@ CITADEL_JOB_MAX_DURATION_SECS=86400
 ### Job storage (Kubernetes)
 
 Job pods mount the shared storage at Citadel's own paths
-([architecture decision 14](architecture.md#14-job-pods-see-citadels-storage-at-citadels-paths)).
+([DD-14](../../../DESIGN_GOALS.md#dd-14-job-pods-use-citadels-paths)).
 The operator describes it in `CITADEL_KUBE_JOB_VOLUMES_FILE`, a JSON file
-([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)):
+([DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)):
 a **volume catalog** (name → mount path + Kubernetes volume source, in
 Kubernetes' own schema) and **places** (the inbox, each destination, each
 link source: a path plus the catalog volumes that reach it). A typical
@@ -287,7 +265,7 @@ needs none of these.
 
 Requires **Kubernetes >= 1.26** (`podFailurePolicy` and the `DisruptionTarget`
 pod condition: beta and on by default; GA in 1.31). Each Job gets
-`backoffLimit: 0` and this policy ([architecture decision 20](architecture.md#20-failed-runs-are-final-cluster-stopped-pods-are-rerun)):
+`backoffLimit: 0` and this policy ([DD-17](../../../DESIGN_GOALS.md#dd-17-failed-runs-are-final-interrupted-runs-are-repeated)):
 
 | Rule | Matches | Action |
 |------|---------|--------|
@@ -324,7 +302,7 @@ defends against.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([architecture decision 27](architecture.md#27-external-symlinks-only-into-allowed-roots-job-volumes-from-a-file)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
+| `CITADEL_INBOX_EXTERNAL_SYMLINK_ROOTS` | *(empty)* | Comma-separated absolute paths: the allowed roots for symlinks pointing outside the inbox ([DD-22](../../../DESIGN_GOALS.md#dd-22-external-symlinks-only-into-allowed-roots)). Empty: every external symlink is refused. **Mock executor only**: with `CITADEL_KUBE_JOB_VOLUMES_FILE` the roots are its `link_sources` paths and setting this is a startup error. Job pods receive the roots in this variable (⚠ security-critical) |
 | `CITADEL_INBOX_ALLOW_EXTERNAL_SYMLINKS` | *(must be unset)* | External symlinks are controlled only by the allowed roots; setting it is a startup error |
 | `CITADEL_INBOX_MAX_RECURSION_DEPTH` | `25` | Maximum directory traversal depth |
 | `CITADEL_INBOX_MAX_ERRORS_BEFORE_FAIL` | `1` | Keep walking past up to N-1 errors to report more of them at once (stops on the Nth). Any error still fails the transfer; nothing is published with files skipped |
@@ -335,7 +313,7 @@ defends against.
 | `CITADEL_INBOX_MAX_SYMLINK_REFERENCES` | `10` | Maximum references to the same inode via different symlinks (`0` = unlimited) |
 | `CITADEL_INBOX_ATOMIC_TRANSFER` | `true` | Use the atomic transfer pattern (temp dir + commit marker + rename; rollback on failure; safe to rerun). **Must be `true`** with the Kubernetes executor |
 | `CITADEL_INBOX_PRE_TRANSFER_INTEGRITY_SCAN` | `true` | Perform a read-only security scan before transfer begins (fail fast) |
-| `CITADEL_INBOX_MAX_TOTAL_BYTES` | *(required in production; testing mode: unlimited)* | Most bytes one publish may write into the warehouse, counted as bytes actually written ([architecture decision 26](architecture.md#26-a-byte-budget-per-publish)). Positive integer; Citadel refuses to start without it in production |
+| `CITADEL_INBOX_MAX_TOTAL_BYTES` | *(required in production; testing mode: unlimited)* | Most bytes one publish may write into the warehouse, counted as bytes actually written ([DD-21](../../../DESIGN_GOALS.md#dd-21-a-byte-budget-per-publish)). Positive integer; Citadel refuses to start without it in production |
 | `CITADEL_INBOX_DECLARED_SIZE_TOLERANCE_PERCENT` | `10` | Headroom over the inbox's declared size: a publish may write at most `size × (1 + percent/100)` when the inbox declared a size (not `0`), and never more than the cap |
 
 ```bash
@@ -356,7 +334,7 @@ outside the inbox is published only if its canonical target is under an
 allowed root, not under the inbox base, `/etc/citadel` or `/run/citadel`,
 and no component of the target path contains `.citadel-` (another
 publish's temporary directory or commit marker, or this job's own output)
-([architecture decision 28](architecture.md#28-destinations-and-a-volume-catalog)).
+([DD-23](../../../DESIGN_GOALS.md#dd-23-named-destinations-and-a-volume-catalog)).
 The integrity scan and the copy both check it; otherwise the publish fails
 (`ExternalSymlinkNotAllowed` in the copy, an integrity failure in the scan).
 A destination, the job's own included, is readable only if a root covers
@@ -387,7 +365,7 @@ checked (see [Job storage](#job-storage-kubernetes)).
 ## Inbox Ownership
 
 Inbox directories belong to their users while open; a job takes the inbox
-over before it publishes or deletes it ([architecture decision 23](architecture.md#23-inbox-ownership-on-the-storage-take-ownership-before-work)).
+over before it publishes or deletes it ([DD-25](../../../DESIGN_GOALS.md#dd-25-take-ownership-of-the-inbox-before-working-on-it)).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -395,7 +373,7 @@ over before it publishes or deletes it ([architecture decision 23](architecture.
 | `CITADEL_SERVICE_UID` | `1000` | Service account uid: job pods' `runAsUser`, owner of taken-over inboxes and published data. Non-zero |
 | `CITADEL_SERVICE_GID` | `1000` | Service account gid (`runAsGroup`). Non-zero |
 | `CITADEL_OWNER_MIN_ID` / `CITADEL_OWNER_MAX_ID` | `1000` / `65533` | Owner uids the take-over step accepts (`INBOX_OWNER_UID`); reserved ids always refused. A publish with an owner outside the range fails `ownership_failed`; a delete proceeds as if it had no owner. Keep equal to Barbican's `BARBICAN_MIN_UID`/`_MAX_UID` and the helper's `min_id`/`max_id`. Forwarded to jobs |
-| `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` | Setuid helper that gives a new inbox to its owner ([decision 24](architecture.md#24-a-setuid-helper-gives-new-inboxes-to-their-users)); with `enforce`, startup fails unless it is root-owned with the setuid bit |
+| `CITADEL_MKINBOX_PATH` | `/usr/local/bin/citadel-mkinbox` | Setuid helper that gives a new inbox to its owner ([DD-26](../../../DESIGN_GOALS.md#dd-26-a-setuid-helper-gives-new-inboxes-to-their-users)); with `enforce`, startup fails unless it is root-owned with the setuid bit |
 
 **`/etc/citadel/mkinbox.conf`** (fixed path; mount a ConfigMap there,
 read-only, so it is root-owned and not writable): the helper's own
@@ -440,7 +418,7 @@ is not supported.
 | `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* | Citadel service | Base URL job pods use to reach Citadel, e.g. `https://citadel.example.org` (Citadel's TLS gateway domain; `https` required outside testing mode, so network policies must let job pods reach the gateway); the callback is `{base}/api/v1/job/callback`. |
 | `CITADEL_JOB_KEY_FILE` | `/etc/citadel/job-key/job-key` | `citadel-job` (set by the executor) | File holding this job's own key. The Kubernetes executor mounts the per-job Secret `citadel-job-{job_id}-key` here (read-only); the mock executor points it at a `0600` temp file. A missing or empty file fails the job's callbacks |
 
-Each job gets `job_key = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, derived at job start and passed to the executor. `citadel-job` signs every callback and progress report with it and sends `X-Citadel-Signature: v1=<hex>` (no `Authorization` header); see [architecture decision 25](architecture.md#25-each-job-signs-its-requests-with-its-own-key). Requests with a Bearer JWT must instead carry Citadel `admin` and need no signature (see [Job Route Security](authentication.md#job-route-security)). On the worker path Citadel derives the key of the body's `job_id`, verifies the signature in constant time and rejects a missing/invalid one with `401 invalid_callback_signature`; a valid signature only lets a job act for itself. If no master is loaded, which `main` prevents, the worker path is closed (`503`) and job starts fail. The master is hot-reloaded from this file via the `notify` watcher; changing it invalidates the keys of running jobs, whose results the poller then settles ([architecture decision 19](architecture.md#19-missed-callbacks-are-settled-from-evidence-through-the-callbacks-path)).
+Each job gets `job_key = hex(HMAC-SHA256(master, "citadel job key v1\0" || job_id))`, derived at job start and passed to the executor. `citadel-job` signs every callback and progress report with it and sends `X-Citadel-Signature: v1=<hex>` (no `Authorization` header); see [DD-33](../../../DESIGN_GOALS.md#dd-33-each-job-signs-with-its-own-key). Requests with a Bearer JWT must instead carry Citadel `admin` and need no signature (see [Job Route Security](authentication.md#job-route-security)). On the worker path Citadel derives the key of the body's `job_id`, verifies the signature in constant time and rejects a missing/invalid one with `401 invalid_callback_signature`; a valid signature only lets a job act for itself. If no master is loaded, which `main` prevents, the worker path is closed (`503`) and job starts fail. The master is hot-reloaded from this file via the `notify` watcher; changing it invalidates the keys of running jobs, whose results the poller then settles ([DD-16](../../../DESIGN_GOALS.md#dd-16-missed-callbacks-are-settled-from-evidence)).
 
 **Kubernetes RBAC**: besides `jobs`, Citadel's service account needs `create`, `patch` and `delete` on `secrets` in `CITADEL_KUBE_NAMESPACE`. The executor creates the per-job Secret right before the Job, then makes the Job its owner (garbage-collected with the Job), and deletes it on cancel or when the Job cannot be created.
 
@@ -460,19 +438,9 @@ CITADEL_JOB_CALLBACK_SECRET_FILE=/etc/citadel/secrets/callback-secret
 | `CITADEL_BARBICAN_API_RETRY_BACKOFF_MS` | `1000` | Initial backoff (doubles, max 30s) |
 | `CITADEL_BARBICAN_API_TIMEOUT_SECS` | `5` | Per-request timeout |
 
-**Timeout budget.** Barbican waits for Citadel's publish/delete start
-sequence, which includes Citadel's call to Barbican's `*/start` (D-B1.2).
-Every wait must fit inside the one that carries it:
-
-| Step | Bound | Default |
-|------|-------|---------|
-| Citadel → Barbican `*/start`, worst case | `(CITADEL_BARBICAN_API_RETRY_MAX + 1) × CITADEL_BARBICAN_API_TIMEOUT_SECS + backoff` | 3 × 5 s + 1 s + 2 s = 18 s |
-| Citadel request timeout (its trigger routes wait for that call) | `CITADEL_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 25 s |
-| Barbican → Citadel trigger, total incl. retries (5 s connect timeout per attempt) | `BARBICAN_CITADEL_API_TIMEOUT_SECS`; keep it **above** `CITADEL_REQUEST_TIMEOUT_SECS` so Barbican hears Citadel's answer (not checkable across services) | 30 s |
-| Barbican request timeout (publish/delete wait for the trigger) | `BARBICAN_REQUEST_TIMEOUT_SECS`, **must exceed** the line above (startup check) | 45 s |
-
-A request timeout that is too short cuts off slow but successful starts:
-the user gets an error while the operation runs.
+**Timeout budget.** Barbican waits for Citadel's publish/delete start sequence,
+so these timeouts must fit inside Barbican's. See
+[common: Timeout Budget](../../../common/src/docs/service-integration.md#timeout-budget).
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -487,15 +455,9 @@ CITADEL_BARBICAN_API_TIMEOUT_SECS=5
 
 ### Barbican Service Token
 
-Barbican's internal routes require a Bearer JWT with `barbican` in `aud` and the Barbican client role `citadel` (grant it to this service account in Keycloak). Parsed by `common::ServiceTokenSource::from_env("CITADEL", "BARBICAN", &auth_config)` in `main.rs`:
+Every Citadel → Barbican call carries a service token, configured with `CITADEL_BARBICAN_CLIENT_ID` and `CITADEL_BARBICAN_CLIENT_SECRET` (production) or `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` (testing mode only). How the token is fetched and cached, the startup rules, the Kubernetes Secret example and the Keycloak setup are in [common: Service-to-service tokens](../../../common/src/docs/auth.md#service-to-service-tokens), with `{P}` = `CITADEL` and `{Q}` = `BARBICAN`.
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `CITADEL_BARBICAN_CLIENT_ID` | *(unset)* | Keycloak client for the client-credentials grant |
-| `CITADEL_BARBICAN_CLIENT_SECRET` | *(unset)* | Its secret, read from this **environment variable** (Kubernetes: `env.valueFrom.secretKeyRef`). Rotation requires a pod restart |
-| `CITADEL_BARBICAN_SERVICE_TOKEN_FILE` | *(unset)* | **Development only**: pre-issued token file, re-read on each refresh |
-
-Tokens come from `{CITADEL_KEYCLOAK_URL}/realms/{CITADEL_KEYCLOAK_REALM}/protocol/openid-connect/token` and are cached, refreshed 30 s before expiry (capped at half the lifetime). Startup fails if only one of ID/secret is set, if client credentials and the token file are both set, or — in production mode (`CI_TESTING` unset) — if the token file is used or nothing is configured. With nothing configured in testing mode, Citadel logs a warning and sends no `Authorization` header, so Barbican rejects its calls. The Keycloak client needs an **audience mapper** adding `barbican` to `aud`. Behaviour on `401` and errors: [Authentication](authentication.md#outbound-citadel--barbican-service-token).
+With nothing configured in testing mode, Citadel logs a warning and sends no `Authorization` header; Barbican rejects those calls.
 
 ```bash
 CITADEL_BARBICAN_CLIENT_ID=citadel
@@ -506,15 +468,13 @@ CITADEL_BARBICAN_CLIENT_SECRET=...   # from a Kubernetes Secret
 
 ## Polling & Progress
 
-| Variable | Default | Description |
-|----------|---------|-------------|
 Three distinct knobs — two service-side, one passed to the job pod:
 
 | Variable | Default | Where it runs | Description |
 |----------|---------|---------------|-------------|
 | `CITADEL_JOB_STATUS_POLL_INTERVAL_SECS` | `30` | Citadel service | Cadence of the background job-status poller (`polling/job_status.rs`): K8s job status, timeouts, missed-callback reconciliation. Must be `>= 1` (startup error otherwise) |
 | `CITADEL_JOB_CANCEL_GRACE_SECS` | `60` | Citadel service | How long a `cancelling` job may take to report before the poller marks it `cancelled` and tells Barbican. Kubernetes gives a pod 30 s after SIGTERM; keep this above that plus callback time. Must be `>= 1` |
-| `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` | `30` | `citadel-job` (pod env) | Cadence at which the worker POSTs `POST /api/v1/job/progress`, forwarded to Barbican's `publish/progress`/`delete/progress`. For a publish, Citadel re-reads the inbox on each report and answers `stop: true` when it is no longer `publishing`; not found or a read error only warns ([architecture decision 13](architecture.md#13-the-metadata-poll-cancels-only-on-a-confirmed-status-change)). This is the bail-out latency. Positive integer (job startup error otherwise) |
+| `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` | `30` | `citadel-job` (pod env) | Cadence at which the worker POSTs `POST /api/v1/job/progress`, forwarded to Barbican's `publish/progress`/`delete/progress`. For a publish, Citadel re-reads the inbox on each report and answers `stop: true` when it is no longer `publishing`; not found or a read error only warns ([DD-13](../../../DESIGN_GOALS.md#dd-13-citadel-is-a-jobs-only-coordination-channel)). This is the bail-out latency. Positive integer (job startup error otherwise) |
 
 ```bash
 CITADEL_JOB_STATUS_POLL_INTERVAL_SECS=30
@@ -522,7 +482,7 @@ CITADEL_JOB_CANCEL_GRACE_SECS=60
 CITADEL_PROGRESS_UPDATE_INTERVAL_SECS=30
 ```
 
-> **Status**: the background job status poller (`polling/job_status.rs`) is active: it settles jobs whose callback was missed (from the executor's state, or the shared storage when the executor no longer knows the job), detects timeouts, finishes stale `queued`/`cancelling` jobs, and re-sends Barbican transitions that were not accepted (decision 19). `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` is forwarded to job executors (Kubernetes + mock) so in-cluster jobs report progress on the same cadence. No MongoDB setting is forwarded.
+> **Status**: the background job status poller (`polling/job_status.rs`) is active: it settles jobs whose callback was missed (from the executor's state, or the shared storage when the executor no longer knows the job), detects timeouts, finishes stale `queued`/`cancelling` jobs, and re-sends Barbican transitions that were not accepted ([DD-16](../../../DESIGN_GOALS.md#dd-16-missed-callbacks-are-settled-from-evidence)). `CITADEL_PROGRESS_UPDATE_INTERVAL_SECS` is forwarded to job executors (Kubernetes + mock) so in-cluster jobs report progress on the same cadence. No MongoDB setting is forwarded.
 
 ---
 
@@ -689,12 +649,7 @@ RUST_LOG=info,citadel=info
 | `CITADEL_MONGODB_URI` | `mongodb://localhost:27017` |
 | `CITADEL_MONGODB_DATABASE` | `data_warehouse` |
 | `CITADEL_MONGODB_INBOX_COLLECTION` | `inboxes` |
-| `CITADEL_KEYCLOAK_URL` | `http://localhost:8080` |
-| `CITADEL_KEYCLOAK_REALM` | `data-warehouse` |
-| `CITADEL_KEYCLOAK_CLIENT_ID` | `citadel` |
-| `CITADEL_ALLOWED_ALGORITHMS` | `RS256` |
-| `CITADEL_JWKS_REFRESH_SECS` | `60` |
-| `CITADEL_TOKEN_LEEWAY_MS` | `5000` |
+| `CITADEL_KEYCLOAK_*`, `CITADEL_ALLOWED_ALGORITHMS`, `CITADEL_JWKS_*`, `CITADEL_TOKEN_LEEWAY_MS` | [common](../../../common/src/docs/auth.md#environment-variables) |
 | `CITADEL_JOB_EXECUTOR` | `kubernetes` |
 | `CITADEL_KUBE_CALLBACK_BASE_URL` | *(unset; required for `kubernetes`)* |
 | `CITADEL_KUBE_CONFIG_PATH` | *(unset)* |
