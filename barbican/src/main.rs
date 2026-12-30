@@ -1,4 +1,4 @@
-use barbican::{AuthConfig, Config, serve};
+use barbican::{AuthConfig, Config, ServiceTokenSource, serve};
 use common::{db_setup_with_shutdown, logging_setup, shutdown_signal};
 use futures::FutureExt;
 use futures::future::Shared;
@@ -30,6 +30,23 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // Bearer token for Citadel: BARBICAN_CITADEL_CLIENT_ID/_CLIENT_SECRET
+    // (secret from env, e.g. a K8s Secret) or dev-only _SERVICE_TOKEN_FILE.
+    let citadel_token = match ServiceTokenSource::from_env("BARBICAN", "CITADEL", &auth_config) {
+        Ok(source) => {
+            if source.is_none() {
+                tracing::warn!(
+                    "No BARBICAN_CITADEL_CLIENT_ID/SECRET configured: calls to Citadel carry no \
+                     Authorization header and will be rejected"
+                );
+            }
+            source
+        }
+        Err(e) => {
+            error!("Invalid Citadel service-token configuration: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Connect to database with shutdown support
     let shutdown_for_db = shutdown_shared.clone();
@@ -50,5 +67,5 @@ async fn main() {
     // Barbican metrics registry and the inbox-count refresh loop) and starts
     // the metrics server on the configured port via
     // start_metrics_server_with_router so the Barbican registry is rendered.
-    serve(client, config, auth_config).await
+    serve(client, config, auth_config, citadel_token).await
 }

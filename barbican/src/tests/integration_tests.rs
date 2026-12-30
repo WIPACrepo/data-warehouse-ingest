@@ -2,7 +2,7 @@ use axum::{
     Router,
     body::Body,
     http::{Request, StatusCode},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use chrono::Utc;
 use mockall::predicate;
@@ -10,7 +10,7 @@ use mongodb::bson::{doc, oid::ObjectId};
 use std::sync::Arc;
 use tower::ServiceExt;
 
-use crate::handlers::{create_inbox, get_inbox};
+use crate::handlers::{create_inbox, delete_inbox, get_inbox, publish_inbox};
 use crate::{AppState, Config, CreateInbox, InboxDB, InboxStatus};
 use common::MockInboxStore;
 
@@ -24,6 +24,7 @@ fn create_test_state(store: Arc<MockInboxStore>) -> Arc<AppState> {
 
     Arc::new(AppState {
         store,
+        citadel_client: None,
         config,
         auth_state,
         metrics,
@@ -141,4 +142,155 @@ async fn test_full_inbox_lifecycle() {
     assert_eq!(retrieved_inbox["name"], "lifecycle-test");
     assert_eq!(retrieved_inbox["size"], 250);
     assert_eq!(retrieved_inbox["status"], "creating");
+}
+
+/// Test delete operation
+#[tokio::test]
+async fn test_delete_inbox() {
+    let mut mock_store = MockInboxStore::new();
+
+    let inbox_id = ObjectId::new();
+    let now = Utc::now();
+
+    let inbox = InboxDB {
+        id: Some(inbox_id),
+        name: "delete-test".to_string(),
+        size: 100,
+        status: InboxStatus::Ready,
+        destination: "warehouse".to_string(),
+        warehouse_path: "/test/delete".to_string(),
+        owner: common::test_utils::test_owner(),
+        inbox_path: None,
+        lifetime: None,
+        archive_enabled: false,
+        archive_sites: vec![],
+        version: 0,
+        current_job_id: None,
+        progress: None,
+        error: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    mock_store
+        .expect_find_one()
+        .with(predicate::eq(doc! { "_id": inbox_id }))
+        .times(1)
+        .returning(move |_| Ok(Some(inbox.clone())));
+
+    // No update_one expectation: Barbican must not write the inbox; Citadel
+    // moves it through `delete/start` (D-B1.1).
+    let citadel = crate::test_utils::citadel_stub::start_stub_citadel(
+        StatusCode::ACCEPTED,
+        crate::test_utils::citadel_stub::job_started_body("delete", "job-42"),
+    )
+    .await;
+
+    let store = Arc::new(mock_store);
+    let state = crate::test_utils::citadel_stub::create_test_state_with_citadel(
+        store.clone(),
+        &citadel.url,
+    );
+    let app = Router::new()
+        .route("/api/v1/inbox/{id}", delete(delete_inbox))
+        .with_state(state)
+        .layer(axum::Extension(crate::test_utils::owner_claims()));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/inbox/{}", inbox_id.to_hex()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["job_id"], "job-42", "Citadel's job id is returned");
+    assert_eq!(
+        citadel.requests(),
+        vec![format!("delete {}", inbox_id.to_hex())]
+    );
+}
+
+/// Test publish operation
+#[tokio::test]
+async fn test_publish_inbox() {
+    let mut mock_store = MockInboxStore::new();
+
+    let inbox_id = ObjectId::new();
+    let now = Utc::now();
+
+    let inbox = InboxDB {
+        id: Some(inbox_id),
+        name: "publish-test".to_string(),
+        size: 100,
+        status: InboxStatus::Ready,
+        destination: "warehouse".to_string(),
+        warehouse_path: "/test/publish".to_string(),
+        owner: common::test_utils::test_owner(),
+        inbox_path: None,
+        lifetime: None,
+        archive_enabled: false,
+        archive_sites: vec![],
+        version: 0,
+        current_job_id: None,
+        progress: None,
+        error: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    mock_store
+        .expect_find_one()
+        .with(predicate::eq(doc! { "_id": inbox_id }))
+        .times(1)
+        .returning(move |_| Ok(Some(inbox.clone())));
+
+    // No update_one expectation: Barbican must not write the inbox; Citadel
+    // moves it through `publish/start` (D-B1.1).
+    let citadel = crate::test_utils::citadel_stub::start_stub_citadel(
+        StatusCode::ACCEPTED,
+        crate::test_utils::citadel_stub::job_started_body("publish", "job-42"),
+    )
+    .await;
+
+    let store = Arc::new(mock_store);
+    let state = crate::test_utils::citadel_stub::create_test_state_with_citadel(
+        store.clone(),
+        &citadel.url,
+    );
+    let app = Router::new()
+        .route("/api/v1/inbox/{id}/publish", post(publish_inbox))
+        .with_state(state)
+        .layer(axum::Extension(crate::test_utils::owner_claims()));
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/inbox/{}/publish", inbox_id.to_hex()))
+                .header("Content-Type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["job_id"], "job-42", "Citadel's job id is returned");
+    assert_eq!(
+        citadel.requests(),
+        vec![format!("publish {}", inbox_id.to_hex())]
+    );
 }
