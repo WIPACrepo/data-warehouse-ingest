@@ -63,6 +63,12 @@ fn codes_name_the_limit() {
     };
     assert_eq!(global.code(), "max_total_bytes_exceeded");
     assert_eq!(declared.code(), "declared_size_exceeded");
+    for code in [global.code(), declared.code()] {
+        assert_eq!(
+            crate::jobs::finish::forwarded_failure_code(code),
+            Some(code)
+        );
+    }
 }
 
 fn byte_limit(err: TransferError) -> ByteBudget {

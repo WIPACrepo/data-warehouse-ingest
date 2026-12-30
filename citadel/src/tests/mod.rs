@@ -6,8 +6,14 @@ pub mod test_utils;
 mod barbican_client_tests;
 #[cfg(all(test, unix))]
 mod byte_budget_tests;
+#[cfg(test)]
+mod compensate_tests;
 #[cfg(all(test, unix))]
 mod external_roots_tests;
+#[cfg(test)]
+mod finish_tests;
+#[cfg(test)]
+mod job_start_tests;
 #[cfg(all(test, unix))]
 mod mkinbox_tests;
 #[cfg(all(test, unix))]
@@ -1600,6 +1606,28 @@ mod recursive_transfer_tests {
             cfg.pre_transfer_integrity_scan,
             "integrity scan must be on by default"
         );
+    }
+}
+/// Queue rate-limit quota tests (P4.2, D8)
+#[cfg(test)]
+mod queue_quota_tests {
+    use crate::handlers::publish_inbox::quota_exceeded;
+
+    #[test]
+    fn test_quota_below_limit_allows() {
+        assert!(!quota_exceeded(9, 10));
+        assert!(!quota_exceeded(0, 10));
+    }
+
+    #[test]
+    fn test_quota_at_limit_rejects() {
+        assert!(quota_exceeded(10, 10));
+    }
+
+    #[test]
+    fn test_quota_above_limit_rejects() {
+        assert!(quota_exceeded(11, 10));
+        assert!(quota_exceeded(999, 20));
     }
 }
 

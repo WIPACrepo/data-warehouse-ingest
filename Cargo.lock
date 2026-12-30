@@ -405,6 +405,7 @@ dependencies = [
  "bson",
  "chrono",
  "common",
+ "futures",
  "hex",
  "hmac 0.12.1",
  "k8s-openapi",
@@ -424,6 +425,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
