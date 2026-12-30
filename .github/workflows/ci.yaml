@@ -42,7 +42,9 @@ jobs:
           fi
       - run: cargo machete
       - run: cargo fmt --all -- --check
-      - run: cargo generate-lockfile --locked
+      # Cargo.lock must match the manifests. Newer dependency releases do not
+      # fail this check; Dependabot proposes those updates.
+      - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo clippy --locked -- --deny warnings
       - run: cargo verify-project --locked
       - run: cargo doc --no-deps

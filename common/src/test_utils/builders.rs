@@ -1,6 +1,20 @@
-use crate::models::{CreateInbox, InboxDB, InboxStatus};
+use crate::models::{CreateInbox, InboxDB, InboxOwner, InboxProgress, InboxStatus};
 use chrono::Utc;
 use mongodb::bson::oid::ObjectId;
+
+/// Username of the default test inbox owner (see [`test_owner`]).
+pub const TEST_OWNER_USERNAME: &str = "test-user";
+/// uid/gid of the default test inbox owner.
+pub const TEST_OWNER_ID: u32 = 5000;
+
+/// The owner every test inbox gets unless a test sets another.
+pub fn test_owner() -> InboxOwner {
+    InboxOwner {
+        username: TEST_OWNER_USERNAME.to_string(),
+        uid: TEST_OWNER_ID,
+        gid: TEST_OWNER_ID,
+    }
+}
 
 /// Builder pattern for creating test InboxDB instances
 #[derive(Debug, Clone)]
@@ -10,9 +24,14 @@ pub struct InboxBuilder {
     size: u64,
     status: InboxStatus,
     warehouse_path: String,
+    owner: InboxOwner,
+    inbox_path: Option<String>,
     lifetime: Option<u64>,
     archive_enabled: bool,
     archive_sites: Vec<String>,
+    version: u32,
+    current_job_id: Option<String>,
+    progress: Option<InboxProgress>,
 }
 
 impl InboxBuilder {
@@ -24,9 +43,14 @@ impl InboxBuilder {
             size: 100,
             status: InboxStatus::Active,
             warehouse_path: "/test/warehouse/path".to_string(),
+            owner: test_owner(),
+            inbox_path: None,
             lifetime: None,
             archive_enabled: false,
             archive_sites: vec![],
+            version: 0,
+            current_job_id: None,
+            progress: None,
         }
     }
 
@@ -66,6 +90,12 @@ impl InboxBuilder {
         self
     }
 
+    /// Sets the owner
+    pub fn with_owner(mut self, owner: InboxOwner) -> Self {
+        self.owner = owner;
+        self
+    }
+
     /// Sets the lifetime
     pub fn with_lifetime(mut self, lifetime: u64) -> Self {
         self.lifetime = Some(lifetime);
@@ -84,6 +114,24 @@ impl InboxBuilder {
         self
     }
 
+    /// Sets the version
+    pub fn with_version(mut self, version: u32) -> Self {
+        self.version = version;
+        self
+    }
+
+    /// Sets the current job ID
+    pub fn with_current_job_id(mut self, job_id: String) -> Self {
+        self.current_job_id = Some(job_id);
+        self
+    }
+
+    /// Sets the progress
+    pub fn with_progress(mut self, progress: InboxProgress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
     /// Builds the InboxDB instance
     pub fn build(self) -> InboxDB {
         let now = Utc::now();
@@ -92,10 +140,17 @@ impl InboxBuilder {
             name: self.name,
             size: self.size,
             status: self.status,
+            destination: "warehouse".to_string(),
             warehouse_path: self.warehouse_path,
+            owner: self.owner,
+            inbox_path: self.inbox_path,
             lifetime: self.lifetime,
             archive_enabled: self.archive_enabled,
             archive_sites: self.archive_sites,
+            version: self.version,
+            current_job_id: self.current_job_id,
+            progress: self.progress,
+            error: None,
             created_at: now,
             updated_at: now,
         }
@@ -173,6 +228,7 @@ impl CreateInboxBuilder {
         CreateInbox {
             name: self.name,
             size: self.size,
+            destination: None,
             warehouse_path: self.warehouse_path,
             lifetime: self.lifetime,
             archive_enabled: self.archive_enabled,

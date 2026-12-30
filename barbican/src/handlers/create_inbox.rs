@@ -1,7 +1,7 @@
 use axum::extract::{Json, State};
 use std::sync::Arc;
 
-use common::{AppError, AppJson, CreateInbox, InboxDB, InboxStatus, InboxStore};
+use common::{AppError, AppJson, CreateInbox, InboxDB, InboxOwner, InboxStatus, InboxStore};
 
 /// Handler to create a new inbox
 pub async fn create_inbox(
@@ -33,10 +33,23 @@ pub async fn create_inbox(
         name: input.name,
         size: input.size,
         status: InboxStatus::Active,
+        // Placeholders until this service has destinations and authentication:
+        // the owner will come from the caller's token.
+        destination: "warehouse".to_string(),
         warehouse_path: input.warehouse_path,
+        owner: InboxOwner {
+            username: "unknown".to_string(),
+            uid: 65534,
+            gid: 65534,
+        },
+        inbox_path: None,
         lifetime: input.lifetime,
         archive_enabled: input.archive_enabled,
         archive_sites: input.archive_sites,
+        version: 0,
+        current_job_id: None,
+        progress: None,
+        error: None,
         created_at: now,
         updated_at: now,
     };
