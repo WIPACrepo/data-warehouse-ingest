@@ -3,4 +3,30 @@ name = "citadel"
 version = "0.0.0"
 edition = "2024"
 
+[[bin]]
+name = "citadel"
+path = "src/main.rs"
+
+# Setuid-root helper that chowns a new inbox directory to its user
+# (storage::mkinbox, DESIGN_GOALS F11).
+[[bin]]
+name = "citadel-mkinbox"
+path = "src/mkinbox_main.rs"
+
 [dependencies]
+common = { workspace = true }
+nix = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Same pattern as Barbican: tests use common::test_utils (signed test JWTs,
+# mock Keycloak). Cargo unifies features for test builds only, so the
+# production graph keeps `auth` alone.
+common = { workspace = true, features = ["test-utils"] }
+tempfile = { workspace = true }
+
+[features]
+default = []
+integration-tests = []
