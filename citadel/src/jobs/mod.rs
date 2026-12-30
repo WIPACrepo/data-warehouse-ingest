@@ -12,4 +12,5 @@
 pub mod executor;
 pub mod finish;
 pub mod job_key;
+pub mod metadata_poll;
 pub mod types;
