@@ -3254,7 +3254,7 @@ dependencies = [
  "futures-util",
  "http 1.5.0",
  "mime",
- "rand 0.10.4",
+ "rand 0.10.5",
  "thiserror 2.0.27",
 ]
 
